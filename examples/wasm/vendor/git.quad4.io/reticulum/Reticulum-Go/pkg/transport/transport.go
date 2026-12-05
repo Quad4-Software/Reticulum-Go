@@ -2983,6 +2983,10 @@ func (t *Transport) forwardAnnouncePacket(data []byte, dest hash16, destinationH
 		if !t.shouldForwardAnnounceOn(destinationHash, outIface, fromIface) {
 			continue
 		}
+		if !ifacRelayAllowed(fromIface, outIface) {
+			logIFACRelayDrop(fromIface, outIface)
+			continue
+		}
 
 		if st := t.ifaceStates.get(name); st != nil && st.egress != nil {
 			if !st.egress.AllowAnnounceHash(dest.bytes) {

@@ -397,6 +397,13 @@ func (t *Transport) emitAnnounceTableEntry(key hash16, entry *PathAnnounceEntry)
 		t.mutex.Unlock()
 		return
 	}
+	if !ifacRelayAllowed(entry.ReceivedFrom, entry.AttachedInterface) {
+		logIFACRelayDrop(entry.ReceivedFrom, entry.AttachedInterface)
+		t.mutex.Lock()
+		delete(t.announceTable, key)
+		t.mutex.Unlock()
+		return
+	}
 
 	raw, err := t.buildPathResponseWire(entry)
 	if err != nil {

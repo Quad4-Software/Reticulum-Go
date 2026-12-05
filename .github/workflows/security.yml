@@ -53,7 +53,7 @@ env:
     dl.google.com:443
     storage.googleapis.com:443
   CI_GO_VERSION: "1.27.4"
-  CI_TASK_VERSION: "3.54.0"
+  CI_TASK_VERSION: "3.55.0"
   CI_TRIVY_VERSION: "0.76.2"
   GOFLAGS: -mod=vendor
   GOPROXY: "off"
@@ -75,7 +75,7 @@ jobs:
             task: scan
           - scanner: govulncheck
             setup: setup-govulncheck.sh
-            version: v1.9.0
+            version: v1.10.0
             task: vulncheck
 
     steps:

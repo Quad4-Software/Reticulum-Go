@@ -11,6 +11,7 @@
 
 ### Changed
 
+- Go module dependencies refreshed: x/crypto v0.60.0, quic-go v0.66.0, webtransport-go v0.14.0, modernc.org/sqlite v1.64.0, miekg/dns v1.1.74. webtransport-go v0.14.0 accepts the quic-go v0.66 HTTP/3 API, so the earlier hold at quic-go v0.64.1 is lifted. The Go toolchain stays at 1.27.4, the latest stable release. Task is 3.55.0, govulncheck is v1.10.0, and nfpm is v2.49.0. revive v1.17.1 and staticcheck v0.8.2 are already the current releases for Go 1.27.
 - Reticulum tool `-config` flags accept a config file or a directory. rgosh and rgox keep parsing multi-letter tool flags immediately after the first positional argument, while single-letter arguments there belong to the remote command. Their `-a` values accept bare or angle-bracketed full hashes and reject truncated hashes with a clear error.
 - The protocols module and the msgpack, bzip2, pbt and tagparser dependencies moved to the self-hosted Forgejo at git.quad4.io. Import paths are now `git.quad4.io/reticulum/Reticulum-Go/protocols`, `git.quad4.io/libraries/msgpack/v5` v5.9.3, `git.quad4.io/libraries/bzip2` v1.0.2, `git.quad4.io/libraries/pbt` v1.0.3 and `git.quad4.io/libraries/tagparser/v2` v2.2.2, replacing the github.com/Quad4-Software paths.
 
