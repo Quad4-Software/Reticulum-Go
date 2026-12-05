@@ -241,6 +241,10 @@ func (t *Transport) forwardReverseProof(pkt *packet.Packet, iface common.Network
 	if entry.ReceivedIface == nil || !entry.ReceivedIface.IsEnabled() {
 		return true
 	}
+	if !ifacRelayAllowed(iface, entry.ReceivedIface) {
+		logIFACRelayDrop(iface, entry.ReceivedIface)
+		return true
+	}
 	// Everything matched. Consume the entry now that the proof is honored.
 	if popped, ok := t.reverseTable.pop(dest); !ok || popped != entry {
 		return true

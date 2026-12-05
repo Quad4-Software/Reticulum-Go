@@ -345,6 +345,10 @@ func (t *Transport) forwardTransportPacket(pkt *packet.Packet, raw []byte, sourc
 		}
 		return true
 	}
+	if !ifacRelayAllowed(sourceIface, path.Interface) {
+		logIFACRelayDrop(sourceIface, path.Interface)
+		return true
+	}
 
 	fromLocal := isLocalClientInterface(sourceIface)
 	newHops := linkRelayAccountedHops(pkt.Hops, fromLocal)
@@ -627,6 +631,10 @@ func (t *Transport) forwardLinkData(linkID []byte, raw []byte, sourceIface commo
 	if outIface == nil || !outIface.IsEnabled() {
 		return true
 	}
+	if !ifacRelayAllowed(sourceIface, outIface) {
+		logIFACRelayDrop(sourceIface, outIface)
+		return true
+	}
 
 	out := rewriteHopsOnly(raw, accounted)
 	if debug.Enabled(debug.DebugVerbose) {
@@ -710,6 +718,10 @@ func (t *Transport) relayBridgedLinkRequestHT1(pkt *packet.Packet, raw []byte, s
 		}
 		return true
 	}
+	if !ifacRelayAllowed(sourceIface, path.Interface) {
+		logIFACRelayDrop(sourceIface, path.Interface)
+		return true
+	}
 
 	fromLocal := isLocalClientInterface(sourceIface)
 	newHops := linkRelayAccountedHops(pkt.Hops, fromLocal)
@@ -764,6 +776,10 @@ func (t *Transport) discoveryFanoutIfaces(exclude common.NetworkInterface) []com
 				debug.Log(debug.DebugVerbose, "Skipping path-request rebroadcast due to egress limiting",
 					"iface", iface.GetName())
 			}
+			continue
+		}
+		if !ifacRelayAllowed(exclude, iface) {
+			logIFACRelayDrop(exclude, iface)
 			continue
 		}
 		ifaces = append(ifaces, iface)

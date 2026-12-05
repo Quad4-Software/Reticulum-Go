@@ -124,6 +124,7 @@ Policy:
 
 - Configured IFAC masks outbound frames and verifies inbound frames
 - Wrong or missing IFAC is dropped (ApplyIFACOutbound / ApplyIFACInbound in pkg/common)
+- A packet that arrived on an IFAC interface is not forwarded onto an interface that has no IFAC, so transport does not rebroadcast it in the clear. Egress onto another IFAC interface is still masked with that interface's own code, which is what Python does on transmit. Locally originated traffic may still leave on every interface, and local clients still receive it. Peers that share an IFAC, and peers on interfaces without IFAC, keep the same wire format.
 
 ## Ratchets
 
