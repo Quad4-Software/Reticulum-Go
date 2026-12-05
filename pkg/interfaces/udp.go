@@ -34,6 +34,7 @@ type UDPInterface struct {
 	stopOnce          sync.Once
 	keepalive         time.Duration
 	lastWriteNs       atomic.Int64
+	udpSend           udpSendState
 }
 
 func NewUDPInterface(name string, addr string, target string, enabled bool) (*UDPInterface, error) {
@@ -242,8 +243,7 @@ func (ui *UDPInterface) ProcessOutgoing(data []byte) error {
 		return fmt.Errorf("connection closed")
 	}
 
-	_, err := conn.WriteToUDP(data, target)
-	if err != nil {
+	if err := ui.writeDatagram(conn, data, target); err != nil {
 		return fmt.Errorf("UDP write failed: %w", err)
 	}
 	ui.lastWriteNs.Store(time.Now().UnixNano())

@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
+	"runtime"
 )
 
 var hkdfZeroSalt [32]byte
@@ -29,6 +30,12 @@ func implDeriveKeyWrite(dst []byte, secret, salt, info []byte) error {
 	extract := hmac.New(sha256.New, salt)
 	extract.Write(secret)
 	prk := extract.Sum(nil)
+	defer func() {
+		for i := range prk {
+			prk[i] = 0
+		}
+		runtime.KeepAlive(prk)
+	}()
 
 	iterations := (length + 31) / 32
 	if iterations > 255 {
@@ -50,6 +57,10 @@ func implDeriveKeyWrite(dst []byte, secret, salt, info []byte) error {
 		n := copy(dst[off:], block)
 		off += n
 	}
+	for i := range blockBuf {
+		blockBuf[i] = 0
+	}
+	runtime.KeepAlive(&blockBuf)
 	return nil
 }
 

@@ -18,8 +18,8 @@ import (
 // Guarantee: persistPathTableIfDirty honors PathPersistMinInterval, while
 // savePathTableSync / Close force a write even inside the window.
 func TestOraclePathPersistThrottleAndForce(t *testing.T) {
-	if PathPersistMinInterval != 12*time.Hour {
-		t.Fatalf("PathPersistMinInterval=%v want 12h (RNS PERSIST_INTERVAL)", PathPersistMinInterval)
+	if PathPersistMinInterval != 15*time.Minute {
+		t.Fatalf("PathPersistMinInterval=%v want 15m", PathPersistMinInterval)
 	}
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config")

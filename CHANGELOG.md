@@ -12,6 +12,11 @@
 
 ### Changed
 
+- IFAC mask and unmask no longer share one scratch buffer, so packets on the same interface are not stuck behind a single lock. The HKDF mask is unchanged and the keystream buffer is wiped before it is reused. The HKDF pseudorandom key is wiped after expand.
+- A destination with configured storage mines a missing stamp in the background and reuses the persisted stamp, so the first announce after the stamp is ready does not wait on generation. The stamp bytes and the cost are unchanged. Nothing is written when no storage path is configured.
+- A backward clock step of more than two seconds emits one announce and then applies the same-second rule again, so an NTP step cannot mute a destination. A one or two second step still defers.
+- A dirty path table is flushed at most every 15 minutes instead of every 12 hours. The msgpack layout is the same. A clean table is not rewritten, and shutdown still forces a write.
+- UDP sends that are already waiting go out as separate datagrams in one batch. A lone packet is still one write. A full send queue returns an error instead of dropping the datagram.
 - CI and the local interop venv pin `rns==1.6.2` and `lxmf==1.3.2`.
 - Stamp enforcement, link-request stamping, and interface-discovery stamp emission now match RNS 1.6.2. Unstamped announces and under-stamped link requests are dropped unless `enforce_stamps = no`. Discovery announces are stamped on the material itself. Stamps built with the 1.6.1 20-round workblock are still accepted. Autoconnect requires an announced RNS version of at least 1.6.1. A second local announce in the same unix second is retried once after 2.5 seconds, and a further call while that retry is waiting is dropped.
 - `[logging] redact_logs = yes` shortens destination hashes in structured logs to a four-byte prefix. The default stays full so a local console is unchanged. A warning is logged when the destination is a file, syslog, or journald and redaction is off.

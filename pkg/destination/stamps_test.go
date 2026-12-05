@@ -120,6 +120,59 @@ func TestDestinationAwaitStampGeneratesAndPersists(t *testing.T) {
 	}
 }
 
+func TestDestinationStampWarmsInBackground(t *testing.T) {
+	storageDir := t.TempDir()
+	t.Setenv("RETICULUM_STORAGE_PATH", storageDir)
+	t.Cleanup(StopStamper)
+
+	cfg := &common.ReticulumConfig{
+		ConfigPath: storageDir + "/config",
+		Stamps: common.StampsConfig{
+			DestinationValue:    8,
+			DestinationValueSet: true,
+		},
+	}
+	tr := &mockTransport{config: cfg}
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(id, In, Single, "warm", tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		stamp, value := d.Stamp()
+		if len(stamp) == stamps.StampLength && value >= 8 {
+			if !stamps.StampValid(stamp, 8, d.stampMaterial()) {
+				t.Fatal("warmed stamp does not match material")
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("background stamp was not ready")
+}
+
+func TestDestinationStampWarmSkippedWithoutStorage(t *testing.T) {
+	t.Setenv("RETICULUM_STORAGE_PATH", "")
+	tr := &mockTransport{config: &common.ReticulumConfig{}}
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(id, In, Single, "nowarm", tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	stamp, _ := d.Stamp()
+	if len(stamp) != 0 {
+		t.Fatal("stamp was mined without a configured storage path")
+	}
+}
+
 func TestDestinationStampMaterial(t *testing.T) {
 	tr := &mockTransport{config: &common.ReticulumConfig{}}
 	id, err := identity.New()

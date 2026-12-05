@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
@@ -106,6 +107,11 @@ type Destination struct {
 
 	announceTimebase int64
 	timebaseDeferred bool
+	// timebaseGen invalidates a deferred retry when a backward clock step
+	// already emitted the one announce that step is allowed to send.
+	timebaseGen uint64
+
+	stampWarming atomic.Bool
 
 	requestHandlers map[string]*RequestHandler
 
@@ -251,7 +257,16 @@ func (d *Destination) ExpandName() string {
 // Caller holds d.mutex. On a defer or a drop the mutex is released and
 // the caller returns nil. One timer retries the deferred announce.
 func (d *Destination) sameSecondAnnounce(pathResponse bool, tag []byte, attached common.NetworkInterface) bool {
-	if pathResponse || d.announceTimebase == 0 || time.Now().Unix() > d.announceTimebase {
+	now := time.Now().Unix()
+	if !pathResponse && d.announceTimebase != 0 && now < d.announceTimebase && d.announceTimebase-now > announceTimebaseMaxSkew {
+		// The stored second is in the future. Drop any retry that was
+		// waiting on it and let this call emit once under the new clock.
+		d.timebaseGen++
+		d.timebaseDeferred = false
+		d.announceTimebase = 0
+		debug.Log(debug.DebugVerbose, "Announce timebase reset after backward clock step", "name", d.ExpandName())
+	}
+	if pathResponse || d.announceTimebase == 0 || now > d.announceTimebase {
 		return false
 	}
 	name := d.ExpandName()
@@ -260,12 +275,18 @@ func (d *Destination) sameSecondAnnounce(pathResponse bool, tag []byte, attached
 		debug.Log(debug.DebugWarning, "Timebase-equivalent announce emission with already deferred announce attempted, dropping", "name", name)
 		return true
 	}
+	d.timebaseGen++
+	gen := d.timebaseGen
 	d.timebaseDeferred = true
 	tagCopy := append([]byte(nil), tag...)
 	d.mutex.Unlock()
 	debug.Log(debug.DebugVerbose, "Deferring timebase-equivalent announce", "name", name)
 	time.AfterFunc(announceTimebaseDefer, func() {
 		d.mutex.Lock()
+		if d.timebaseGen != gen {
+			d.mutex.Unlock()
+			return
+		}
 		d.timebaseDeferred = false
 		d.mutex.Unlock()
 		if err := d.Announce(false, tagCopy, attached); err != nil {

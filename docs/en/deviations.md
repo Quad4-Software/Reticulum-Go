@@ -29,6 +29,7 @@ Three categories exist:
 | `RequestPath` per-destination throttle | 20s minimum interval (`PATH_REQUEST_MI`) | Python `request_path()` has no throttle. It only gates automated callers. Go applies it to the public API too, so a second call within 20s returns `ErrPathRequestThrottled`. `AwaitPath` retries on the same interval until its window expires where Python sends exactly one request |
 | Announce egress rate keying | Per (interface, destination) | Python keys `announce_rate_table` globally per destination using the ingress interface's target. With the shared 3600s/5/0 defaults a multi-interface Go node can rebroadcast a given destination roughly once per interface per window instead of once total. Both bound floods. Go's bound is N times looser on N interfaces |
 | Unsigned DATA `PATH_RESPONSE` | Dropped before delivery | Path responses are verified announces only. Python would hand a plain-destination DATA packet with this context to the app callback. Go ignores it so forged path responses cannot poison the path table |
+| Path table dirty flush | 15 minutes | Python rewrites the full table every 12 hours. Go writes the same msgpack `destination_table`. A clean table is not rewritten. Shutdown and the last local client detach still force a write. The shorter dirty interval is local reliability: a crash keeps paths learned in the last quarter hour |
 
 ## Local-only extensions
 

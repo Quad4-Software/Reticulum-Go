@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"sync"
 
 	"git.quad4.io/reticulum/Reticulum-Go/internal/storage"
@@ -21,9 +22,10 @@ const stamperQueueCap = 32
 // [DESTINATION_VALUE, STAMP_COST_CAP] like Python Destination.set_value.
 func (d *Destination) SetValue(value float64) {
 	d.mutex.Lock()
-	defer d.mutex.Unlock()
 	settings := d.stampsSettingsLocked()
 	d.targetValue = min(common.StampCostCap, max(value, settings.DestinationValue))
+	d.mutex.Unlock()
+	d.maybeWarmStamp(settings)
 }
 
 // TargetValue returns the effective target stamp value (Python
@@ -115,19 +117,62 @@ func (d *Destination) loadDestinationStamp(settings common.StampsSettings) {
 		d.stamp = stamp
 		d.stampValue = value
 	}
+	d.maybeWarmStamp(settings)
+}
+
+// stampWarmStorage is the directory a background stamp may be written to.
+// An empty config path and an empty RETICULUM_STORAGE_PATH skip the warm so
+// a library caller or a unit test does not mine into the home directory.
+func (d *Destination) stampWarmStorage() string {
+	if d.transport == nil {
+		return ""
+	}
+	cfg := d.transport.GetConfig()
+	if (cfg == nil || cfg.ConfigPath == "") && os.Getenv("RETICULUM_STORAGE_PATH") == "" {
+		return ""
+	}
+	return d.stampStoragePath()
+}
+
+// maybeWarmStamp mines a missing or under-value destination stamp in the
+// background so the next announce does not wait on generation. The stamp
+// bytes are the same ones awaitStamp would persist. A destination with no
+// configured storage is left alone.
+func (d *Destination) maybeWarmStamp(settings common.StampsSettings) {
+	if d.identity == nil || !d.identity.HasPrivateKey() || d.direction&In == 0 {
+		return
+	}
+	if !settings.StampDestinations || d.stampWarmStorage() == "" {
+		return
+	}
+	d.mutex.RLock()
+	target := min(common.StampCostCap, max(d.targetValue, settings.DestinationValue))
+	ready := len(d.stamp) > 0 && d.stampValue >= stamps.QuantizeCost(target)
+	d.mutex.RUnlock()
+	if ready {
+		return
+	}
+	if !d.stampWarming.CompareAndSwap(false, true) {
+		return
+	}
+	go d.warmStamp(settings)
+}
+
+func (d *Destination) warmStamp(settings common.StampsSettings) {
+	defer d.stampWarming.Store(false)
+	_ = d.awaitStamp(stampWarmContext(), settings)
 }
 
 // awaitStamp implements Python Destination._await_stamp: reloads or generates
-// a stamp meeting target_value, persisting new stamps. Callers hold no lock;
+// a stamp meeting target_value, persisting new stamps. Callers hold no lock.
 // stampGenMu serializes generation per destination.
 func (d *Destination) awaitStamp(ctx context.Context, settings common.StampsSettings) bool {
 	d.stampGenMu.Lock()
 	defer d.stampGenMu.Unlock()
 
-	target := min(common.StampCostCap, max(d.targetValue, settings.DestinationValue))
-
 	d.mutex.RLock()
-	current := d.stamp
+	target := min(common.StampCostCap, max(d.targetValue, settings.DestinationValue))
+	current := append([]byte(nil), d.stamp...)
 	currentValue := d.stampValue
 	d.mutex.RUnlock()
 
@@ -185,11 +230,22 @@ type stampJob struct {
 
 var stamper = struct {
 	sync.Mutex
-	pending map[string]struct{}
-	jobs    chan stampJob
-	cancel  context.CancelFunc
-	started bool
+	pending    map[string]struct{}
+	jobs       chan stampJob
+	cancel     context.CancelFunc
+	warmCtx    context.Context
+	warmCancel context.CancelFunc
+	started    bool
 }{pending: make(map[string]struct{})}
+
+func stampWarmContext() context.Context {
+	stamper.Lock()
+	defer stamper.Unlock()
+	if stamper.warmCtx == nil {
+		stamper.warmCtx, stamper.warmCancel = context.WithCancel(context.Background())
+	}
+	return stamper.warmCtx
+}
 
 // enqueueStampedAnnounce defers announce emission until a destination stamp
 // exists, like Python Transport.enqueue_stamped_announce. Returns false when
@@ -224,6 +280,11 @@ func StopStamper() {
 	defer stamper.Unlock()
 	if stamper.cancel != nil {
 		stamper.cancel()
+	}
+	if stamper.warmCancel != nil {
+		stamper.warmCancel()
+		stamper.warmCancel = nil
+		stamper.warmCtx = nil
 	}
 	stamper.pending = make(map[string]struct{})
 	stamper.jobs = nil

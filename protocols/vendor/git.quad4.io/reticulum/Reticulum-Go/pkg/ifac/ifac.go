@@ -49,21 +49,55 @@ func Salt() []byte {
 
 // Identity carries a fully derived Interface Access Code keypair plus the raw
 // HKDF key material used as the HKDF salt for masking.
+//
+// Mask and unmask do not share a scratch buffer. Each call borrows its own
+// mask, so concurrent packets on one interface do not queue behind each other.
+// The mask is the HKDF keystream and is wiped before the buffer returns to
+// the pool.
 type Identity struct {
 	size     int
 	key      []byte
 	identity *identity.Identity
-	scratch  []byte
-	// maskMu serializes MaskInto/Unmask: they share scratch for the HKDF mask
-	// and concurrent sends on one interface would otherwise tear the mask.
-	maskMu sync.Mutex
 }
 
-func (i *Identity) ensureScratch(n int) []byte {
-	if cap(i.scratch) < n {
-		i.scratch = make([]byte, n)
+// ifacMaskPoolMax is the largest keystream buffer kept for reuse. Bigger
+// frames are allocated for that call and left for the garbage collector so
+// one oversized packet cannot pin a large keystream in the pool.
+const ifacMaskPoolMax = 4096
+
+// ifacMask is pooled by pointer. Pooling the slice header itself allocates
+// an interface value on every put.
+type ifacMask struct {
+	b []byte
+}
+
+var ifacMaskPool = sync.Pool{New: func() any { return &ifacMask{} }}
+
+func borrowIFACMask(n int) *ifacMask {
+	m := ifacMaskPool.Get().(*ifacMask)
+	if n <= 0 {
+		m.b = m.b[:0]
+		return m
 	}
-	return i.scratch[:n]
+	if cap(m.b) < n {
+		m.b = make([]byte, n)
+	} else {
+		m.b = m.b[:n]
+	}
+	return m
+}
+
+func releaseIFACMask(m *ifacMask) {
+	if m == nil {
+		return
+	}
+	if cap(m.b) > ifacMaskPoolMax {
+		m.b = nil
+	} else {
+		clear(m.b[:cap(m.b)])
+		m.b = m.b[:0]
+	}
+	ifacMaskPool.Put(m)
 }
 
 // Size returns the per-interface IFAC size in bytes.
@@ -166,8 +200,6 @@ func FromKey(size int, key []byte) (*Identity, error) {
 // MaskInto wraps raw with an IFAC into dst when cap(dst) is large enough.
 // When cap(dst) is too small a new buffer is allocated. Mask delegates here.
 func (i *Identity) MaskInto(dst, raw []byte) ([]byte, error) {
-	i.maskMu.Lock()
-	defer i.maskMu.Unlock()
 	if len(raw) < 2 {
 		return nil, fmt.Errorf("ifac: packet too short (%d bytes) for masking", len(raw))
 	}
@@ -187,18 +219,20 @@ func (i *Identity) MaskInto(dst, raw []byte) ([]byte, error) {
 	copy(dst[2:], ifacSig)
 	copy(dst[2+i.size:], raw[2:])
 
-	mask := i.ensureScratch(maskLen)
-	if err := cryptography.DeriveKeyInto(mask, ifacSig, i.key, nil); err != nil {
+	mask := borrowIFACMask(maskLen)
+	if err := cryptography.DeriveKeyInto(mask.b, ifacSig, i.key, nil); err != nil {
+		releaseIFACMask(mask)
 		return nil, fmt.Errorf("ifac: hkdf mask derive failed: %w", err)
 	}
 	for k, b := range dst {
 		switch {
 		case k == 0:
-			dst[k] = (b ^ mask[k]) | IFACFlag
+			dst[k] = (b ^ mask.b[k]) | IFACFlag
 		case k == 1 || k > i.size+1:
-			dst[k] = b ^ mask[k]
+			dst[k] = b ^ mask.b[k]
 		}
 	}
+	releaseIFACMask(mask)
 	return dst, nil
 }
 
@@ -218,8 +252,6 @@ func (i *Identity) Mask(raw []byte) ([]byte, error) {
 // packet". This function only validates packets that claim to carry an
 // IFAC.
 func (i *Identity) Unmask(raw []byte) ([]byte, bool, error) {
-	i.maskMu.Lock()
-	defer i.maskMu.Unlock()
 	if len(raw) < 2 {
 		return nil, false, fmt.Errorf("ifac: packet too short (%d bytes) for unmasking", len(raw))
 	}
@@ -230,20 +262,22 @@ func (i *Identity) Unmask(raw []byte) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 
-	mask := i.ensureScratch(len(raw))
-	if err := cryptography.DeriveKeyInto(mask, raw[2:2+i.size], i.key, nil); err != nil {
+	mask := borrowIFACMask(len(raw))
+	if err := cryptography.DeriveKeyInto(mask.b, raw[2:2+i.size], i.key, nil); err != nil {
+		releaseIFACMask(mask)
 		return nil, false, fmt.Errorf("ifac: hkdf unmask derive failed: %w", err)
 	}
 
 	rebuilt := make([]byte, 2+len(raw)-2-i.size)
-	rebuilt[0] = (raw[0] ^ mask[0]) & 0x7f
-	rebuilt[1] = raw[1] ^ mask[1]
+	rebuilt[0] = (raw[0] ^ mask.b[0]) & 0x7f
+	rebuilt[1] = raw[1] ^ mask.b[1]
 	for src := 2 + i.size; src < len(raw); src++ {
 		dst := src - i.size
-		rebuilt[dst] = raw[src] ^ mask[src]
+		rebuilt[dst] = raw[src] ^ mask.b[src]
 	}
 
 	expected, err := i.Sign(rebuilt)
+	releaseIFACMask(mask)
 	if err != nil {
 		return nil, false, err
 	}

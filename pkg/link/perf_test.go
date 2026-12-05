@@ -25,6 +25,7 @@ func primedSessionLink(t testing.TB) *Link {
 	if err := setSecBuf(&l.hmacKey, hmac); err != nil {
 		t.Fatal(err)
 	}
+	l.refreshAESBlockLocked()
 	t.Cleanup(func() { l.closeAllSecretKeys() })
 	return l
 }
@@ -84,9 +85,10 @@ func TestLinkEncryptAllocBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	// copySessionKeys (2) plus AES/HMAC ciphertext and intermediates.
-	if allocs > 12 {
-		t.Fatalf("Link.encrypt allocs=%.1f want <= 12", allocs)
+	// Handshake installs the AES block and HMAC. The hot path then allocates
+	// the ciphertext and one small HMAC sum buffer.
+	if allocs > 4 {
+		t.Fatalf("Link.encrypt allocs=%.1f want <= 4", allocs)
 	}
 }
 

@@ -1172,9 +1172,114 @@ func TestParseName(t *testing.T) {
 
 func releaseAnnounceTimebase(d *Destination) {
 	d.mutex.Lock()
+	d.timebaseGen++
 	d.announceTimebase = 0
 	d.timebaseDeferred = false
 	d.mutex.Unlock()
+}
+
+func TestAnnounceTimebaseClockStepEmitsOnce(t *testing.T) {
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := newRecordingInterface("udp")
+	tr := &mockTransport{
+		config: unstampedTestConfig(),
+		interfaces: map[string]common.NetworkInterface{
+			"udp": iface,
+		},
+	}
+	dest, err := New(id, In, Single, "testapp", tr, "aspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dest.mutex.Lock()
+	dest.announceTimebase = time.Now().Unix() + 3600
+	dest.mutex.Unlock()
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("clock step sent %d, want 2", got)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("same second after the step sent %d, want 2", got)
+	}
+}
+
+func TestAnnounceTimebaseClockStepDropsPendingRetry(t *testing.T) {
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := newRecordingInterface("udp")
+	tr := &mockTransport{
+		config: unstampedTestConfig(),
+		interfaces: map[string]common.NetworkInterface{
+			"udp": iface,
+		},
+	}
+	dest, err := New(id, In, Single, "testapp", tr, "aspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dest.mutex.Lock()
+	dest.announceTimebase = time.Now().Unix() + 3600
+	dest.mutex.Unlock()
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("clock step with a pending retry sent %d, want 2", got)
+	}
+	time.Sleep(3 * time.Second)
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("invalidated retry also fired, sent %d", got)
+	}
+}
+
+func TestAnnounceTimebaseSmallSkewStillDefers(t *testing.T) {
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := newRecordingInterface("udp")
+	tr := &mockTransport{
+		config: unstampedTestConfig(),
+		interfaces: map[string]common.NetworkInterface{
+			"udp": iface,
+		},
+	}
+	dest, err := New(id, In, Single, "testapp", tr, "aspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dest.mutex.Lock()
+	dest.announceTimebase = time.Now().Unix() + 1
+	dest.timebaseDeferred = false
+	dest.mutex.Unlock()
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 1 {
+		t.Fatalf("one-second skew sent %d, want 1 until the retry", got)
+	}
 }
 
 // unstampedTestConfig forces stamp generation and enforcement off so announces
