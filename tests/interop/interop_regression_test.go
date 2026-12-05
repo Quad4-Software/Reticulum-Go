@@ -54,8 +54,8 @@ func TestRNS154InteropPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(ciBody, []byte(`rns==1.6.1`)) {
-		t.Fatal("CI must install rns==1.6.1")
+	if !bytes.Contains(ciBody, []byte(`rns==1.6.2`)) {
+		t.Fatal("CI must install rns==1.6.2")
 	}
 	disc := filepath.Join(root, "pkg", "discovery", "discovery.go")
 	discBody, err := os.ReadFile(disc)
