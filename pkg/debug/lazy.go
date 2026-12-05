@@ -16,10 +16,14 @@ type Hex []byte
 
 // LogValue implements slog.LogValuer.
 func (h Hex) LogValue() slog.Value {
-	return slog.StringValue(hex.EncodeToString(h))
+	return slog.StringValue(h.String())
 }
 
 // String implements fmt.Stringer for non-slog use.
+// When redaction is on, hashes longer than four bytes keep a prefix only.
 func (h Hex) String() string {
+	if redactHashes.Load() && len(h) > 4 {
+		return hex.EncodeToString(h[:4]) + ".."
+	}
 	return hex.EncodeToString(h)
 }

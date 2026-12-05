@@ -111,15 +111,20 @@ func ValidateAndDecodeWithIdentity(appData []byte, requiredValue int, expandRoun
 	}
 
 	infoHash := InfoHash(packed)
-	// RNS 1.6.1 transitory mechanism: accept stamps computed against the
-	// non-expanded workblock first, then fall back to expansion.
+	// RNS 1.6.2: the compact workblock is the material itself. A miss falls
+	// back to the 1.6.1 expansion of 20 rounds. That fallback goes away in
+	// 1.6.3. The compact check runs first so a current stamp does not expand.
 	wbNE, err := stamps.StampWorkblock(infoHash, 0)
 	if err != nil {
 		return nil, err
 	}
 	wb := wbNE
 	if !MeetsCost(stamp, requiredValue, wbNE) {
-		wbExp, werr := StampWorkblock(infoHash, expandRounds)
+		legacyRounds := expandRounds
+		if legacyRounds <= 0 {
+			legacyRounds = WorkblockExpandRoundsLegacy
+		}
+		wbExp, werr := stamps.StampWorkblock(infoHash, legacyRounds)
 		if werr != nil {
 			return nil, werr
 		}

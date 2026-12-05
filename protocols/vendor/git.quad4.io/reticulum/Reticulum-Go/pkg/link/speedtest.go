@@ -293,9 +293,13 @@ func RunLoopbackSpeedtest(opt SpeedtestOptions) (SpeedtestResult, error) {
 	// pipe needs the announce emitted synchronously for the link to find a path.
 	cfgA := &common.ReticulumConfig{}
 	cfgA.Stamps.StampDestinationsSet = true
+	cfgA.Stamps.StampLRsSet = true
+	cfgA.Stamps.EnforceStampsSet = true
 	trA := transport.NewTransport(cfgA)
 	cfgB := &common.ReticulumConfig{}
 	cfgB.Stamps.StampDestinationsSet = true
+	cfgB.Stamps.StampLRsSet = true
+	cfgB.Stamps.EnforceStampsSet = true
 	trB := transport.NewTransport(cfgB)
 
 	pa := newSpeedPipe("speedpipeA")

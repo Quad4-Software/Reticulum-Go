@@ -53,6 +53,11 @@ func TestLiveRgostatusTopology(t *testing.T) {
 		"    forward_ip = 127.0.0.1",
 		"    forward_port = " + strconv.Itoa(pyListen),
 		"",
+		"[stamps]",
+		"destination_value = 8",
+		"destination_cost = 8",
+		"lr_cost = 8",
+		"",
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(cfgDir, "config"), []byte(config), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)

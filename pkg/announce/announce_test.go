@@ -15,6 +15,12 @@ import (
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
+func unenforcedAnnounceConfig() *common.ReticulumConfig {
+	cfg := &common.ReticulumConfig{}
+	cfg.Stamps.EnforceStampsSet = true
+	return cfg
+}
+
 type mockAnnounceHandler struct {
 	received bool
 	lastHash []byte
@@ -57,7 +63,7 @@ func (m *mockInterface) IsEnabled() bool {
 func TestNewAnnounce(t *testing.T) {
 	id, _ := identity.New()
 	destHash := make([]byte, 16)
-	config := &common.ReticulumConfig{}
+	config := unenforcedAnnounceConfig()
 
 	ann, err := New(id, destHash, "testapp", []byte("appdata"), false, config)
 	if err != nil {
@@ -75,7 +81,7 @@ func TestNewAnnounce(t *testing.T) {
 func TestCreateAndHandleAnnounce(t *testing.T) {
 	id, _ := identity.New()
 	destHash := DestinationHash(id, "testapp")
-	config := &common.ReticulumConfig{}
+	config := unenforcedAnnounceConfig()
 
 	ann, _ := New(id, destHash, "testapp", []byte("appdata"), false, config)
 	packet, err := ann.CreatePacket()
@@ -100,7 +106,7 @@ func TestHandleAnnounceRejectsDestHashMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ann, err := New(id, make([]byte, 16), "testapp", []byte("appdata"), false, &common.ReticulumConfig{})
+	ann, err := New(id, make([]byte, 16), "testapp", []byte("appdata"), false, unenforcedAnnounceConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +141,7 @@ func TestHandleAnnouncePythonNoRatchet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ann, err := New(id, make([]byte, 16), "pyann", nil, false, &common.ReticulumConfig{})
+	ann, err := New(id, make([]byte, 16), "pyann", nil, false, unenforcedAnnounceConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +161,7 @@ func TestHandleAnnouncePythonNoRatchet(t *testing.T) {
 func TestPropagate(t *testing.T) {
 	id, _ := identity.New()
 	destHash := make([]byte, 16)
-	config := &common.ReticulumConfig{}
+	config := unenforcedAnnounceConfig()
 
 	ann, _ := New(id, destHash, "testapp", []byte("appdata"), false, config)
 
@@ -180,7 +186,7 @@ func TestRandomHashTimestampEncoding(t *testing.T) {
 		t.Fatalf("identity.New: %v", err)
 	}
 	destHash := make([]byte, 16)
-	cfg := &common.ReticulumConfig{}
+	cfg := unenforcedAnnounceConfig()
 
 	ann, err := New(id, destHash, "testapp", []byte("appdata"), false, cfg)
 	if err != nil {
@@ -224,7 +230,7 @@ func TestRandomHashChangesPerAnnounce(t *testing.T) {
 		t.Fatalf("identity.New: %v", err)
 	}
 	destHash := make([]byte, 16)
-	cfg := &common.ReticulumConfig{}
+	cfg := unenforcedAnnounceConfig()
 
 	const randomHashStart = HeaderType1Offset + AnnounceRandomOffset
 	const iterations = 8
@@ -275,7 +281,7 @@ func TestOracle_HandleAnnounceHeaderType2(t *testing.T) {
 		t.Fatal(err)
 	}
 	destHash := DestinationHash(id, "oracle.ht2")
-	ann, err := New(id, destHash, "oracle.ht2", []byte("app"), false, &common.ReticulumConfig{})
+	ann, err := New(id, destHash, "oracle.ht2", []byte("app"), false, unenforcedAnnounceConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +297,7 @@ func TestOracle_HandleAnnounceHeaderType2(t *testing.T) {
 	ht2 = append(ht2, ht1[2:]...)
 
 	handler := &mockAnnounceHandler{}
-	recv, err := New(id, destHash, "oracle.ht2", nil, false, &common.ReticulumConfig{})
+	recv, err := New(id, destHash, "oracle.ht2", nil, false, unenforcedAnnounceConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +321,7 @@ func TestOracle_HandleAnnounceRejectsPathfinderMHops(t *testing.T) {
 		t.Fatal(err)
 	}
 	destHash := DestinationHash(id, "oracle.hops")
-	ann, err := New(id, destHash, "oracle.hops", []byte("x"), false, &common.ReticulumConfig{})
+	ann, err := New(id, destHash, "oracle.hops", []byte("x"), false, unenforcedAnnounceConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +343,7 @@ func TestOracle_HandleAnnounceRejectsPathfinderMHops(t *testing.T) {
 
 func newAnnounceMust(t *testing.T, id *identity.Identity, destHash []byte) *Announce {
 	t.Helper()
-	ann, err := New(id, destHash, "oracle.hops", nil, false, &common.ReticulumConfig{})
+	ann, err := New(id, destHash, "oracle.hops", nil, false, unenforcedAnnounceConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

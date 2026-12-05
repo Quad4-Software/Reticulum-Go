@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/rate"
@@ -21,7 +20,7 @@ func announceReasonHarness(t *testing.T) (*Transport, *simIface) {
 	if err != nil {
 		t.Fatalf("identity: %v", err)
 	}
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
+	tr := NewTransport(unstampedTestConfig(true))
 	tr.SetIdentity(id)
 	iface := newSimIface("reasons")
 	if err := tr.RegisterInterface(iface.GetName(), iface); err != nil {

@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"git.quad4.io/libraries/pbt/pkg/pbt"
-	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
@@ -32,7 +31,7 @@ func TestPBTCreateThenHandleAnnounce(t *testing.T) {
 			if err != nil {
 				return false
 			}
-			ann, err := New(id, DestinationHash(id, "pbtapp"), "pbtapp", data, false, &common.ReticulumConfig{})
+			ann, err := New(id, DestinationHash(id, "pbtapp"), "pbtapp", data, false, unenforcedAnnounceConfig())
 			if err != nil {
 				return false
 			}
@@ -56,7 +55,7 @@ func TestPBTTruncatedAnnounceAlwaysErrors(t *testing.T) {
 			if err != nil {
 				return false
 			}
-			ann, err := New(id, make([]byte, 16), "pbttrunc", nil, false, &common.ReticulumConfig{})
+			ann, err := New(id, make([]byte, 16), "pbttrunc", nil, false, unenforcedAnnounceConfig())
 			if err != nil {
 				return false
 			}
@@ -81,7 +80,7 @@ func TestPBTHopOverflowAlwaysErrors(t *testing.T) {
 			if err != nil {
 				return false
 			}
-			ann, err := New(id, make([]byte, 16), "pbthops", nil, false, &common.ReticulumConfig{})
+			ann, err := New(id, make([]byte, 16), "pbthops", nil, false, unenforcedAnnounceConfig())
 			if err != nil {
 				return false
 			}

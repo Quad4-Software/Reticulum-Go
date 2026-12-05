@@ -3,7 +3,10 @@
 
 package common
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type ConfigProvider interface {
 	GetConfigPath() string
@@ -71,6 +74,13 @@ type InterfaceConfig struct {
 	IFACNetname string
 	IFACNetkey  string
 	PublishIFAC bool
+
+	// PreviousPassphrase and PreviousNetworkName accept inbound IFAC from the
+	// prior access code while a passphrase is rolled. Outbound traffic uses
+	// the current passphrase only. An empty previous network name keeps the
+	// current network name. Both empty means there is no previous code.
+	PreviousPassphrase  string
+	PreviousNetworkName string
 
 	// PipeInterface subprocess command and respawn delay (seconds).
 	Command      string
@@ -269,11 +279,46 @@ const (
 	SharedInstanceUnix = "unix"
 )
 
+// IFAC bridge policies for [reticulum] ifac_policy. The wire format does not
+// change. segment is the default. open is what Python transport does.
+const (
+	IFACPolicySegment = "segment"
+	IFACPolicyOpen    = "open"
+	IFACPolicySame    = "same"
+)
+
+// NormalizeIFACPolicy returns the canonical policy. The bool is false when
+// value is not one of the known policies. An empty value is segment.
+func NormalizeIFACPolicy(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", IFACPolicySegment:
+		return IFACPolicySegment, true
+	case IFACPolicyOpen:
+		return IFACPolicyOpen, true
+	case IFACPolicySame:
+		return IFACPolicySame, true
+	default:
+		return IFACPolicySegment, false
+	}
+}
+
 // ReticulumConfig represents the main configuration structure
 type ReticulumConfig struct {
 	ConfigPath      string
 	EnableTransport bool
-	ShareInstance   bool
+
+	// IFACPolicy selects how this instance bridges interfaces after the
+	// access code is checked. Empty means segment. open forwards IFAC
+	// ingress onto interfaces with no IFAC, matching Python. same bridges
+	// only interfaces that share the current IFAC key.
+	IFACPolicy string
+
+	// IFACOnly keeps packets this instance originates off interfaces that
+	// have no IFAC, once any non-local interface has one. Default false.
+	// Relayed traffic that arrived in the clear is not origination.
+	IFACOnly bool
+
+	ShareInstance bool
 
 	// EnablePacketProfiling turns on per-packet-job live profiling spans
 	// (profiler_results RPC). Off by default: the capture costs a few
@@ -532,6 +577,10 @@ type ReticulumConfig struct {
 
 	// LogFormat is text or json for structured logs.
 	LogFormat string
+
+	// RedactLogs shortens destination hashes in structured logs to a prefix.
+	// Off by default so a local console still shows the full hash.
+	RedactLogs bool
 
 	// Inbound queue lengths (RNS 1.5.0 qlen_in_*). Zero uses transport defaults.
 	QLenInboundData     int

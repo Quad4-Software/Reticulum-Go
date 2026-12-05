@@ -357,6 +357,7 @@ func LoadConfig(path string) (*common.ReticulumConfig, error) {
 
 	cfg.NormalizeInMemoryFlags()
 	cfg.ApplyNodeProfile()
+	warnIFACPosture(cfg)
 	return cfg, nil
 }
 
@@ -366,6 +367,14 @@ func applyGlobalOption(cfg *common.ReticulumConfig, key, value string) {
 	switch strings.ToLower(key) {
 	case "enable_transport":
 		setBool(&cfg.EnableTransport, value)
+	case "ifac_policy":
+		policy, ok := common.NormalizeIFACPolicy(value)
+		if !ok {
+			debug.Log(debug.DebugWarning, "Unknown ifac_policy, using segment", "value", value)
+		}
+		cfg.IFACPolicy = policy
+	case "ifac_only":
+		setBool(&cfg.IFACOnly, value)
 	case "enable_packet_profiling":
 		setBool(&cfg.EnablePacketProfiling, value)
 	case "share_instance":
@@ -580,23 +589,35 @@ func applyLoggingOption(cfg *common.ReticulumConfig, key, value string) {
 		cfg.LogFile = strings.TrimSpace(value)
 	case "format":
 		cfg.LogFormat = strings.ToLower(strings.TrimSpace(value))
+	case "redact_logs", "redact_hashes":
+		setBool(&cfg.RedactLogs, value)
 	}
 }
 
-// applyStampsOption handles keys under [stamps] (RNS 1.6.0). Booleans only
-// enable. Floats are stored raw and clamped when applied so StampsSettings
-// matches Reticulum.py.
+// applyStampsOption handles keys under [stamps] (RNS 1.6.2). enforce_stamps
+// honors yes and no. Other booleans only enable. Floats are stored raw and
+// clamped when applied so StampsSettings matches Reticulum.py.
 func applyStampsOption(cfg *common.ReticulumConfig, key, value string) {
 	s := &cfg.Stamps
 	switch strings.ToLower(key) {
 	case "enforce_stamps":
-		setBool(&s.EnforceStamps, value)
+		if setBool(&s.EnforceStamps, value) {
+			s.EnforceStampsSet = true
+		}
 	case "stamp_destinations":
 		setBool(&s.StampDestinations, value)
 	case "stamp_prs":
 		setBool(&s.StampPRs, value)
 	case "always_stamp_lrs":
-		setBool(&s.AlwaysStampLRs, value)
+		var on bool
+		if !setBool(&on, value) {
+			break
+		}
+		if !on {
+			debug.Log(debug.DebugWarning, "always_stamp_lrs = no is ignored. Link requests stay stamped so peers that require a link stamp still accept them.")
+			break
+		}
+		s.AlwaysStampLRs = true
 	case "destination_cost":
 		if setFloat(value, &s.DestinationCost) {
 			s.DestinationCostSet = true
@@ -823,6 +844,14 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 		setIFACSize(value, &iface.IFACSize)
 	case "publish_ifac":
 		setBool(&iface.PublishIFAC, value)
+	case "previous_passphrase", "previous_pass_phrase":
+		if !warnAmbiguousIFAC(iface.Name, value) {
+			iface.PreviousPassphrase = value
+		}
+	case "previous_network_name", "previous_networkname":
+		if !warnAmbiguousIFAC(iface.Name, value) {
+			iface.PreviousNetworkName = value
+		}
 	case "command":
 		iface.Command = value
 	case "respawn_delay", "respawn_interval":

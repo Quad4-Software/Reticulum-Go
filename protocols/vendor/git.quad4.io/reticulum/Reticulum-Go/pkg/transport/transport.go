@@ -317,6 +317,10 @@ type Transport struct {
 	// requests for later RPC/stats exposure (RNS 1.6.0 prxpkts/prtxpkts).
 	PRRxCount atomic.Uint64
 	PRTxCount atomic.Uint64
+
+	// ifacRelayDrops counts relay and origination decisions refused by
+	// ifac_policy or ifac_only. It is not exported on the Python stats map.
+	ifacRelayDrops atomic.Uint64
 }
 
 // SetBlackholeTable sets the blackhole table. handleAnnouncePacket drops
@@ -859,7 +863,7 @@ func (t *Transport) effectiveHopLimiter() int {
 }
 
 // cullUnusedPathPoolLocked drops the oldest never-used paths down to the
-// RNS 1.6.1 unused pool target: PATH_POOL_UNUSED_MAX reduced by however far
+// RNS 1.6.2 unused pool target: PATH_POOL_UNUSED_MAX reduced by however far
 // used paths exceed PATH_POOL_USED_TARGET, floored at PATH_POOL_UNUSED_MIN.
 // Caller must hold t.mutex.
 func (t *Transport) cullUnusedPathPoolLocked(unused []unusedPathInfo, usedCount int, now time.Time) {
@@ -1776,6 +1780,10 @@ func (t *Transport) requestPath(destinationHash []byte, onInterface string, tag,
 		if !ifaceReadyForPathRequest(iface) {
 			return common.ErrTransportIfaceNotReadyForPRf(onInterface)
 		}
+		if !t.AllowLocalIFACEgress(iface) {
+			t.noteIFACRelayDrop(nil, iface)
+			return ErrIFACOnlyClear
+		}
 		if err := sendOnInterface(iface, pkt.Raw, ""); err != nil {
 			return err
 		}
@@ -1784,8 +1792,14 @@ func (t *Transport) requestPath(destinationHash []byte, onInterface string, tag,
 	}
 
 	var sent int
+	var blockedClear int
 	for _, e := range t.snapshotRegisteredInterfaces() {
 		if !ifaceReadyForPathRequest(e.iface) {
+			continue
+		}
+		if !t.AllowLocalIFACEgress(e.iface) {
+			blockedClear++
+			t.noteIFACRelayDrop(nil, e.iface)
 			continue
 		}
 		if err := sendOnInterface(e.iface, pkt.Raw, ""); err != nil {
@@ -1799,6 +1813,9 @@ func (t *Transport) requestPath(destinationHash []byte, onInterface string, tag,
 		}
 	}
 	if sent == 0 {
+		if blockedClear > 0 {
+			return ErrIFACOnlyClear
+		}
 		debug.Log(debug.DebugWarning, common.MsgTransportNoOutgoingForPR,
 			"dest_hash", debug.Hex(destinationHash),
 			"hint", "enable an online outgoing interface with positive bitrate")
@@ -1977,6 +1994,10 @@ func (p *LinkPacket) send() error {
 	if !ok || iface == nil {
 		return errors.New("interface not found")
 	}
+	if !t.AllowLocalIFACEgress(iface) {
+		t.noteIFACRelayDrop(nil, iface)
+		return ErrIFACOnlyClear
+	}
 
 	return sendOnInterface(iface, packet, "")
 }
@@ -2001,11 +2022,18 @@ func SendAnnounce(packet []byte) error {
 	}
 
 	var lastErr error
+	sent := 0
+	blockedClear := 0
 	for _, e := range t.snapshotRegisteredInterfaces() {
 		if !e.iface.IsEnabled() || !e.iface.IsOnline() {
 			continue
 		}
 		if !common.InterfaceAllowsOutgoing(e.iface) {
+			continue
+		}
+		if !t.AllowLocalIFACEgress(e.iface) {
+			blockedClear++
+			t.noteIFACRelayDrop(nil, e.iface)
 			continue
 		}
 		if len(destHash) > 0 && !t.shouldForwardAnnounceOn(destHash, e.iface, nil) {
@@ -2016,7 +2044,12 @@ func SendAnnounce(packet []byte) error {
 				continue
 			}
 			lastErr = err
+			continue
 		}
+		sent++
+	}
+	if sent == 0 && blockedClear > 0 && lastErr == nil {
+		return ErrIFACOnlyClear
 	}
 
 	return lastErr
@@ -2983,8 +3016,8 @@ func (t *Transport) forwardAnnouncePacket(data []byte, dest hash16, destinationH
 		if !t.shouldForwardAnnounceOn(destinationHash, outIface, fromIface) {
 			continue
 		}
-		if !ifacRelayAllowed(fromIface, outIface) {
-			logIFACRelayDrop(fromIface, outIface)
+		if !t.ifacRelayAllowed(fromIface, outIface) {
+			t.noteIFACRelayDrop(fromIface, outIface)
 			continue
 		}
 
@@ -3686,6 +3719,11 @@ func (t *Transport) SendPacket(p *packet.Packet) error {
 	}
 
 	t.applyLocalHopsDeltaIfNeeded(p, path.Interface)
+
+	if path.Interface != nil && !t.AllowLocalIFACEgress(path.Interface) {
+		t.noteIFACRelayDrop(nil, path.Interface)
+		return ErrIFACOnlyClear
+	}
 
 	data, err := p.Serialize()
 	if err != nil {

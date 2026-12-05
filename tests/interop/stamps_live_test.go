@@ -126,14 +126,26 @@ func TestLiveInteropGoLinkToStampedPython(t *testing.T) {
 			})
 			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 
+			// Default enforcement requires cost 23.5. A value-10 announce is
+			// dropped. The cost8 case is the accept path.
+			wait := 60 * time.Second
+			if !tc.wantStrip {
+				wait = 8 * time.Second
+			}
 			var srvID *identity.Identity
-			deadline := time.Now().Add(60 * time.Second)
+			deadline := time.Now().Add(wait)
 			for time.Now().Before(deadline) {
 				if id, err := identity.Recall(pyDest); err == nil && id != nil && tr.HasPath(pyDest) {
 					srvID = id
 					break
 				}
 				time.Sleep(100 * time.Millisecond)
+			}
+			if !tc.wantStrip {
+				if tr.HasPath(pyDest) {
+					t.Fatal("under-cost announce accepted under default enforcement")
+				}
+				return
 			}
 			if srvID == nil {
 				t.Fatal("announce never received")
@@ -461,8 +473,9 @@ func TestLiveInteropEnforcedPythonPathRequest(t *testing.T) {
 			pyForward := freeUDPPort(t)
 			tr, _, cleanup := setupGoStampPeer(t, common.StampsConfig{
 				StampPRsSet: true, StampPRs: tc.stampPRs,
-				PRValue: 10, PRValueSet: true,
-				PRStampTimeout: 30, PRStampTimeoutSet: true,
+				PRValue: 16, PRValueSet: true,
+				PRStampTimeout: 45, PRStampTimeoutSet: true,
+				DestinationCost: 8, DestinationCostSet: true,
 			}, pyListen, pyForward)
 			defer cleanup()
 
@@ -475,7 +488,7 @@ func TestLiveInteropEnforcedPythonPathRequest(t *testing.T) {
 			if err := tr.RequestPath(pyDest, "interop_udp", nil, false); err != nil {
 				t.Fatalf("request path: %v", err)
 			}
-			deadline := time.Now().Add(20 * time.Second)
+			deadline := time.Now().Add(45 * time.Second)
 			for time.Now().Before(deadline) {
 				if tr.HasPath(pyDest) {
 					break

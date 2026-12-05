@@ -345,8 +345,8 @@ func (t *Transport) forwardTransportPacket(pkt *packet.Packet, raw []byte, sourc
 		}
 		return true
 	}
-	if !ifacRelayAllowed(sourceIface, path.Interface) {
-		logIFACRelayDrop(sourceIface, path.Interface)
+	if !t.ifacRelayAllowed(sourceIface, path.Interface) {
+		t.noteIFACRelayDrop(sourceIface, path.Interface)
 		return true
 	}
 
@@ -631,8 +631,8 @@ func (t *Transport) forwardLinkData(linkID []byte, raw []byte, sourceIface commo
 	if outIface == nil || !outIface.IsEnabled() {
 		return true
 	}
-	if !ifacRelayAllowed(sourceIface, outIface) {
-		logIFACRelayDrop(sourceIface, outIface)
+	if !t.ifacRelayAllowed(sourceIface, outIface) {
+		t.noteIFACRelayDrop(sourceIface, outIface)
 		return true
 	}
 
@@ -718,8 +718,8 @@ func (t *Transport) relayBridgedLinkRequestHT1(pkt *packet.Packet, raw []byte, s
 		}
 		return true
 	}
-	if !ifacRelayAllowed(sourceIface, path.Interface) {
-		logIFACRelayDrop(sourceIface, path.Interface)
+	if !t.ifacRelayAllowed(sourceIface, path.Interface) {
+		t.noteIFACRelayDrop(sourceIface, path.Interface)
 		return true
 	}
 
@@ -778,8 +778,8 @@ func (t *Transport) discoveryFanoutIfaces(exclude common.NetworkInterface) []com
 			}
 			continue
 		}
-		if !ifacRelayAllowed(exclude, iface) {
-			logIFACRelayDrop(exclude, iface)
+		if !t.ifacRelayAllowed(exclude, iface) {
+			t.noteIFACRelayDrop(exclude, iface)
 			continue
 		}
 		ifaces = append(ifaces, iface)

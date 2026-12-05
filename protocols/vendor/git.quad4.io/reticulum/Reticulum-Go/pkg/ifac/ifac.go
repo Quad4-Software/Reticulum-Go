@@ -4,6 +4,7 @@
 package ifac
 
 import (
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -70,6 +71,17 @@ func (i *Identity) Size() int { return i.size }
 
 // Key returns the 64-byte HKDF output used as the masking salt.
 func (i *Identity) Key() []byte { return append([]byte(nil), i.key...) }
+
+// SameKey reports whether other was derived from the same network name and
+// passphrase. The comparison is constant time and ignores the truncated
+// signature size. A previous access code is a different identity and is not
+// the same key.
+func (i *Identity) SameKey(other *Identity) bool {
+	if i == nil || other == nil || len(i.key) != len(other.key) || len(i.key) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare(i.key, other.key) == 1
+}
 
 // Sign returns the last size bytes of the Ed25519 signature of raw.
 func (i *Identity) Sign(raw []byte) ([]byte, error) {

@@ -86,8 +86,8 @@ var AllRules = []Rule{
 	{
 		ID: RuleAnnounceLoop, Severity: SeverityWarning,
 		Title: "Announce inside a loop",
-		Why:   "Bursts of Announce calls hit ErrDestAnnounceThrottled after 8 announces in 10 seconds. Spinning does not make the mesh hear you faster.",
-		Hint:  "handle ErrDestAnnounceThrottled and back off instead of looping Announce",
+		Why:   "A second Announce in the same unix second is deferred 2.5 seconds, and another call while that retry is waiting is dropped. Spinning does not make the mesh hear you faster.",
+		Hint:  "announce once and wait for the path, then call again after the current second",
 		Refs:  []string{"docs/en/identity-and-destinations.md", "docs/en/api-reference.md"},
 	},
 	{

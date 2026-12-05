@@ -27,6 +27,9 @@ func buildValidAnnounceForReceiver(t testing.TB) ([]byte, *Transport, *simIface)
 		t.Fatalf("identity.New: %v", err)
 	}
 	cfg := &common.ReticulumConfig{EnableTransport: true}
+	// The ingest budget measures parse, verify, and path update. Production
+	// defaults drop an unstamped announce before that work.
+	cfg.Stamps.EnforceStampsSet = true
 	tr := NewTransport(cfg)
 	tr.SetIdentity(id)
 

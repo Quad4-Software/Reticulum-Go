@@ -360,7 +360,7 @@ func TestDeferredAnnouncesDoNotConsumeBurstBudget(t *testing.T) {
 
 	// Far more calls than the burst limit while the stamp does not exist
 	// yet. None of them may fail with ErrDestAnnounceThrottled.
-	for i := range announceBurstMax * 3 {
+	for i := range 24 {
 		if err := d.Announce(false, nil, nil); err != nil {
 			t.Fatalf("deferred announce %d: %v", i, err)
 		}

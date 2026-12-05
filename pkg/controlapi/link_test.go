@@ -252,6 +252,8 @@ func newLinkTestServer(t *testing.T) (*Server, *transport.Transport, []byte) {
 	// propagation. The 1.6.1 default announce stamp would defer the
 	// announce past the path deadline.
 	cfg.Stamps.StampDestinationsSet = true
+	cfg.Stamps.EnforceStampsSet = true
+	cfg.Stamps.StampLRsSet = true
 
 	tr := transport.NewTransport(cfg)
 	t.Cleanup(func() { _ = tr.Close() })

@@ -3,7 +3,7 @@
 
 package common
 
-// StampsSettings carries the resolved RNS 1.6.1 stamp knobs (Transport.py
+// StampsSettings carries the resolved RNS 1.6.2 stamp knobs (Transport.py
 // STAMPS_* constants and [stamps] config values). The zero value is not the
 // default. Use DefaultStampsSettings.
 type StampsSettings struct {
@@ -28,13 +28,18 @@ type StampsSettings struct {
 	WorkerNiceness int // Stamps.NICENESS, default 16
 }
 
-// DefaultStampsSettings returns the Python 1.6.1 defaults.
+// DefaultStampsSettings returns the Python 1.6.2 defaults. Enforcement
+// and link-request stamping are on. enforce_stamps = no is the local
+// opt-out for a closed network. always_stamp_lrs = no is ignored.
 func DefaultStampsSettings() StampsSettings {
 	return StampsSettings{
 		Enabled:           true,
+		Enforced:          true,
+		LREnforced:        true,
 		StampDestinations: true,
 		StampPRs:          true,
 		StampLRs:          true,
+		AlwaysStampLRs:    true,
 		DestinationCost:   23.5,
 		DestinationValue:  25.0,
 		PRCost:            15.8,
@@ -47,10 +52,11 @@ func DefaultStampsSettings() StampsSettings {
 }
 
 // StampsConfig is the parsed [stamps] config section. Booleans only enable
-// (matching Reticulum.py: a true value sets the flag. False/unset leaves the
-// default). Float fields apply clamping on Apply.
+// Float fields apply clamping on Apply. enforce_stamps honors an explicit
+// no via EnforceStampsSet. Other config booleans only enable.
 type StampsConfig struct {
 	EnforceStamps     bool
+	EnforceStampsSet  bool
 	StampDestinations bool
 	StampPRs          bool
 	AlwaysStampLRs    bool
@@ -59,7 +65,7 @@ type StampsConfig struct {
 	StampLRs    bool
 	StampLRsSet bool
 	// StampDestinationsSet/StampPRsSet are runtime/test toggles to force
-	// the 1.6.1 defaults back off. Config-file booleans only enable.
+	// generation off. Config-file booleans for those keys only enable.
 	StampDestinationsSet bool
 	StampPRsSet          bool
 
@@ -103,7 +109,10 @@ func clampCost(v, cap float64) float64 {
 // Apply merges the parsed config onto base with Python clamping.
 func (c StampsConfig) Apply(base StampsSettings) StampsSettings {
 	s := base
-	if c.EnforceStamps {
+	if c.EnforceStampsSet {
+		s.Enforced = c.EnforceStamps
+		s.LREnforced = c.EnforceStamps
+	} else if c.EnforceStamps {
 		s.Enforced = true
 		s.LREnforced = true
 	}

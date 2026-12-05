@@ -28,10 +28,12 @@ func TestValidateLinkRequestStampEnforced(t *testing.T) {
 	_ = priv
 
 	l := &Link{transport: nil}
-	// nil transport means defaults. LREnforced false means never rejects.
 	v, err := l.validateLinkRequestStamp(destHash, 8, pub[:], sigPub)
 	if err != nil || v < 8 {
-		t.Fatalf("unenforced: v=%v err=%v", v, err)
+		t.Fatalf("stamp meeting cost 8: v=%v err=%v", v, err)
+	}
+	if _, err := l.validateLinkRequestStamp(destHash, 40, pub[:], sigPub); err == nil {
+		t.Fatal("default LR enforcement should reject a stamp below cost 40")
 	}
 }
 

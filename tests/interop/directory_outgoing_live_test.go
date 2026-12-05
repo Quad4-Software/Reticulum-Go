@@ -144,6 +144,7 @@ func TestLiveDirectoryOutgoingPolicy(t *testing.T) {
 	// 1.6.1 defaults defer announces to the async stamper, which would hide
 	// the synchronous no-writable error this test asserts.
 	cfg.Stamps.StampDestinationsSet = true
+	cfg.Stamps.EnforceStampsSet = true
 	cfg.Stamps.DestinationValue = 8
 	cfg.Stamps.DestinationValueSet = true
 	tr := transport.NewTransport(cfg)

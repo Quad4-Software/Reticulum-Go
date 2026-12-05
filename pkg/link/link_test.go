@@ -309,6 +309,7 @@ func TestChooseHashmapUpdateSegment_SelectsNextSegmentBoundary(t *testing.T) {
 func unstampedLinkConfig() *common.ReticulumConfig {
 	return &common.ReticulumConfig{
 		Stamps: common.StampsConfig{
+			EnforceStampsSet:     true,
 			StampDestinationsSet: true,
 			StampPRsSet:          true,
 			StampLRsSet:          true,

@@ -110,6 +110,10 @@ func (t *Transport) sendPacketProof(pkt *packet.Packet, id interface {
 	}
 
 	if iface != nil {
+		if !t.AllowLocalIFACEgress(iface) {
+			t.noteIFACRelayDrop(nil, iface)
+			return ErrIFACOnlyClear
+		}
 		return sendOnInterface(iface, raw, "")
 	}
 	return t.SendPacket(proofPkt)

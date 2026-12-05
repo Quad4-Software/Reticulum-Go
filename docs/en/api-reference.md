@@ -170,9 +170,9 @@ if err != nil {
 
 Do not wait a flat 15 seconds for a path or link. AwaitPath sizes the wait from the slowest online outgoing interface. Establish still needs a path (it will error if discovery produced none). Pass 0 to Request so the receipt timeout follows link RTT. Prefer established and closed callbacks on NewLink over polling.
 
-Do not loop RequestPath, Announce, Establish, or Request. Repeats return ErrPathRequestThrottled, ErrDestAnnounceThrottled, ErrLinkEstablishBusy / ErrLinkAlreadySettled, or ErrLinkRequestBusy / ErrLinkRequestDuplicate. RequestPath with no ready outgoing interface returns ErrTransportNoOutgoingForPR. Wait on callbacks or AwaitPath.
+Do not loop RequestPath, Announce, Establish, or Request. A second Announce in the same unix second is deferred 2.5 seconds and a further call while that retry waits is dropped. Repeats of RequestPath return ErrPathRequestThrottled. Repeats of Establish or Request return ErrLinkEstablishBusy / ErrLinkAlreadySettled or ErrLinkRequestBusy / ErrLinkRequestDuplicate. RequestPath with no ready outgoing interface returns ErrTransportNoOutgoingForPR. Wait on callbacks or AwaitPath.
 
-Each of these misuse paths also logs a warning once per minute naming the destination or link, so retry loops are visible in logs without flooding them. The same gate covers link request timeouts and abandoned mid-transfer responses.
+RequestPath repeats and link retries log a warning naming the destination or link. A same-second announce that is already deferred logs a warning and is dropped. The same gate covers link request timeouts and abandoned mid-transfer responses.
 
 Run reticulum-go zen on your module to catch these patterns in source before they ship. See [CLI utilities](utilities.md#rgozen).
 

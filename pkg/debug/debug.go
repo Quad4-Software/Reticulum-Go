@@ -31,8 +31,14 @@ var (
 	// levelAtomic mirrors *debugLevel so hot-path callers can check
 	// debug.Enabled(level) without a mutex and without evaluating
 	// expensive log arguments when the message would be filtered.
-	levelAtomic atomic.Int64
+	levelAtomic  atomic.Int64
+	redactHashes atomic.Bool
 )
+
+// SetRedactHashes toggles prefix-only rendering of debug.Hex values.
+func SetRedactHashes(on bool) {
+	redactHashes.Store(on)
+}
 
 func init() {
 	levelAtomic.Store(int64(*debugLevel))
@@ -171,14 +177,22 @@ func ConfigureDestination(cfg *common.ReticulumConfig) error {
 	if cfg == nil {
 		return nil
 	}
+	redactHashes.Store(cfg.RedactLogs)
 	dest := strings.ToLower(strings.TrimSpace(cfg.LogDestination))
 	if dest == "" {
 		dest = "stderr"
 	}
 	parts := splitLogDestinations(dest)
 
+	warnRemote := false
 	mu.Lock()
-	defer mu.Unlock()
+	defer func() {
+		remote := warnRemote
+		mu.Unlock()
+		if remote {
+			Log(DebugWarning, "Logs are leaving stderr with full destination hashes. Set redact_logs = yes to keep prefixes only.")
+		}
+	}()
 
 	if logFile != nil {
 		_ = logFile.Close()
@@ -280,6 +294,7 @@ func ConfigureDestination(cfg *common.ReticulumConfig) error {
 	if initialized.Load() {
 		rebuildLocked()
 	}
+	warnRemote = (wantFile || wantSyslog || wantJournald) && !cfg.RedactLogs
 	return nil
 }
 

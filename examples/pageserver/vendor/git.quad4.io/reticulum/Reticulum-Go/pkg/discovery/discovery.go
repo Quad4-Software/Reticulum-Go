@@ -80,9 +80,13 @@ const (
 // stamping discovery announcements.
 const DefaultStampValue = 16
 
-// WorkblockExpandRounds controls the HKDF expansion rounds used to derive the
-// stamp workblock for discovery announcements.
-const WorkblockExpandRounds = lxstamper.DiscoveryRounds
+// WorkblockExpandRounds is the expansion used when emitting interface
+// discovery stamps. RNS 1.6.2 emits the material itself.
+const WorkblockExpandRounds = 0
+
+// WorkblockExpandRoundsLegacy is the RNS 1.6.1 discovery expansion.
+// Receive still accepts stamps built with it. Emission does not use it.
+const WorkblockExpandRoundsLegacy = 20
 
 // StampSize is the size in bytes of a discovery proof-of-work stamp
 // (one identity hash).
@@ -482,7 +486,7 @@ func safeDecodeBytes(dec *msgpack.Decoder, maxLen int) ([]byte, error) {
 // StampWorkblock builds the workblock used by StampValue and StampValid.
 // RNS 1.6.0 uses RNS.Stamps.stamp_workblock (HKDF expansion).
 func StampWorkblock(material []byte, expandRounds int) ([]byte, error) {
-	if expandRounds <= 0 {
+	if expandRounds < 0 {
 		expandRounds = WorkblockExpandRounds
 	}
 	return stamps.StampWorkblock(material, expandRounds)
@@ -518,10 +522,11 @@ func MeetsCost(stamp []byte, targetCost int, workblock []byte) bool {
 }
 
 // GenerateStamp brute-forces a 32-byte stamp meeting the LXStamper threshold
-// for stampCost. expandRounds defaults to WorkblockExpandRounds when <= 0.
-// stampCost <= 0 returns a random stamp without searching (zero cost is free).
+// for stampCost. A negative expandRounds selects WorkblockExpandRounds.
+// Zero keeps the material unexpanded. stampCost <= 0 returns a random stamp
+// without searching (zero cost is free).
 func GenerateStamp(messageID []byte, stampCost int, expandRounds int) (stamp []byte, value int, err error) {
-	if expandRounds <= 0 {
+	if expandRounds < 0 {
 		expandRounds = WorkblockExpandRounds
 	}
 	if stampCost <= 0 {
@@ -611,11 +616,11 @@ func toIntOK(v any) (int64, bool) {
 
 // AutoconnectMinVersions maps announced TRANSPORT_IMPL names to the minimum
 // version eligible for discovery auto-connect, matching Python
-// InterfaceDiscovery.AUTOCONNECT_IMPLS + AUTOCONNECT_MIN_V (RNS 1.6.0).
-// Python accepts only "RNS" >= 1.5.7. This port also admits its own
+// InterfaceDiscovery.AUTOCONNECT_IMPLS + AUTOCONNECT_MIN_V (RNS 1.6.2).
+// Python accepts only "RNS" >= 1.6.1. This port also admits its own
 // implementation name. Version signalling first shipped in v1.1.0.
 var AutoconnectMinVersions = map[string]string{
-	"RNS":              "1.5.7",
+	"RNS":              "1.6.1",
 	ImplementationName: "1.1.0",
 }
 

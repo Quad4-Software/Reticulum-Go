@@ -36,6 +36,7 @@ func TestUDPPathE2E(t *testing.T) {
 
 	cfgA := common.DefaultConfig()
 	cfgA.Stamps.StampDestinationsSet = true
+	cfgA.Stamps.EnforceStampsSet = true
 	cfgA.ShareInstance = false
 	cfgA.EnableControlAPI = false
 	cfgA.Interfaces = map[string]*common.InterfaceConfig{
@@ -50,6 +51,7 @@ func TestUDPPathE2E(t *testing.T) {
 	}
 	cfgB := common.DefaultConfig()
 	cfgB.Stamps.StampDestinationsSet = true
+	cfgB.Stamps.EnforceStampsSet = true
 	cfgB.ShareInstance = false
 	cfgB.EnableControlAPI = false
 	cfgB.Interfaces = map[string]*common.InterfaceConfig{

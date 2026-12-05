@@ -42,10 +42,8 @@ func signedAnnounce(t *testing.T, tr *Transport, id *identity.Identity) (raw, de
 
 func transportWithIfaceConfig(t *testing.T, inCfg, outCfg *common.InterfaceConfig) (tr *Transport, in, out *trackingIface) {
 	t.Helper()
-	cfg := &common.ReticulumConfig{
-		EnableTransport: true,
-		Interfaces:      map[string]*common.InterfaceConfig{},
-	}
+	cfg := unstampedTestConfig(true)
+	cfg.Interfaces = map[string]*common.InterfaceConfig{}
 	if inCfg != nil {
 		cfg.Interfaces["in"] = inCfg
 	}

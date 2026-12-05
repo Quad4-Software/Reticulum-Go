@@ -93,6 +93,7 @@ func unstampedTestConfig(transport bool) *common.ReticulumConfig {
 	return &common.ReticulumConfig{
 		EnableTransport: transport,
 		Stamps: common.StampsConfig{
+			EnforceStampsSet:     true,
 			StampDestinationsSet: true,
 			StampPRsSet:          true,
 		},

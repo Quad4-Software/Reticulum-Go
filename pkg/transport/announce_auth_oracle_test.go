@@ -78,7 +78,9 @@ func signedAnnounceRaw(t *testing.T, tr *Transport, id *identity.Identity) (raw,
 // Guarantee: bad announce signature does not Remember, register path, or notify handlers.
 func TestOracleBadAnnounceSignatureLeavesStateClean(t *testing.T) {
 	health.Default.Reset()
-	tr := NewTransport(common.DefaultConfig())
+	cfg := common.DefaultConfig()
+	cfg.Stamps.EnforceStampsSet = true
+	tr := NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}
@@ -129,7 +131,9 @@ func TestOracleBadAnnounceSignatureLeavesStateClean(t *testing.T) {
 
 // Guarantee: destination hash mismatch after signature tamper still leaves state clean.
 func TestOracleBadAnnounceDestHashLeavesStateClean(t *testing.T) {
-	tr := NewTransport(common.DefaultConfig())
+	cfg := common.DefaultConfig()
+	cfg.Stamps.EnforceStampsSet = true
+	tr := NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}
@@ -173,7 +177,9 @@ func TestOracleBadAnnounceDestHashLeavesStateClean(t *testing.T) {
 // Guarantee: dest hash already known under a different public key is rejected
 // and does not replace the stored key, register a path, or notify handlers.
 func TestOracleAnnouncePublicKeyMismatchLeavesStateClean(t *testing.T) {
-	tr := NewTransport(common.DefaultConfig())
+	cfg := common.DefaultConfig()
+	cfg.Stamps.EnforceStampsSet = true
+	tr := NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}

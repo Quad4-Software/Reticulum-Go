@@ -179,7 +179,7 @@ func matrixMutualPath(t *testing.T, trA, trB *transport.Transport, hashA, hashB 
 		if time.Now().After(deadline) {
 			t.Fatalf("mutual path timeout: a to b=%v b to a=%v", trA.HasPath(hashB), trB.HasPath(hashA))
 		}
-		// Stay under the announce burst limit of 8 per 10s.
+		// Stay out of the same unix second as the previous announce.
 		if time.Since(lastAnnounce) >= 1500*time.Millisecond {
 			_ = destA.Announce(false, nil, nil)
 			_ = destB.Announce(false, nil, nil)

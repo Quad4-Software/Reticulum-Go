@@ -5,6 +5,7 @@ package transport
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
@@ -38,25 +39,28 @@ func newClearIface(name string) *mockInterface {
 }
 
 func TestIFACRelayAllowedMatrix(t *testing.T) {
+	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
+	defer func() { _ = tr.Close() }()
+
 	ifacA := newIFACIface(t, "a", "net-a")
 	ifacB := newIFACIface(t, "b", "net-b")
 	clear := newClearIface("clear")
 	local := newClearIface("local")
 	local.Type = common.IFTypeUnix
 
-	if ifacRelayAllowed(ifacA, clear) {
+	if tr.ifacRelayAllowed(ifacA, clear) {
 		t.Fatal("IFAC ingress must not leave on an interface without IFAC")
 	}
-	if !ifacRelayAllowed(ifacA, ifacB) {
+	if !tr.ifacRelayAllowed(ifacA, ifacB) {
 		t.Fatal("IFAC ingress may leave on another IFAC interface")
 	}
-	if !ifacRelayAllowed(clear, ifacA) || !ifacRelayAllowed(clear, clear) {
+	if !tr.ifacRelayAllowed(clear, ifacA) || !tr.ifacRelayAllowed(clear, clear) {
 		t.Fatal("clear ingress stays forwardable")
 	}
-	if !ifacRelayAllowed(nil, clear) {
+	if !tr.ifacRelayAllowed(nil, clear) {
 		t.Fatal("locally originated traffic may use a clear interface")
 	}
-	if !ifacRelayAllowed(ifacA, local) || !ifacRelayAllowed(local, clear) {
+	if !tr.ifacRelayAllowed(ifacA, local) || !tr.ifacRelayAllowed(local, clear) {
 		t.Fatal("local clients stay on the host")
 	}
 }
@@ -233,5 +237,124 @@ func TestIFACPathResponseDoesNotLeaveInTheClear(t *testing.T) {
 	})
 	if len(clear.sent) != 0 {
 		t.Fatal("path response for an IFAC-learned announce was sent in the clear")
+	}
+	if tr.IFACRelayDrops() == 0 {
+		t.Fatal("expected the refused path response to be counted")
+	}
+}
+
+func TestIFACPolicyOpenForwardsInTheClear(t *testing.T) {
+	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true, IFACPolicy: common.IFACPolicyOpen})
+	defer func() { _ = tr.Close() }()
+
+	ifacA := newIFACIface(t, "ifac-a", "net-a")
+	clear := newClearIface("clear")
+	if err := tr.RegisterInterface("ifac-a", ifacA); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.RegisterInterface("clear", clear); err != nil {
+		t.Fatal(err)
+	}
+	dest := bytes.Repeat([]byte{0x11}, 16)
+	if err := tr.forwardAnnouncePacket([]byte{0x00, 0x01, 0x02, 0x03}, hash16{}, dest, ifacA, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(clear.sent) == 0 {
+		t.Fatal("open policy should forward IFAC ingress onto a clear interface")
+	}
+}
+
+func TestIFACPolicySameRequiresMatchingKey(t *testing.T) {
+	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true, IFACPolicy: common.IFACPolicySame})
+	defer func() { _ = tr.Close() }()
+
+	ifacA := newIFACIface(t, "ifac-a", "net-a")
+	ifacB := newIFACIface(t, "ifac-b", "net-b")
+	same := newIFACIface(t, "ifac-a2", "net-a")
+	clear := newClearIface("clear")
+	for name, iface := range map[string]*mockInterface{
+		"ifac-a": ifacA, "ifac-b": ifacB, "ifac-a2": same, "clear": clear,
+	} {
+		if err := tr.RegisterInterface(name, iface); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !tr.ifacRelayAllowed(ifacA, same) {
+		t.Fatal("same policy should bridge interfaces that share the current key")
+	}
+	if tr.ifacRelayAllowed(ifacA, ifacB) || tr.ifacRelayAllowed(ifacA, clear) {
+		t.Fatal("same policy should refuse a different key and a clear interface")
+	}
+	if !sameIFACKey(ifacA.GetIFAC(), same.GetIFAC()) {
+		t.Fatal("matching network name and passphrase should compare equal")
+	}
+}
+
+func TestIFACOnlySkipsClearOrigination(t *testing.T) {
+	cfg := &common.ReticulumConfig{
+		EnableTransport: true,
+		IFACOnly:        true,
+		Stamps:          common.StampsConfig{StampPRs: false, StampPRsSet: true},
+	}
+	tr := NewTransport(cfg)
+	defer func() { _ = tr.Close() }()
+
+	ifacA := newIFACIface(t, "ifac-a", "net-a")
+	clear := newClearIface("clear")
+	if err := tr.RegisterInterface("ifac-a", ifacA); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.RegisterInterface("clear", clear); err != nil {
+		t.Fatal(err)
+	}
+	if tr.AllowLocalIFACEgress(clear) {
+		t.Fatal("ifac_only should refuse clear origination when a wire IFAC interface exists")
+	}
+	if !tr.AllowLocalIFACEgress(ifacA) {
+		t.Fatal("ifac_only should still originate on an IFAC interface")
+	}
+	if err := tr.requestPath(bytes.Repeat([]byte{0x21}, 16), "", nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(clear.sent) != 0 {
+		t.Fatal("path request was originated in the clear")
+	}
+	if len(ifacA.sent) == 0 {
+		t.Fatal("path request should still leave on the IFAC interface")
+	}
+
+	lone := NewTransport(&common.ReticulumConfig{EnableTransport: true, IFACOnly: true})
+	defer func() { _ = lone.Close() }()
+	onlyClear := newClearIface("only-clear")
+	if err := lone.RegisterInterface("only-clear", onlyClear); err != nil {
+		t.Fatal(err)
+	}
+	if !lone.AllowLocalIFACEgress(onlyClear) {
+		t.Fatal("ifac_only must not mute a node that has no IFAC interface")
+	}
+}
+
+func TestIFACOnlySendPacketRefusesClearPath(t *testing.T) {
+	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true, IFACOnly: true})
+	defer func() { _ = tr.Close() }()
+	ifacA := newIFACIface(t, "ifac-a", "net-a")
+	clear := newClearIface("clear")
+	if err := tr.RegisterInterface("ifac-a", ifacA); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.RegisterInterface("clear", clear); err != nil {
+		t.Fatal(err)
+	}
+	dest := bytes.Repeat([]byte{0x31}, 16)
+	next := bytes.Repeat([]byte{0x32}, 16)
+	tr.UpdatePath(dest, next, "clear", 1)
+	pkt := packet.NewPacket(packet.DestinationPlain, []byte{0x01}, packet.PacketTypeData, 0, packet.PropagationBroadcast, packet.HeaderType1, nil, false, 0)
+	pkt.DestinationHash = dest
+	err := tr.SendPacket(pkt)
+	if !errors.Is(err, ErrIFACOnlyClear) {
+		t.Fatalf("SendPacket err = %v, want ifac_only", err)
+	}
+	if len(clear.sent) != 0 {
+		t.Fatal("clear path received a locally originated packet")
 	}
 }

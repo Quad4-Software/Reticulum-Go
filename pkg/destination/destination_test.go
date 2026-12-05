@@ -247,6 +247,7 @@ func TestAnnounceFanoutAndFreshness(t *testing.T) {
 	const announces = 4
 	before := time.Now().Unix()
 	for i := range announces {
+		releaseAnnounceTimebase(dest)
 		if err := dest.Announce(false, nil, nil); err != nil {
 			t.Fatalf("Announce iter %d: %v", i, err)
 		}
@@ -321,6 +322,7 @@ func TestAnnounceSkipsOfflineOrDisabledInterfaces(t *testing.T) {
 	}
 
 	for i := range 3 {
+		releaseAnnounceTimebase(dest)
 		if err := dest.Announce(false, nil, nil); err != nil {
 			t.Fatalf("Announce iter %d: %v", i, err)
 		}
@@ -368,6 +370,7 @@ func TestAnnounceSkipsReceiveOnlyInterfaces(t *testing.T) {
 	if got := len(ro.Sent()); got != 0 {
 		t.Fatalf("receive-only got %d announces, want 0", got)
 	}
+	releaseAnnounceTimebase(dest)
 	if err := dest.Announce(false, nil, ro); err == nil {
 		t.Fatal("Announce attached receive-only should fail with 0 writable interfaces")
 	} else if !errors.Is(err, common.ErrDestAnnounceNoWritable) {
@@ -460,6 +463,7 @@ func TestAnnounceSkipsAccessPointInterfaces(t *testing.T) {
 	if got := len(ap.Sent()); got != 0 {
 		t.Fatalf("access-point got %d announces, want 0", got)
 	}
+	releaseAnnounceTimebase(dest)
 	if err := dest.Announce(false, nil, ap); err != nil {
 		t.Fatalf("attached AP path response: %v", err)
 	}
@@ -1094,7 +1098,7 @@ func TestHandleIncomingLinkRequestMissingHandlerMessage(t *testing.T) {
 	}
 }
 
-func TestAnnounceThrottlesBurst(t *testing.T) {
+func TestAnnounceTimebaseDefersOnce(t *testing.T) {
 	id, err := identity.New()
 	if err != nil {
 		t.Fatalf("identity.New: %v", err)
@@ -1110,75 +1114,39 @@ func TestAnnounceThrottlesBurst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	for i := range announceBurstMax {
-		if err := dest.Announce(false, nil, nil); err != nil {
-			t.Fatalf("announce %d: %v", i, err)
-		}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
 	}
-	err = dest.Announce(false, nil, nil)
-	if !errors.Is(err, common.ErrDestAnnounceThrottled) {
-		t.Fatalf("got %v, want ErrDestAnnounceThrottled", err)
+	if got := len(iface.Sent()); got != 1 {
+		t.Fatalf("first announce sent %d, want 1", got)
 	}
 	if err := dest.Announce(true, nil, nil); err != nil {
-		t.Fatalf("path-response announce should skip app throttle: %v", err)
+		t.Fatalf("path response in the same second: %v", err)
 	}
-}
-
-func TestAnnounceThrottleWarnsOnce(t *testing.T) {
-	id, err := identity.New()
-	if err != nil {
-		t.Fatalf("identity.New: %v", err)
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("path response sent %d, want 2", got)
 	}
-	iface := newRecordingInterface("udp")
-	tr := &mockTransport{
-		config: unstampedTestConfig(),
-		interfaces: map[string]common.NetworkInterface{
-			"udp": iface,
-		},
-	}
-	dest, err := New(id, In, Single, "testapp", tr, "aspect")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
 	var logs bytes.Buffer
 	debug.SetExtraWriter(&logs)
 	t.Cleanup(func() { debug.SetExtraWriter(nil) })
-
-	// First burst fires the warn once.
-	for i := range announceBurstMax + 2 {
-		err := dest.Announce(false, nil, nil)
-		if i < announceBurstMax && err != nil {
-			t.Fatalf("announce %d: %v", i, err)
-		}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
 	}
-	if got := strings.Count(logs.String(), "announce rate exceeds burst limit"); got != 1 {
-		t.Fatalf("warn count = %d, want 1\nlogs:\n%s", got, logs.String())
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
 	}
-
-	// Reset the burst window but stay inside the warn cooldown: no second warn.
-	dest.mutex.Lock()
-	dest.announceWindowStart = time.Now().Add(-announceBurstWindow - time.Second)
-	dest.announceWindowCount = 0
-	dest.mutex.Unlock()
-	for range announceBurstMax + 1 {
-		_ = dest.Announce(false, nil, nil)
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("same-second announces sent %d, want 2 until the retry", got)
 	}
-	if got := strings.Count(logs.String(), "announce rate exceeds burst limit"); got != 1 {
-		t.Fatalf("warn count after cooldown reset = %d, want 1\nlogs:\n%s", got, logs.String())
+	if strings.Count(logs.String(), "already deferred") != 1 {
+		t.Fatalf("drop warning count = %d, want 1\n%s", strings.Count(logs.String(), "already deferred"), logs.String())
 	}
-
-	// After cooldown passes, the next throttle does warn again.
-	dest.mutex.Lock()
-	dest.announceWindowStart = time.Now().Add(-announceBurstWindow - time.Second)
-	dest.announceWindowCount = 0
-	dest.announceThrottleWarnedAt = time.Now().Add(-announceThrottleWarnCooldown - time.Second)
-	dest.mutex.Unlock()
-	for range announceBurstMax + 1 {
-		_ = dest.Announce(false, nil, nil)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) && len(iface.Sent()) < 3 {
+		time.Sleep(20 * time.Millisecond)
 	}
-	if got := strings.Count(logs.String(), "announce rate exceeds burst limit"); got != 2 {
-		t.Fatalf("warn count after cooldown expiry = %d, want 2\nlogs:\n%s", got, logs.String())
+	if got := len(iface.Sent()); got != 3 {
+		t.Fatalf("deferred retry sent %d, want 3", got)
 	}
 }
 
@@ -1202,11 +1170,19 @@ func TestParseName(t *testing.T) {
 	}
 }
 
-// unstampedTestConfig forces the RNS 1.6.1 stamp defaults off so announces
+func releaseAnnounceTimebase(d *Destination) {
+	d.mutex.Lock()
+	d.announceTimebase = 0
+	d.timebaseDeferred = false
+	d.mutex.Unlock()
+}
+
+// unstampedTestConfig forces stamp generation and enforcement off so announces
 // run synchronously and assertable on the wire.
 func unstampedTestConfig() *common.ReticulumConfig {
 	return &common.ReticulumConfig{
 		Stamps: common.StampsConfig{
+			EnforceStampsSet:     true,
 			StampDestinationsSet: true,
 			StampPRsSet:          true,
 			StampLRsSet:          true,

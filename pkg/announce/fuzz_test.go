@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
@@ -20,7 +19,7 @@ func FuzzHandleAnnounce(f *testing.F) {
 		f.Fatal(err)
 	}
 	destHash := DestinationHash(id, "fuzzapp")
-	ann, err := New(id, destHash, "fuzzapp", []byte("app"), false, &common.ReticulumConfig{})
+	ann, err := New(id, destHash, "fuzzapp", []byte("app"), false, unenforcedAnnounceConfig())
 	if err != nil {
 		f.Fatal(err)
 	}

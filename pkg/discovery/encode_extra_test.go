@@ -289,19 +289,38 @@ func TestStampValueDeterministic(t *testing.T) {
 }
 
 func TestStampWorkblockDefaultRounds(t *testing.T) {
-	a, err := StampWorkblock([]byte("material"), 0)
+	material := []byte("material")
+	a, err := StampWorkblock(material, 0)
 	if err != nil {
 		t.Fatalf("StampWorkblock(0): %v", err)
 	}
-	b, err := StampWorkblock([]byte("material"), WorkblockExpandRounds)
+	if !bytes.Equal(a, material) {
+		t.Fatal("expand rounds 0 returns the material itself")
+	}
+	b, err := StampWorkblock(material, WorkblockExpandRoundsLegacy)
 	if err != nil {
-		t.Fatalf("StampWorkblock(default): %v", err)
+		t.Fatalf("StampWorkblock(legacy): %v", err)
 	}
-	if !bytes.Equal(a, b) {
-		t.Fatal("expandRounds<=0 should default to WorkblockExpandRounds")
+	if len(b) != 256*WorkblockExpandRoundsLegacy {
+		t.Errorf("legacy workblock size: got %d, want %d", len(b), 256*WorkblockExpandRoundsLegacy)
 	}
-	if len(a) != 256*WorkblockExpandRounds {
-		t.Errorf("workblock size: got %d, want %d", len(a), 256*WorkblockExpandRounds)
+}
+
+func TestLegacyExpandedDiscoveryStampStillValid(t *testing.T) {
+	id := bytes.Repeat([]byte{0x11}, 16)
+	app, err := BuildAppData(Info{Type: "UDPInterface", Name: "legacy", Transport: true, TransportID: id}, 2, WorkblockExpandRoundsLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateAndDecode(app, 2, WorkblockExpandRounds); err != nil {
+		t.Fatal(err)
+	}
+	compact, err := BuildAppData(Info{Type: "UDPInterface", Name: "compact", Transport: true, TransportID: bytes.Repeat([]byte{0x22}, 16)}, 2, WorkblockExpandRounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateAndDecode(compact, 2, 0); err != nil {
+		t.Fatal(err)
 	}
 }
 

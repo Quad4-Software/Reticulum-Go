@@ -131,6 +131,11 @@ func (t *Transport) synthesizeTunnel(iface TunnelInterface, reverse bool) error 
 	if iface == nil {
 		return nil
 	}
+	if !t.AllowLocalIFACEgress(iface) {
+		debug.Log(debug.DebugWarning, "ifac_only skipped tunnel synthesis on an interface without IFAC", "iface", iface.GetName())
+		iface.SetWantsTunnel(false)
+		return nil
+	}
 	if !reverse && !iface.WantsTunnel() {
 		return nil
 	}

@@ -110,6 +110,10 @@ type BaseInterface struct {
 	// IFACIdentity is set when the interface participates in an IFAC network.
 	IFACIdentity IFAC
 
+	// IFACPrevious accepts inbound frames from the prior access code during
+	// a passphrase roll. Outbound masking uses IFACIdentity only.
+	IFACPrevious IFAC
+
 	// RecursivePRs enables unknown-path discovery on this interface.
 	RecursivePRs bool
 
@@ -501,6 +505,35 @@ func (i *BaseInterface) GetIFAC() IFAC {
 	return i.IFACIdentity
 }
 
+// SetIFACPrevious stores the prior access code used only on inbound frames.
+// Pass nil to stop accepting that code. Outbound traffic is unchanged.
+func (i *BaseInterface) SetIFACPrevious(id IFAC) {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.IFACPrevious = id
+}
+
+// GetIFACPrevious returns the prior access code, or nil when unset.
+func (i *BaseInterface) GetIFACPrevious() IFAC {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	return i.IFACPrevious
+}
+
+func previousIFAC(iface NetworkInterface) IFAC {
+	type prev interface {
+		GetIFACPrevious() IFAC
+	}
+	if iface == nil {
+		return nil
+	}
+	p, ok := iface.(prev)
+	if !ok || p == nil {
+		return nil
+	}
+	return p.GetIFACPrevious()
+}
+
 // ApplyIFACOutbound masks raw with the interface's IFAC, if configured. When
 // the interface has no IFAC the input is returned unchanged. Errors are
 // returned to the caller. The caller should typically drop the packet on
@@ -557,6 +590,11 @@ func ApplyIFACInbound(iface NetworkInterface, raw []byte) ([]byte, bool) {
 		return nil, false
 	}
 	stripped, ok, err := id.Unmask(raw)
+	if (err != nil || !ok) && iface != nil {
+		if prev := previousIFAC(iface); prev != nil && prev.Size() == id.Size() {
+			stripped, ok, err = prev.Unmask(raw)
+		}
+	}
 	if err != nil || !ok {
 		health.Inc(ifaceName, health.KindIFACFail)
 		return nil, false

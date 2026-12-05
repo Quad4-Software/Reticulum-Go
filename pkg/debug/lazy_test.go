@@ -9,6 +9,18 @@ import (
 	"testing"
 )
 
+func TestHexRedactsWhenEnabled(t *testing.T) {
+	SetRedactHashes(true)
+	t.Cleanup(func() { SetRedactHashes(false) })
+	got := Hex([]byte{0x00, 0xab, 0xff, 0x10, 0x22}).String()
+	if got != "00abff10.." {
+		t.Fatalf("redacted Hex = %q", got)
+	}
+	if got := Hex([]byte{0x01, 0x23}).String(); got != "0123" {
+		t.Fatalf("short Hex = %q", got)
+	}
+}
+
 func TestHexLogValue(t *testing.T) {
 	v := Hex([]byte{0x00, 0xab, 0xff}).LogValue()
 	if got := v.String(); got != "00abff" {

@@ -122,9 +122,12 @@ Derivation:
 
 Policy:
 
-- Configured IFAC masks outbound frames and verifies inbound frames
+- Configured IFAC masks outbound frames and verifies inbound frames. The wire format is unchanged
 - Wrong or missing IFAC is dropped (ApplyIFACOutbound / ApplyIFACInbound in pkg/common)
-- A packet that arrived on an IFAC interface is not forwarded onto an interface that has no IFAC, so transport does not rebroadcast it in the clear. Egress onto another IFAC interface is still masked with that interface's own code, which is what Python does on transmit. Locally originated traffic may still leave on every interface, and local clients still receive it. Peers that share an IFAC, and peers on interfaces without IFAC, keep the same wire format.
+- `[reticulum] ifac_policy` chooses what this instance does after the code is checked. `segment` is the default: traffic that arrived on an IFAC interface is not forwarded onto an interface with no IFAC. Another IFAC interface still remasks with its own code. `open` is Python transport and does forward that traffic unmasked. `same` bridges only interfaces that share the current access code
+- `previous_passphrase` and optional `previous_network_name` on an interface accept inbound frames from the previous code during a roll. Outbound frames use the current passphrase only. There is no new packet field and no clock sync. Remove the previous key when the overlap ends
+- `ifac_only = yes` keeps packets this instance originates off interfaces with no IFAC, once any non-local interface has one. A node with no IFAC interface is unchanged. Relayed clear traffic is not origination. Local clients still receive
+- A short passphrase still loads, matching existing Python configs, and is warned. The default `ifac_size` is unchanged
 
 ## Ratchets
 

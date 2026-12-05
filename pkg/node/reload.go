@@ -90,6 +90,8 @@ func interfaceConfigsEqualForReload(a, b *common.InterfaceConfig) bool {
 		a.IFACNetname == b.IFACNetname &&
 		a.IFACNetkey == b.IFACNetkey &&
 		a.PublishIFAC == b.PublishIFAC &&
+		a.PreviousPassphrase == b.PreviousPassphrase &&
+		a.PreviousNetworkName == b.PreviousNetworkName &&
 		a.Command == b.Command &&
 		a.RespawnDelay == b.RespawnDelay &&
 		a.SharedInstanceType == b.SharedInstanceType &&

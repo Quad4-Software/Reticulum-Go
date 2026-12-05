@@ -114,8 +114,8 @@ func (t *Transport) validateAndForwardLRProof(pkt *packet.Packet, iface common.N
 	if entry.ReceivedIface == nil || !entry.ReceivedIface.IsEnabled() {
 		return true
 	}
-	if !ifacRelayAllowed(iface, entry.ReceivedIface) {
-		logIFACRelayDrop(iface, entry.ReceivedIface)
+	if !t.ifacRelayAllowed(iface, entry.ReceivedIface) {
+		t.noteIFACRelayDrop(iface, entry.ReceivedIface)
 		return true
 	}
 	out := rewriteHopsOnly(pkt.Raw, accounted)

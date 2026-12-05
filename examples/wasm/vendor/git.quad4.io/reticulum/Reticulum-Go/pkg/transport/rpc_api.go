@@ -17,6 +17,7 @@ import (
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/securemem"
 
 	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
 )
@@ -276,9 +277,7 @@ func (t *Transport) RPCAuthKey() []byte {
 		return nil
 	}
 	sum := cryptography.Hash(priv)
-	for i := range priv {
-		priv[i] = 0
-	}
+	securemem.WipeBytes(priv)
 	return sum
 }
 

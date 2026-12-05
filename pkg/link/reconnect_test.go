@@ -6,6 +6,7 @@ package link
 import (
 	"testing"
 
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
@@ -16,7 +17,10 @@ func TestReestablishFromClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := transport.NewTransport(nil)
+	cfg := &common.ReticulumConfig{}
+	cfg.Stamps.StampLRsSet = true
+	cfg.Stamps.EnforceStampsSet = true
+	tr := transport.NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 
 	iface := newNoopIface("test")

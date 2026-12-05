@@ -111,6 +111,7 @@ func writeHubConfig(t *testing.T, dir, transport string, share bool, iface strin
 		"[stamps]",
 		"destination_value = 8",
 		"destination_cost = 8",
+		"lr_cost = 8",
 		"",
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(cfg), 0o600); err != nil {

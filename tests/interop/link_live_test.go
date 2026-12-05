@@ -104,6 +104,8 @@ func interopPeerConfig() *common.ReticulumConfig {
 	cfg.Stamps.DestinationValueSet = true
 	cfg.Stamps.DestinationCost = 8
 	cfg.Stamps.DestinationCostSet = true
+	cfg.Stamps.LRCost = 8
+	cfg.Stamps.LRCostSet = true
 	return cfg
 }
 

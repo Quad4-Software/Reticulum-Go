@@ -192,12 +192,12 @@ var (
 	PathSlowLingerFactor = 10
 
 	// PathPoolUnusedMax is the maximum number of never-used paths kept
-	// in the table (Python PATH_POOL_UNUSED_MAX, RNS 1.6.1). Declared as
+	// in the table (Python PATH_POOL_UNUSED_MAX, RNS 1.6.2). Declared as
 	// var so tests can shrink the pool.
 	PathPoolUnusedMax = 1536
 
 	// PathPoolUnusedMin is the minimum unused-path pool target
-	// (Python PATH_POOL_UNUSED_MIN, RNS 1.6.1).
+	// (Python PATH_POOL_UNUSED_MIN, RNS 1.6.2).
 	PathPoolUnusedMin = 512
 
 	// PathPoolUsedTarget is the used-path count at which the unused

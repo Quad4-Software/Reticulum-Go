@@ -61,6 +61,10 @@ type BaseInterface struct {
 
 	IFACIdentity common.IFAC
 
+	// IFACPrevious accepts inbound frames from the prior access code.
+	// Outbound masking uses IFACIdentity only.
+	IFACPrevious common.IFAC
+
 	// RecursivePRs enables unknown-path discovery on this interface.
 	RecursivePRs bool
 
@@ -226,6 +230,20 @@ func (i *BaseInterface) GetIFAC() common.IFAC {
 	i.Mutex.RLock()
 	defer i.Mutex.RUnlock()
 	return i.IFACIdentity
+}
+
+// SetIFACPrevious stores the prior access code used only on inbound frames.
+func (i *BaseInterface) SetIFACPrevious(id common.IFAC) {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.IFACPrevious = id
+}
+
+// GetIFACPrevious returns the prior access code, or nil when unset.
+func (i *BaseInterface) GetIFACPrevious() common.IFAC {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	return i.IFACPrevious
 }
 
 func (i *BaseInterface) SetDeferInboundIFAC(deferIFAC bool) {

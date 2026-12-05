@@ -134,7 +134,10 @@ func TestStampedAnnounceNoAppData(t *testing.T) {
 }
 
 func TestInvalidStampKeepsAppData(t *testing.T) {
-	tr, iface, h := newStampTestTransport(t, common.StampsConfig{DestinationCost: 23.5, DestinationCostSet: true})
+	tr, iface, h := newStampTestTransport(t, common.StampsConfig{
+		EnforceStamps: false, EnforceStampsSet: true,
+		DestinationCost: 23.5, DestinationCostSet: true,
+	})
 	// Generate at cost 8: below the required 23.5, so the ext format is
 	// known but the stamp is invalid. app_data must stay untouched.
 	raw, destHash, _, _ := buildStampedAnnounceWire(t, []byte("payload"), 8, 12.5, 23.5, false)
@@ -190,7 +193,10 @@ func buildRawAnnounceWire(t *testing.T, appData []byte) []byte {
 }
 
 func TestUnknownExtFormatKeepsAppData(t *testing.T) {
-	tr, iface, h := newStampTestTransport(t, common.StampsConfig{DestinationCost: 8, DestinationCostSet: true})
+	tr, iface, h := newStampTestTransport(t, common.StampsConfig{
+		EnforceStamps: false, EnforceStampsSet: true,
+		DestinationCost: 8, DestinationCostSet: true,
+	})
 	// Ext-shaped trailer with the anchor MSB (extended flag) set: unknown
 	// format, app_data must not be stripped even though the signature is
 	// valid over it.

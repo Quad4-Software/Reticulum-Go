@@ -83,6 +83,10 @@ func setupSpamLiveTopoAttempt(t *testing.T, gateway bool) (*spamLiveTopo, func()
 	outIface.SetIngressControl(false)
 
 	cfg := interopPeerConfig()
+	// These injects are unsigned-stamp fixtures. Enforcement would drop
+	// them before the rate limiter, which is what this topology measures.
+	cfg.Stamps.EnforceStamps = false
+	cfg.Stamps.EnforceStampsSet = true
 	cfg.EnableTransport = true
 	cfg.DoSProtection = "off"
 	tr := transport.NewTransport(cfg)

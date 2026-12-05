@@ -192,8 +192,9 @@ local_hops_delta applies a random hop field (2-7) on locally originated hop-0 pa
 | destination | Yes (stderr, file, both, syslog, journald, and combinations such as syslog+stderr) |
 | logfile | Yes (default {config_dir}/logfile/reticulum.log) |
 | format | Yes (text or json) |
+| redact_logs | Yes (shortens destination hashes in logs to a prefix when logs leave stderr) |
 
-Default loglevel is 4 (info). That prints start/stop, interface up/down, and link established/closed. It does not print per-packet forwarding.
+Default loglevel is 4 (info). That prints start/stop, interface up/down, and link established/closed. It does not print per-packet forwarding. `redact_logs = yes` keeps the first four bytes of a `debug.Hex` field and drops the rest. File, syslog, and journald destinations warn once at startup when redaction is left off.
 
 | loglevel | Name | Typical content |
 |----------|------|-----------------|
@@ -423,8 +424,8 @@ Optional hardware-bound descriptors (RHB1, 72 bytes) are documented in [Identity
 - [CLI utilities](utilities.md) for rgostatus / rgoid / rgoprobe and RPC setup
 - [COMPATIBILITY.md](https://git.quad4.io/reticulum/Reticulum-Go/blob/master/COMPATIBILITY.md) for full Python key comparison tables
 
-## Stamps and filtering (RNS 1.6.1)
+## Stamps and filtering (RNS 1.6.2)
 
-`[stamps]` configures network-stamp generation and enforcement. Recognized keys match Python 1.6.1: `enforce_stamps`, `stamp_destinations`, `stamp_prs`, `always_stamp_lrs`, `destination_cost`, `destination_value`, `pr_cost`, `pr_value`, `lr_cost`, `lr_stamp_timeout`, `pr_stamp_timeout`, `max_workers`, `worker_niceness`. Destination and path-request stamp generation are on by default (`stamp_destinations` and `stamp_prs` default yes, `destination_value` 25). A new destination pays stamp generation once, then the stamp persists. Generation runs on a worker pool so announces are deferred, not blocked: `max_workers` bounds the worker count (unset uses all cores) and `worker_niceness` is parsed and clamped 0-20 but only stored, since Go has no portable thread priority. On a constrained host, first-start stamp generation shows up as a bounded CPU burst per new destination.
+`[stamps]` configures network-stamp generation and enforcement. Recognized keys match Python 1.6.2: `enforce_stamps`, `stamp_destinations`, `stamp_prs`, `always_stamp_lrs`, `destination_cost`, `destination_value`, `pr_cost`, `pr_value`, `lr_cost`, `lr_stamp_timeout`, `pr_stamp_timeout`, `max_workers`, `worker_niceness`. Destination and path-request stamp generation are on by default (`stamp_destinations` and `stamp_prs` default yes, `destination_value` 25). Enforcement is on by default. `enforce_stamps = no` turns announce and link-request enforcement off for a closed network. Python ignores that value and stays enforced. `always_stamp_lrs = no` is ignored, matching Python, because a link request without a stamp is refused once enforcement is on. A new destination pays stamp generation once, then the stamp persists. Generation runs on a worker pool so announces are deferred, not blocked: `max_workers` bounds the worker count (unset uses all cores) and `worker_niceness` is parsed and clamped 0-20 but only stored, since Go has no portable thread priority. On a constrained host, first-start stamp generation shows up as a bounded CPU burst per new destination.
 
 `[filter]` configures destination-type filtering (`ignored_types`, `allowed_types`, `required_only`, `hop_limiter`). Type entries accept a full destination name or a `<hex>` name hash. Interfaces accept per-interface `destination_cost`/`pr_cost` and `hop_limiter` overrides, and `autoconnect_discovered_interfaces_disable_caps` under `[reticulum]` lifts the autoconnect warn-above-6 and cap-at-12 behavior. Announce and known-destination state persists to `storage/known_destinations.db` and `storage/cache/announces.db` (SQLite, pure-Go). Set `RETICULUM_DISABLE_SQLITE_KNOWN=1` only to force the legacy file layout. When transport is enabled, per-destination egress announce rate state also persists to `announce_rate_table` in the config dir (Python RNSART format) so rate windows survive restarts. A `blocked_ips` file in the config dir permanently blocks backbone peers by IP.

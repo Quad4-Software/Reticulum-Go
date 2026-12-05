@@ -31,6 +31,11 @@ def write_config(cfg_dir: str, listen_port: int, forward_port: int) -> None:
                     "forward_ip = 127.0.0.1",
                     f"forward_port = {forward_port}",
                     "",
+                    "[stamps]",
+                    "destination_value = 8",
+                    "destination_cost = 8",
+                    "lr_cost = 8",
+                    "",
                 ],
             ),
         )

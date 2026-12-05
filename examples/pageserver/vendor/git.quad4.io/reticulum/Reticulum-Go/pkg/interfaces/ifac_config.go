@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/ifac"
 )
 
@@ -51,5 +52,37 @@ func ApplyIFACFromConfig(iface common.NetworkInterface, cfg *common.InterfaceCon
 		return fmt.Errorf("ifac for interface %q: %w", cfg.Name, err)
 	}
 	iface.SetIFAC(id)
+	return attachPreviousIFAC(iface, size, netname, netkey, cfg)
+}
+
+type ifacPreviousSetter interface {
+	SetIFACPrevious(common.IFAC)
+}
+
+func attachPreviousIFAC(iface common.NetworkInterface, size int, netname, netkey string, cfg *common.InterfaceConfig) error {
+	prevName := cfg.PreviousNetworkName
+	prevKey := cfg.PreviousPassphrase
+	if prevName == "" && prevKey == "" {
+		return nil
+	}
+	if prevName == "" {
+		prevName = netname
+	}
+	if prevKey == "" {
+		prevKey = netkey
+	}
+	if prevName == netname && prevKey == netkey {
+		debug.Log(debug.DebugWarning, "previous IFAC passphrase matches the current one and was not installed", "interface", cfg.Name)
+		return nil
+	}
+	prev, err := ifac.New(size, prevName, prevKey)
+	if err != nil {
+		return fmt.Errorf("previous ifac for interface %q: %w", cfg.Name, err)
+	}
+	setter, ok := iface.(ifacPreviousSetter)
+	if !ok {
+		return fmt.Errorf("interface %q cannot store a previous IFAC", cfg.Name)
+	}
+	setter.SetIFACPrevious(prev)
 	return nil
 }

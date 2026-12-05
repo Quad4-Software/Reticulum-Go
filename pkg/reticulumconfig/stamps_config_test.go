@@ -100,3 +100,39 @@ func TestStampsAndFilterSections(t *testing.T) {
 		t.Fatalf("iface pr_cost=%v want 100 (capped)", iface.PRCost)
 	}
 }
+
+func TestStampsUnsetConfigStaysEnforced(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	if err := os.WriteFile(cfgPath, []byte("[reticulum]\nenable_transport = no\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := c.StampsSettings()
+	if !s.Enforced || !s.LREnforced || !s.AlwaysStampLRs {
+		t.Fatalf("unset stamps: enforced=%v lr=%v always=%v", s.Enforced, s.LREnforced, s.AlwaysStampLRs)
+	}
+}
+
+func TestEnforceStampsNoDisables(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	body := "[reticulum]\nenable_transport = no\n\n[stamps]\nenforce_stamps = no\nalways_stamp_lrs = no\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := c.StampsSettings()
+	if s.Enforced || s.LREnforced {
+		t.Fatal("enforce_stamps = no should disable both enforcement flags")
+	}
+	if !s.AlwaysStampLRs {
+		t.Fatal("always_stamp_lrs = no must stay stamped")
+	}
+}

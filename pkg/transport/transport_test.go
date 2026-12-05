@@ -201,6 +201,7 @@ func TestUpdatePathResetsState(t *testing.T) {
 
 func TestAnnounceHopCount(t *testing.T) {
 	config := common.DefaultConfig()
+	config.Stamps.EnforceStampsSet = true
 	tr := NewTransport(config)
 	defer func() { _ = tr.Close() }()
 
@@ -268,6 +269,7 @@ func TestAnnounceHopCount(t *testing.T) {
 
 func TestAnnounceRejectsOverMaxHops(t *testing.T) {
 	config := common.DefaultConfig()
+	config.Stamps.EnforceStampsSet = true
 	tr := NewTransport(config)
 	defer func() { _ = tr.Close() }()
 

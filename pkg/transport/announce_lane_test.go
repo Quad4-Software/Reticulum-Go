@@ -21,10 +21,9 @@ import (
 // never reach handleAnnouncePacket.
 func TestAnnounceLanesBypassBlockedWorkerPool(t *testing.T) {
 	health.Default.Reset()
-	tr := NewTransport(&common.ReticulumConfig{
-		EnableTransport:   true,
-		MaxPacketHandlers: 4,
-	})
+	cfg := unstampedTestConfig(true)
+	cfg.MaxPacketHandlers = 4
+	tr := NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}

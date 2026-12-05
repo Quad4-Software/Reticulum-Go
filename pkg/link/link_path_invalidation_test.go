@@ -186,6 +186,8 @@ func TestEstablish_sendLinkRequestFailureClearsPath(t *testing.T) {
 	}
 
 	cfg := &common.ReticulumConfig{EnableTransport: true}
+	cfg.Stamps.StampLRsSet = true
+	cfg.Stamps.EnforceStampsSet = true
 	tr := transport.NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(cliIdent)

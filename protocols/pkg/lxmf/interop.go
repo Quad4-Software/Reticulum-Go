@@ -249,10 +249,9 @@ func interopCall(t *testing.T, req map[string]any) interopResponse {
 	return resp
 }
 
-// reannounce throttles anti-flake re-announces in live test wait loops so
-// they fit the per-destination burst budget (8 per 10s) instead of tripping
-// the limiter and getting dropped. The zero value fires immediately on the
-// first call.
+// reannounce spaces anti-flake re-announces in live test wait loops so a
+// second call does not land in the same unix second as the previous
+// emission. The zero value fires immediately on the first call.
 type reannounce struct{ last time.Time }
 
 func (r *reannounce) maybe(d *destination.Destination) {
