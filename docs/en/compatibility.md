@@ -2,7 +2,7 @@
 
 ## Reference target
 
-Reticulum-Go tracks Python RNS 1.6.2 for stamp enforcement, compact interface-discovery stamps, announce timebase dedup, and the autoconnect minimum of RNS 1.6.1. Live tests in this tree run against the installed RNS 1.6.1 wheel, which already accepts a compact discovery stamp and still emits the 20-round form this port accepts on receive. The [official network API reference](https://reticulum.network/manual/reference.html) is the behavior reference.
+Reticulum-Go tracks Python RNS 1.6.2 for stamp enforcement, compact interface-discovery stamps, announce timebase dedup, and the autoconnect minimum of RNS 1.6.1. Live tests in this tree run against the installed RNS 1.6.2 wheel. The [official network API reference](https://reticulum.network/manual/reference.html) is the behavior reference.
 
 Crossref vectors clone the reference from rns://7649a50d84610232d1416b41d2896aff/reticulum/reticulum via [rngit](https://reticulum.network/manual/git.html) (tests/crossref/run_crossref.sh). The GitHub mirror is not used for vectors.
 

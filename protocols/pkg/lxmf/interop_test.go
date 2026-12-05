@@ -683,7 +683,7 @@ func TestInterop_Live_GoMessengerPythonRecv(t *testing.T) {
 		udpGo  = "LXMFIGO"
 	)
 
-	cfg := testconfig.New()
+	cfg := testconfig.Live()
 	cfg.Interfaces = map[string]*common.InterfaceConfig{
 		udpGo: {Type: "UDPInterface", Enabled: true, Address: "127.0.0.1:0", TargetHost: "127.0.0.1:0", Name: udpGo},
 	}

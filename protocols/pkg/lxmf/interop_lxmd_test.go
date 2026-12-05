@@ -43,8 +43,7 @@ func requireRealLXMD(t *testing.T) string {
 // wire format is unchanged, but generation finishes immediately instead of
 // blocking emission for tens of seconds. Python rnsd/lxmd and golxmd both
 // apply the [stamps] section of the config file they share, so one writer
-// covers the two sides. Enforcement stays off, matching production
-// defaults.
+// covers the two sides. Cost 0 still satisfies an enforcing peer.
 const interopStampsSection = `
 [stamps]
   destination_cost = 0

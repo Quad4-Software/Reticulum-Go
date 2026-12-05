@@ -12,6 +12,7 @@
 
 ### Changed
 
+- CI and the local interop venv pin `rns==1.6.2` and `lxmf==1.3.2`.
 - Stamp enforcement, link-request stamping, and interface-discovery stamp emission now match RNS 1.6.2. Unstamped announces and under-stamped link requests are dropped unless `enforce_stamps = no`. Discovery announces are stamped on the material itself. Stamps built with the 1.6.1 20-round workblock are still accepted. Autoconnect requires an announced RNS version of at least 1.6.1. A second local announce in the same unix second is retried once after 2.5 seconds, and a further call while that retry is waiting is dropped.
 - `[logging] redact_logs = yes` shortens destination hashes in structured logs to a four-byte prefix. The default stays full so a local console is unchanged. A warning is logged when the destination is a file, syslog, or journald and redaction is off.
 - Go module dependencies refreshed: x/crypto v0.60.0, quic-go v0.66.0, webtransport-go v0.14.0, modernc.org/sqlite v1.64.0, miekg/dns v1.1.74. webtransport-go v0.14.0 accepts the quic-go v0.66 HTTP/3 API, so the earlier hold at quic-go v0.64.1 is lifted. The Go toolchain stays at 1.27.4, the latest stable release. Task is 3.55.0, govulncheck is v1.10.0, and nfpm is v2.49.0. revive v1.17.1 and staticcheck v0.8.2 are already the current releases for Go 1.27.

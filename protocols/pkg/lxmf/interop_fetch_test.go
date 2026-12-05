@@ -108,7 +108,7 @@ func TestInterop_Live_GoFetchPythonNode(t *testing.T) {
 	readyPath := filepath.Join(tmp, "ready.json")
 	stopPath := filepath.Join(tmp, "stop")
 
-	cfg := testconfig.New()
+	cfg := testconfig.Live()
 	tr := transport.NewTransport(cfg)
 	if err := tr.Start(); err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestInterop_Live_PythonFetchGoNode(t *testing.T) {
 	tmp := t.TempDir()
 	readyPath := filepath.Join(tmp, "ready.json")
 
-	cfg := testconfig.New()
+	cfg := testconfig.Live()
 	tr := transport.NewTransport(cfg)
 	if err := tr.Start(); err != nil {
 		t.Fatal(err)

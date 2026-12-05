@@ -454,7 +454,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Python venv and RNS
-        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.1'
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2'
 
       - name: Generate crossref vectors
         run: task test-crossref -- generate
@@ -511,7 +511,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Python venv, RNS, and pyserial
-        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.1' 'pyserial'
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2' 'pyserial'
 
       - name: Build pageserver example for live tests
         run: |
@@ -551,7 +551,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Python venv, RNS, LXMF, and pyserial
-        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.1' 'lxmf==1.3.1' 'pyserial'
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2' 'lxmf==1.3.2' 'pyserial'
 
       # -p 1: stamp generation saturates all cores per test, so parallel
       # packages starve each other and produce false path-resolution timeouts.
@@ -602,7 +602,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Python venv and RNS
-        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.1'
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2'
 
       - name: Generate crossref vectors
         run: task test-crossref -- generate
@@ -1315,7 +1315,7 @@ jobs:
           package-manager-cache: false
 
       - name: Python venv and RNS
-        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.1'
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2'
 
       - name: Generate crossref vectors
         run: task test-crossref -- generate

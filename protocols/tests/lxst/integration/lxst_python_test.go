@@ -360,7 +360,7 @@ func TestPythonTelephonePythonDialsGo(t *testing.T) {
 
 func startGoUDP(t *testing.T, listenPort, targetPort int) (*transport.Transport, *identity.Identity) {
 	t.Helper()
-	cfg := testconfig.New()
+	cfg := testconfig.Live()
 	cfg.ShareInstance = false
 	cfg.InMemoryPathTable = true
 	cfg.InMemoryKnownDestinations = true

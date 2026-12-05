@@ -157,7 +157,7 @@ func TestInterop_Live_GoPropagationGoGolxmd(t *testing.T) {
 		t.Fatalf("propagation_hash=%q err=%v", ready["propagation_hash"], err)
 	}
 
-	cfg := testconfig.New()
+	cfg := testconfig.Live()
 	tr := transport.NewTransport(cfg)
 	if err := tr.Start(); err != nil {
 		t.Fatal(err)
@@ -320,7 +320,7 @@ func TestInterop_Live_GoDeliveryGolxmd(t *testing.T) {
 		announceAtStart: true,
 	})
 
-	cfg := testconfig.New()
+	cfg := testconfig.Live()
 	tr := transport.NewTransport(cfg)
 	if err := tr.Start(); err != nil {
 		t.Fatal(err)

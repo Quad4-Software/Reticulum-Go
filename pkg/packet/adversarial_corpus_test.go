@@ -103,7 +103,9 @@ func TestAdversarialCorpus(t *testing.T) {
 					if err != nil {
 						t.Fatalf("identity.New: %v", err)
 					}
-					ann, err = announce.New(id, make([]byte, 16), "advapp", nil, false, &common.ReticulumConfig{})
+					cfg := &common.ReticulumConfig{}
+					cfg.Stamps.EnforceStampsSet = true
+					ann, err = announce.New(id, make([]byte, 16), "advapp", nil, false, cfg)
 					if err != nil {
 						t.Fatalf("announce.New: %v", err)
 					}
