@@ -219,5 +219,5 @@ Link establishment also records expected_hops on both initiator and responder. I
 - [CLI utilities](utilities.md) for status and slow health findings
 - [Packet debug](packet-debug.md) for dump, snapshot, and Wireshark
 - [SECURITY.md](https://git.quad4.io/reticulum/Reticulum-Go/blob/master/SECURITY.md) full policy text
-- [Compatibility](compatibility.md) for RNS 1.6.1 interop
+- [Compatibility](compatibility.md) for RNS 1.6.2 interop
 - [Package map](package-map.md#pkgprotect) for pkg/protect

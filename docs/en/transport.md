@@ -36,7 +36,7 @@ Announce rebroadcast also applies interface mode filters (AP block, roaming/boun
 
 ### Persistence
 
-By default the path table can persist to storage/destination_table as msgpack with a layout compatible with Python. Set in_memory_path_table = yes to keep paths in RAM only.
+By default the path table can persist to storage/destination_table as msgpack with a layout compatible with Python. A dirty table is written at most every 15 minutes. A clean table is left alone. Shutdown and the last local client detach still force a write. Python rewrites the full table every 12 hours. Set in_memory_path_table = yes to keep paths in RAM only.
 
 Known destinations persist under storage/known_destinations/. Set in_memory_known_destinations = yes for RAM-only mode.
 

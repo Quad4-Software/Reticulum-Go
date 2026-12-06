@@ -376,7 +376,7 @@ sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2'
 PYTHON_INTEROP=.venv/bin/python RUN_LIVE_INTEROP=1 go test -v ./tests/interop/...
 ```
 
-RNS 1.6.1 generates destination stamps by default at value 25, which is too slow for tests. Both sides use a low-cost convention so the wire shape stays stamped but generation is cheap: Go peers set `DestinationValue` in `interopPeerConfig()` (tests/interop/link_live_test.go) and the Python helpers set `DEST_VALUE` in their RNS config, both to 8.
+RNS 1.6.2 still defaults the destination stamp value to 25, which is too slow for tests. Both sides use a low-cost convention so the wire shape stays stamped but generation is cheap. Go peers set `DestinationValue` in `interopPeerConfig()` (tests/interop/link_live_test.go) and the Python helpers set `DEST_VALUE` in their RNS config, both to 8.
 
 `pip install rns==1.6.2` is the wheel these tests run against. LXMF tests use `lxmf==1.3.2`.
 

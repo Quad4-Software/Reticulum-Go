@@ -63,6 +63,8 @@ Three categories exist:
 ## What is NOT here
 
 No changes to packet layout, crypto primitives, signature inputs, link
-handshake, resource hashmap semantics, announce format, LXMF payloads, or
-stamp workblock construction. If a difference in those areas is found, it
-is a bug.
+handshake, resource hashmap semantics, or announce format. RNS stamp
+workblocks follow 1.6.2, including the unexpanded discovery stamp. LXMF
+stamps follow LXMF 1.3.2. New stamps use the message material, and stamps
+from the older expanded workblocks are still accepted. A difference outside
+those rules is a bug.

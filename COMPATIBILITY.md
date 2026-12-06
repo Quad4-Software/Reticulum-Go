@@ -1,14 +1,22 @@
 # Compatibility with Python Reticulum
 
-This document compares Reticulum-Go with the official [Reticulum network API reference](https://reticulum.network/manual/reference.html) and the reference *rns* Python package (RNS 1.6.1).
+This document compares Reticulum-Go with the official [Reticulum network API reference](https://reticulum.network/manual/reference.html) and the reference *rns* Python package. This release tracks RNS 1.6.2.
 
 Crossref tests clone the reference from `rns://7649a50d84610232d1416b41d2896aff/reticulum/reticulum` via [rngit](https://reticulum.network/manual/git.html) (`tests/crossref/run_crossref.sh`). The GitHub mirror at [markqvist/Reticulum](https://github.com/markqvist/Reticulum) is no longer used for vectors.
 
 For crypto and storage see [docs/en/cryptography.md](docs/en/cryptography.md). For behavior and threat model see [SECURITY.md](SECURITY.md). For intentional differences from upstream see [docs/en/deviations.md](docs/en/deviations.md). Full English docs: [docs/en/](docs/en/README.md).
 
+## RNS 1.6.2
+
+- Stamp enforcement, link-request stamps, and compact interface-discovery stamps match the 1.6.2 wheel. Discovery stamps use the material itself. Stamps from the 1.6.1 20-round workblock are still accepted.
+- `enforce_stamps = no` is honored here. Python ignores that value and stays enforced.
+- Autoconnect still requires an announced RNS version of at least 1.6.1.
+- A dirty path table is written at most every 15 minutes. The file format is unchanged. Python still rewrites the full table every 12 hours.
+- Live interop runs against `rns==1.6.2`. LXMF tests run against `lxmf==1.3.2`. New LXMF stamps use the message material. Stamps from the older expanded workblocks are still accepted.
+
 ## RNS 1.6.1 status
 
-This build targets RNS 1.6.1. The 1.6.1 work covers:
+The 1.6.1 work, still in this tree, covers:
 
 - Network stamps on by default for destination and path-request traffic, with enforcement options, quantized costs and a configurable worker count.
 - SQLite-backed known-destinations and announce caches, with the legacy file layout as fallback.
