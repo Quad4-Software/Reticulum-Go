@@ -18,14 +18,15 @@ import (
 const gpuWorkblockMinRounds = 64
 
 // StampWorkblock returns the HKDF-expanded workblock (256 * expandRounds bytes).
-// Uses OpenCL when a GPU is available and expandRounds >= 64, otherwise a
-// parallel CPU expand. Output is byte-identical to LXStamper.
+// expandRounds of 0 or less returns a copy of material, matching LXStamper
+// stamp_workblock(expand_rounds=0). Uses OpenCL when a GPU is available and
+// expandRounds >= 64, otherwise a parallel CPU expand.
 func StampWorkblock(material []byte, expandRounds int) ([]byte, error) {
-	if expandRounds <= 0 {
-		return nil, errors.New("lxmf: expandRounds must be positive")
-	}
 	if len(material) == 0 {
 		return nil, errors.New("lxmf: workblock material required")
+	}
+	if expandRounds <= 0 {
+		return append([]byte(nil), material...), nil
 	}
 
 	ensureBackend()
@@ -43,16 +44,19 @@ func StampWorkblock(material []byte, expandRounds int) ([]byte, error) {
 
 // StampWorkblockCPU forces the parallel CPU workblock path.
 func StampWorkblockCPU(material []byte, expandRounds int) ([]byte, error) {
-	if expandRounds <= 0 {
-		return nil, errors.New("lxmf: expandRounds must be positive")
-	}
 	if len(material) == 0 {
 		return nil, errors.New("lxmf: workblock material required")
+	}
+	if expandRounds <= 0 {
+		return append([]byte(nil), material...), nil
 	}
 	return stampWorkblockCPU(material, expandRounds)
 }
 
 func stampWorkblockCPU(material []byte, expandRounds int) ([]byte, error) {
+	if expandRounds <= 0 {
+		return append([]byte(nil), material...), nil
+	}
 	out := make([]byte, 256*expandRounds)
 	workers := max(min(runtime.GOMAXPROCS(0), expandRounds), 1)
 	var (

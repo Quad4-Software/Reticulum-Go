@@ -10,11 +10,16 @@ import (
 	"time"
 )
 
-// Workblock expansion rounds (aligned with LXStamper).
+// Workblock expansion rounds. LXMF 1.3.2 generates stamps on the material
+// itself. Stamps built with the previous expanded workblocks are still accepted.
 const (
-	WorkblockExpandRounds        = 3000
-	WorkblockExpandRoundsPN      = 1000
-	WorkblockExpandRoundsPeering = 25
+	WorkblockExpandRounds        = 0
+	WorkblockExpandRoundsPN      = 0
+	WorkblockExpandRoundsPeering = 0
+
+	WorkblockExpandRoundsLegacy        = 3000
+	WorkblockExpandRoundsPNLegacy      = 1000
+	WorkblockExpandRoundsPeeringLegacy = 25
 
 	StampSize = 32
 )
@@ -99,23 +104,37 @@ func ValidatePNStamp(transientData []byte, targetCost int) (transientID, lxmData
 	lxm := transientData[:cut]
 	st := transientData[cut:]
 	tidSum := sha256.Sum256(lxm)
-	wb, err := StampWorkblock(tidSum[:], WorkblockExpandRoundsPN)
-	if err != nil {
+	value, ok := acceptStamp(st, targetCost, tidSum[:], WorkblockExpandRoundsPNLegacy)
+	if !ok {
 		return nil, nil, 0, nil
 	}
-	if !StampValid(st, targetCost, wb) {
-		return nil, nil, 0, nil
-	}
-	return tidSum[:], append([]byte(nil), lxm...), StampValue(wb, st), append([]byte(nil), st...)
+	return tidSum[:], append([]byte(nil), lxm...), value, append([]byte(nil), st...)
 }
 
 // ValidatePeeringKey checks peeringKey against targetCost using the peering workblock.
 func ValidatePeeringKey(peeringID, peeringKey []byte, targetCost int) bool {
-	wb, err := StampWorkblock(peeringID, WorkblockExpandRoundsPeering)
-	if err != nil {
-		return false
+	_, ok := acceptStamp(peeringKey, targetCost, peeringID, WorkblockExpandRoundsPeeringLegacy)
+	return ok
+}
+
+// acceptStamp reports whether stamp meets targetCost on the material itself
+// or on the legacy expanded workblock. LXMF 1.3.2 checks the unexpanded
+// workblock first and still accepts the previous expansion.
+func acceptStamp(stamp []byte, targetCost int, material []byte, legacyRounds int) (int, bool) {
+	if len(material) == 0 {
+		return 0, false
 	}
-	return StampValid(peeringKey, targetCost, wb)
+	if StampValid(stamp, targetCost, material) {
+		return StampValue(material, stamp), true
+	}
+	if legacyRounds <= 0 {
+		return 0, false
+	}
+	wb, err := StampWorkblock(material, legacyRounds)
+	if err != nil || !StampValid(stamp, targetCost, wb) {
+		return 0, false
+	}
+	return StampValue(wb, stamp), true
 }
 
 // GenerateStampWithDeadline wraps GenerateStamp with a deadline.

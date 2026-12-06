@@ -209,6 +209,9 @@ func vendorScore(vendor, name string) int {
 
 // #nosec G103 G115 -- OpenCL kernel launch passes raw device buffers and bounded sizes
 func (e *gpuEngineState) generate(ctx context.Context, workblock []byte, stampCost int) ([]byte, int, error) {
+	if ctx.Err() != nil {
+		return nil, 0, ErrStampNotFound
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 

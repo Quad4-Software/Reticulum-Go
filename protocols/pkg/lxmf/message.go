@@ -343,15 +343,12 @@ func (m *LXMessage) ValidateStamp(targetCost int, tickets [][]byte) (bool, error
 		return false, nil
 	}
 
-	wb, err := StampWorkblock(m.Hash, WorkblockExpandRounds)
-	if err != nil {
-		return false, err
-	}
-	if !StampValid(m.Stamp, targetCost, wb) {
+	value, ok := acceptStamp(m.Stamp, targetCost, m.Hash, WorkblockExpandRoundsLegacy)
+	if !ok {
 		m.StampValid = false
 		return false, nil
 	}
-	m.StampValue = StampValue(wb, m.Stamp)
+	m.StampValue = value
 	m.StampValid = true
 	return true, nil
 }

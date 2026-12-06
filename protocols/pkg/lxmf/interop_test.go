@@ -36,8 +36,8 @@ func TestInterop_Ping(t *testing.T) {
 	if resp.LXMFVersion == "" {
 		t.Fatal("expected lxmf_version in ping response")
 	}
-	if resp.LXMFVersion != "1.3.1" {
-		t.Fatalf("expected lxmf 1.3.1 reference, got %q", resp.LXMFVersion)
+	if resp.LXMFVersion != "1.3.2" {
+		t.Fatalf("expected lxmf 1.3.2 reference, got %q", resp.LXMFVersion)
 	}
 }
 

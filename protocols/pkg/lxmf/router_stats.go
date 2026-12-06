@@ -53,6 +53,8 @@ func (r *Router) compileStats() map[string]any {
 			"state":                  state,
 			"alive":                  alive,
 			"name":                   peer.Name(),
+			"remote_impl":            peer.metaBytes(PNMetaImplName),
+			"remote_vers":            peer.metaBytes(PNMetaVersion),
 			"last_heard":             int(lastHeard),
 			"next_sync_attempt":      nextSyncAttempt,
 			"last_sync_attempt":      lastSyncAttempt,

@@ -95,6 +95,32 @@ func (p *Peer) AcceptanceRate() float64 {
 	return float64(p.Outgoing) / float64(p.Offered)
 }
 
+// metaBytes returns a copy of a PN metadata value, or nil when unset.
+// Upstream includes these bytes on the stats wire even when they are absent.
+func (p *Peer) metaBytes(key byte) []byte {
+	if p == nil || p.Metadata == nil {
+		return nil
+	}
+	v, ok := p.Metadata[key]
+	if !ok || v == nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case []byte:
+		if len(x) == 0 {
+			return nil
+		}
+		return append([]byte(nil), x...)
+	case string:
+		if x == "" {
+			return nil
+		}
+		return []byte(x)
+	default:
+		return nil
+	}
+}
+
 // Name returns PN metadata name when present.
 func (p *Peer) Name() string {
 	if p.Metadata == nil {

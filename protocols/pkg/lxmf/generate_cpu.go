@@ -18,6 +18,9 @@ const cpuCancelCheckMask = 0x3fff // every 16384 attempts
 
 // #nosec G115 -- worker count is bounded by GOMAXPROCS and counter truncation is intentional nonce mixing
 func generateStampCPU(ctx context.Context, workblock []byte, stampCost int) ([]byte, int, error) {
+	if ctx.Err() != nil {
+		return nil, 0, ErrStampNotFound
+	}
 	target := stampTarget(stampCost)
 	ms, err := midstateOfPrefix(workblock)
 	if err != nil || len(ms.Marshaled) == 0 {
@@ -103,6 +106,9 @@ func generateStampCPU(ctx context.Context, workblock []byte, stampCost int) ([]b
 
 // #nosec G115 -- worker count is bounded by GOMAXPROCS and counter truncation is intentional nonce mixing
 func generateStampCPUFallback(ctx context.Context, workblock []byte, stampCost int) ([]byte, int, error) {
+	if ctx.Err() != nil {
+		return nil, 0, ErrStampNotFound
+	}
 	target := stampTarget(stampCost)
 	workers := max(runtime.GOMAXPROCS(0), 1)
 	var found atomic.Bool

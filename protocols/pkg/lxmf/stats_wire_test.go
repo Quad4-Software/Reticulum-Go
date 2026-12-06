@@ -97,6 +97,12 @@ func TestPropagationStatsWirePeerKeysAreBinary(t *testing.T) {
 		if p["type"] != name {
 			t.Fatalf("%s peer type %v", name, p["type"])
 		}
+		if _, ok := p["remote_impl"]; !ok {
+			t.Fatalf("%s peer stats missing remote_impl", name)
+		}
+		if _, ok := p["remote_vers"]; !ok {
+			t.Fatalf("%s peer stats missing remote_vers", name)
+		}
 	}
 	if local["total_peers"] != 2 || local["static_peers"] != 1 || local["discovered_peers"] != 1 {
 		t.Fatalf("unexpected peer counts: %v %v %v", local["total_peers"], local["static_peers"], local["discovered_peers"])

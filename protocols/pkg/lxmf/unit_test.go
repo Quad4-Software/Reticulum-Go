@@ -53,10 +53,18 @@ func TestUnit_PaperURIEmpty(t *testing.T) {
 	}
 }
 
-func TestUnit_StampWorkblockRejectsBadRounds(t *testing.T) {
-	_, err := StampWorkblock([]byte("x"), 0)
-	if err == nil {
-		t.Fatal("expected error for expandRounds=0")
+func TestUnit_StampWorkblockZeroRoundsIsMaterial(t *testing.T) {
+	material := []byte("x")
+	got, err := StampWorkblock(material, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, material) {
+		t.Fatalf("workblock %q", got)
+	}
+	got[0] = 'y'
+	if material[0] != 'x' {
+		t.Fatal("workblock aliases the material")
 	}
 }
 

@@ -86,7 +86,7 @@ func BenchmarkStampWorkblockDelivery(b *testing.B) {
 	material := bytes.Repeat([]byte{0x11}, 16)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := StampWorkblockCPU(material, WorkblockExpandRounds); err != nil {
+		if _, err := StampWorkblockCPU(material, WorkblockExpandRoundsLegacy); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -96,7 +96,7 @@ func BenchmarkStampWorkblockPropagation(b *testing.B) {
 	material := bytes.Repeat([]byte{0x11}, 16)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := StampWorkblockCPU(material, WorkblockExpandRoundsPN); err != nil {
+		if _, err := StampWorkblockCPU(material, WorkblockExpandRoundsPNLegacy); err != nil {
 			b.Fatal(err)
 		}
 	}
