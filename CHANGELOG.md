@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.3 - 2026-12-07
+
+### Fixed
+
+- golxmd now uses the LXMF 1.3.2 propagation defaults: stamp cost 23, peering cost 24, and a remote peering maximum of 32. The previous defaults of 16 and 18 stored messages that a default Python lxmd will not accept, so sync toward Python never offered them.
+
 ## v1.6.2 - 2026-12-06
 
 Tracks Python RNS 1.6.2 and LXMF 1.3.2.

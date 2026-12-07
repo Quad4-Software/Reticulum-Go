@@ -19,7 +19,7 @@ To roll back, stop golxmd and start Python lxmd again. The Python state files ar
 
 ## Verified interoperability
 
-The live interop suite in `pkg/lxmf` (gated behind `RUN_LIVE_INTEROP=1`) runs golxmd against Python lxmd 1.3.2 and the LXMF client library. It covers Python clients fetching from and propagating through golxmd, status and peer queries in both directions, delivery to the golxmd local destination with the `on_inbound` hook, importing a Python messagestore and peer list, and golxmd on a shared instance next to Python lxmd. A full two-way propagation peer sync against Python lxmd does not finish reliably yet. The Python example config parses in golxmd without warnings, and the golxmd example config starts real Python lxmd.
+The live interop suite in `pkg/lxmf` (gated behind `RUN_LIVE_INTEROP=1`) runs golxmd against Python lxmd 1.3.2 and the LXMF client library. It covers Python clients fetching from and propagating through golxmd, status and peer queries in both directions, delivery to the golxmd local destination with the `on_inbound` hook, propagation peering and message sync in both directions, importing a Python messagestore and peer list, and golxmd on a shared instance next to Python lxmd. The Python example config parses in golxmd without warnings, and the golxmd example config starts real Python lxmd.
 
 ## Known differences
 

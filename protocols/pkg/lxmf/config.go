@@ -86,11 +86,11 @@ func DefaultConfig() Config {
 			PropagationTransferMaxAcceptedKB: 256,
 			PropagationMessageMaxAcceptedKB:  256,
 			PropagationSyncMaxAcceptedKB:     10240,
-			PropagationStampCostTarget:       16,
+			PropagationStampCostTarget:       23,
 			PropagationStampCostFlexibility:  3,
 			PropagationStampThrottleMinutes:  5,
-			PeeringCost:                      18,
-			RemotePeeringCostMax:             26,
+			PeeringCost:                      24,
+			RemotePeeringCostMax:             32,
 			MaxPeers:                         20,
 			FromStaticOnly:                   false,
 			MaxInboundSyncs:                  3,
@@ -573,16 +573,16 @@ autopeer_maxdepth = 4
 # max_inbound_syncs = 3
 
 # Target stamp cost required to deliver messages via this node.
-# propagation_stamp_cost_target = 16
+# propagation_stamp_cost_target = 23
 
 # Stamp cost flexibility (in bits below target accepted from peers).
 # propagation_stamp_cost_flexibility = 3
 
 # Peering key cost target required for remote nodes peering with this node.
-# peering_cost = 18
+# peering_cost = 24
 
 # Maximum acceptable peering cost when peering with remote nodes.
-# remote_peering_cost_max = 26
+# remote_peering_cost_max = 32
 
 # Destinations whose messages should be retained preferentially.
 # prioritise_destinations = 41d20c727598a3fbbdf9106133a3a0ed, d924b81822ca24e68e2effea99bcb8cf

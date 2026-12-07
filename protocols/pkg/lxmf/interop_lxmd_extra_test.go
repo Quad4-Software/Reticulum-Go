@@ -398,11 +398,11 @@ func TestInterop_Live_PythonExampleConfigParsesInGolxmd(t *testing.T) {
 	if cfg.Propagation.PropagationTransferMaxAcceptedKB != 256 {
 		t.Fatalf("propagation_transfer_max_accepted_size = %v, want 256", cfg.Propagation.PropagationTransferMaxAcceptedKB)
 	}
-	if cfg.Propagation.PropagationStampCostTarget != 16 {
-		t.Fatalf("propagation_stamp_cost_target = %d, want 16", cfg.Propagation.PropagationStampCostTarget)
+	if cfg.Propagation.PropagationStampCostTarget != 23 {
+		t.Fatalf("propagation_stamp_cost_target = %d, want 23", cfg.Propagation.PropagationStampCostTarget)
 	}
-	if cfg.Propagation.PeeringCost != 18 {
-		t.Fatalf("peering_cost = %d, want 18", cfg.Propagation.PeeringCost)
+	if cfg.Propagation.PeeringCost != 24 {
+		t.Fatalf("peering_cost = %d, want 24", cfg.Propagation.PeeringCost)
 	}
 }
 
