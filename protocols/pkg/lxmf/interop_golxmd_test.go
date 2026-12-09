@@ -208,13 +208,17 @@ func TestInterop_Live_GoPropagationGoGolxmd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := m1.SendPropagated(msg, h2, PropagationStampCostMin); err != nil {
+	// DefaultConfig accepts stamps at target minus flexibility, which is above
+	// PropagationStampCostMin. Stamp at the target the daemon actually requires.
+	pnCost := DefaultConfig().Propagation.PropagationStampCostTarget
+	if err := m1.SendPropagated(msg, h2, pnCost); err != nil {
 		t.Fatalf("SendPropagated: %v log=%s", err, stderr.String())
 	}
 
 	storeDir := filepath.Join(home, "storage", "lxmf", "messagestore")
 	found := false
-	for time.Now().Before(deadline) {
+	storeDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(storeDeadline) {
 		entries, err := os.ReadDir(storeDir)
 		if err == nil && len(entries) > 0 {
 			for _, ent := range entries {

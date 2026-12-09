@@ -131,7 +131,7 @@ golang.org/x/text/unicode/norm
 # kernel.org/pub/linux/libs/security/libcap/psx v1.2.78
 ## explicit; go 1.11
 kernel.org/pub/linux/libs/security/libcap/psx
-# modernc.org/libc v1.83.0
+# modernc.org/libc v1.82.0
 ## explicit; go 1.26.0
 modernc.org/libc
 modernc.org/libc/errno
@@ -141,7 +141,6 @@ modernc.org/libc/grp
 modernc.org/libc/honnef.co/go/netdb
 modernc.org/libc/langinfo
 modernc.org/libc/limits
-modernc.org/libc/locale
 modernc.org/libc/netdb
 modernc.org/libc/netinet/in
 modernc.org/libc/poll

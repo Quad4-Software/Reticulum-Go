@@ -27,7 +27,7 @@ $(RNS_LIB):
 test: $(RNS_LIB)
 	LIBRARY_PATH="$(ABS_BIN):$${LIBRARY_PATH:-}" \
 	LD_LIBRARY_PATH="$(ABS_BIN):$${LD_LIBRARY_PATH:-}" \
-	$(SWIFT) test --package-path . $(SWIFT_FLAGS)
+	$(SWIFT) test --build-system native --package-path . $(SWIFT_FLAGS)
 
 check: test
 
@@ -36,13 +36,13 @@ smoke: test
 examples: $(RNS_LIB)
 	LIBRARY_PATH="$(ABS_BIN):$${LIBRARY_PATH:-}" \
 	LD_LIBRARY_PATH="$(ABS_BIN):$${LD_LIBRARY_PATH:-}" \
-	$(SWIFT) run --package-path . $(SWIFT_FLAGS) RNSSmoke
+	$(SWIFT) run --build-system native --package-path . $(SWIFT_FLAGS) RNSSmoke
 	LIBRARY_PATH="$(ABS_BIN):$${LIBRARY_PATH:-}" \
 	LD_LIBRARY_PATH="$(ABS_BIN):$${LD_LIBRARY_PATH:-}" \
-	$(SWIFT) build --package-path . --product RNSPageFetch $(SWIFT_FLAGS)
+	$(SWIFT) build --build-system native --package-path . --product RNSPageFetch $(SWIFT_FLAGS)
 	LIBRARY_PATH="$(ABS_BIN):$${LIBRARY_PATH:-}" \
 	LD_LIBRARY_PATH="$(ABS_BIN):$${LD_LIBRARY_PATH:-}" \
-	$(SWIFT) build --package-path . --product RNSPageserver $(SWIFT_FLAGS)
+	$(SWIFT) build --build-system native --package-path . --product RNSPageserver $(SWIFT_FLAGS)
 
 clean:
 	rm -rf .build

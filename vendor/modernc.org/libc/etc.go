@@ -190,17 +190,14 @@ func (t *TLS) setErrno(err interface{}) {
 again:
 	switch x := err.(type) {
 	case int:
-		t.setErrnoValue(int32(x))
+		*(*int32)(unsafe.Pointer(t.errnop)) = int32(x)
 	case int32:
-		t.setErrnoValue(x)
+		*(*int32)(unsafe.Pointer(t.errnop)) = x
 	case *os.PathError:
 		err = x.Err
 		goto again
-	case *os.LinkError:
-		err = x.Err
-		goto again
 	case syscallErrno:
-		t.setErrnoSyscall(x)
+		*(*int32)(unsafe.Pointer(t.errnop)) = int32(x)
 	case *os.SyscallError:
 		err = x.Err
 		goto again

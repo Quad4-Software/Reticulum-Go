@@ -4313,23 +4313,6 @@ TEXT ·Y__ctype_get_mb_cur_max(SB),$16-16
 	MOVD R0, _1+8(FP)
 	RET
 
-// func Y__darwin_check_fd_set_overflow(tls *TLS, _ int32, _ uintptr, _ int32) (_4 int32)
-TEXT ·Y__darwin_check_fd_set_overflow(SB),$40-36
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD tls+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVW _+8(FP), R0
-	MOVW R0, 16(RSP)
-	MOVD _+16(FP), R0
-	MOVD R0, 24(RSP)
-	MOVW _+24(FP), R0
-	MOVW R0, 32(RSP)
-	CALL ·X__darwin_check_fd_set_overflow(SB)
-	MOVW 40(RSP), R0
-	MOVW R0, _4+32(FP)
-	RET
-
 // func Y__darwin_fd_clr(tls *TLS, _fd int32, _p uintptr) (_3 int32)
 TEXT ·Y__darwin_fd_clr(SB),$32-28
 	GO_ARGS
@@ -6057,21 +6040,6 @@ TEXT ·Yctime_r(SB),$32-32
 	MOVD R0, _2+24(FP)
 	RET
 
-// func Ydifftime(t *TLS, time1, time0 types.Time_t) (_2 float64)
-TEXT ·Ydifftime(SB),$32-32
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD time1+8(FP), R0
-	MOVD R0, 16(RSP)
-	MOVD time0+16(FP), R0
-	MOVD R0, 24(RSP)
-	CALL ·Xdifftime(SB)
-	MOVD 32(RSP), R0
-	MOVD R0, _2+24(FP)
-	RET
-
 // func Ydigittoint(tls *TLS, _c int32) (_2 int32)
 TEXT ·Ydigittoint(SB),$24-20
 	GO_ARGS
@@ -6655,17 +6623,6 @@ TEXT ·Yflock(SB),$24-20
 	MOVW R0, _2+16(FP)
 	RET
 
-// func Yflockfile(t *TLS, filehandle uintptr)
-TEXT ·Yflockfile(SB),$16-16
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD filehandle+8(FP), R0
-	MOVD R0, 16(RSP)
-	CALL ·Xflockfile(SB)
-	RET
-
 // func Yfloor(t *TLS, x float64) (_2 float64)
 TEXT ·Yfloor(SB),$24-24
 	GO_ARGS
@@ -7005,23 +6962,6 @@ TEXT ·Yfreeaddrinfo(SB),$16-16
 	CALL ·Xfreeaddrinfo(SB)
 	RET
 
-// func Yfreopen(t *TLS, pathname, mode, stream uintptr) (r uintptr)
-TEXT ·Yfreopen(SB),$40-40
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD pathname+8(FP), R0
-	MOVD R0, 16(RSP)
-	MOVD mode+16(FP), R0
-	MOVD R0, 24(RSP)
-	MOVD stream+24(FP), R0
-	MOVD R0, 32(RSP)
-	CALL ·Xfreopen(SB)
-	MOVD 40(RSP), R0
-	MOVD R0, r+32(FP)
-	RET
-
 // func Yfrexp(t *TLS, x float64, exp uintptr) (_3 float64)
 TEXT ·Yfrexp(SB),$32-32
 	GO_ARGS
@@ -7050,23 +6990,6 @@ TEXT ·Yfrexpf(SB),$32-28
 	CALL ·Xfrexpf(SB)
 	MOVW 32(RSP), R0
 	MOVW R0, _3+24(FP)
-	RET
-
-// func Yfscanf(t *TLS, stream, format, va uintptr) (_2 int32)
-TEXT ·Yfscanf(SB),$40-36
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD stream+8(FP), R0
-	MOVD R0, 16(RSP)
-	MOVD format+16(FP), R0
-	MOVD R0, 24(RSP)
-	MOVD va+24(FP), R0
-	MOVD R0, 32(RSP)
-	CALL ·Xfscanf(SB)
-	MOVW 40(RSP), R0
-	MOVW R0, _2+32(FP)
 	RET
 
 // func Yfsctl(t *TLS, path uintptr, request ulong, data uintptr, options uint32) (_5 int32)
@@ -7101,23 +7024,6 @@ TEXT ·Yfseek(SB),$40-36
 	MOVW whence+24(FP), R0
 	MOVW R0, 32(RSP)
 	CALL ·Xfseek(SB)
-	MOVW 40(RSP), R0
-	MOVW R0, _4+32(FP)
-	RET
-
-// func Yfseeko(t *TLS, stream uintptr, offset types.Off_t, whence int32) (_4 int32)
-TEXT ·Yfseeko(SB),$40-36
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD stream+8(FP), R0
-	MOVD R0, 16(RSP)
-	MOVD offset+16(FP), R0
-	MOVD R0, 24(RSP)
-	MOVW whence+24(FP), R0
-	MOVW R0, 32(RSP)
-	CALL ·Xfseeko(SB)
 	MOVW 40(RSP), R0
 	MOVW R0, _4+32(FP)
 	RET
@@ -7212,19 +7118,6 @@ TEXT ·Yftell(SB),$24-24
 	MOVD R0, _2+16(FP)
 	RET
 
-// func Yftello(t *TLS, stream uintptr) (_2 types.Off_t)
-TEXT ·Yftello(SB),$24-24
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD stream+8(FP), R0
-	MOVD R0, 16(RSP)
-	CALL ·Xftello(SB)
-	MOVD 24(RSP), R0
-	MOVD R0, _2+16(FP)
-	RET
-
 // func Yftruncate(t *TLS, fd int32, length types.Off_t) (_3 int32)
 TEXT ·Yftruncate(SB),$32-28
 	GO_ARGS
@@ -7238,19 +7131,6 @@ TEXT ·Yftruncate(SB),$32-28
 	CALL ·Xftruncate(SB)
 	MOVW 32(RSP), R0
 	MOVW R0, _3+24(FP)
-	RET
-
-// func Yftrylockfile(t *TLS, filehandle uintptr) (_2 int32)
-TEXT ·Yftrylockfile(SB),$24-20
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD filehandle+8(FP), R0
-	MOVD R0, 16(RSP)
-	CALL ·Xftrylockfile(SB)
-	MOVW 24(RSP), R0
-	MOVW R0, _2+16(FP)
 	RET
 
 // func Yfts_close(t *TLS, ftsp uintptr) (_2 int32)
@@ -7349,17 +7229,6 @@ TEXT ·__ccgo_abi0_ftw_1(SB),$48-44
 	CALL (R0)	// Call the ABI0 code ptr
 	MOVW 40(RSP), R0
 	MOVW R0, _4+40(FP)
-	RET
-
-// func Yfunlockfile(t *TLS, filehandle uintptr)
-TEXT ·Yfunlockfile(SB),$16-16
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD filehandle+8(FP), R0
-	MOVD R0, 16(RSP)
-	CALL ·Xfunlockfile(SB)
 	RET
 
 // func Yfutimens(t *TLS, fd int32, times uintptr) (_3 int32)
@@ -7473,19 +7342,6 @@ TEXT ·Ygetc(SB),$24-20
 	MOVD stream+8(FP), R0
 	MOVD R0, 16(RSP)
 	CALL ·Xgetc(SB)
-	MOVW 24(RSP), R0
-	MOVW R0, _2+16(FP)
-	RET
-
-// func Ygetc_unlocked(t *TLS, stream uintptr) (_2 int32)
-TEXT ·Ygetc_unlocked(SB),$24-20
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD stream+8(FP), R0
-	MOVD R0, 16(RSP)
-	CALL ·Xgetc_unlocked(SB)
 	MOVW 24(RSP), R0
 	MOVW R0, _2+16(FP)
 	RET
@@ -9751,7 +9607,7 @@ TEXT ·Ypause(SB),$16-12
 	MOVW R0, _1+8(FP)
 	RET
 
-// func Ypclose(t *TLS, stream uintptr) (r int32)
+// func Ypclose(t *TLS, stream uintptr) (_2 int32)
 TEXT ·Ypclose(SB),$24-20
 	GO_ARGS
 	NO_LOCAL_POINTERS
@@ -9761,7 +9617,7 @@ TEXT ·Ypclose(SB),$24-20
 	MOVD R0, 16(RSP)
 	CALL ·Xpclose(SB)
 	MOVW 24(RSP), R0
-	MOVW R0, r+16(FP)
+	MOVW R0, _2+16(FP)
 	RET
 
 // func Yperror(tls *TLS, msg uintptr)
@@ -9805,7 +9661,7 @@ TEXT ·Ypoll(SB),$32-28
 	MOVW R0, _4+24(FP)
 	RET
 
-// func Ypopen(t *TLS, command, mode uintptr) (r uintptr)
+// func Ypopen(t *TLS, command, type1 uintptr) (_2 uintptr)
 TEXT ·Ypopen(SB),$32-32
 	GO_ARGS
 	NO_LOCAL_POINTERS
@@ -9813,11 +9669,11 @@ TEXT ·Ypopen(SB),$32-32
 	MOVD R0, 8(RSP)
 	MOVD command+8(FP), R0
 	MOVD R0, 16(RSP)
-	MOVD mode+16(FP), R0
+	MOVD type1+16(FP), R0
 	MOVD R0, 24(RSP)
 	CALL ·Xpopen(SB)
 	MOVD 32(RSP), R0
-	MOVD R0, r+24(FP)
+	MOVD R0, _2+24(FP)
 	RET
 
 // func Yposix_fadvise(t *TLS, fd int32, offset, len types.Off_t, advice int32) (_4 int32)
@@ -10413,21 +10269,6 @@ TEXT ·Yputc(SB),$32-28
 	MOVD fp+16(FP), R0
 	MOVD R0, 24(RSP)
 	CALL ·Xputc(SB)
-	MOVW 32(RSP), R0
-	MOVW R0, _3+24(FP)
-	RET
-
-// func Yputc_unlocked(t *TLS, c int32, stream uintptr) (_3 int32)
-TEXT ·Yputc_unlocked(SB),$32-28
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVW c+8(FP), R0
-	MOVW R0, 16(RSP)
-	MOVD stream+16(FP), R0
-	MOVD R0, 24(RSP)
-	CALL ·Xputc_unlocked(SB)
 	MOVW 32(RSP), R0
 	MOVW R0, _3+24(FP)
 	RET
@@ -11174,7 +11015,7 @@ TEXT ·Ysetjmp(SB),$24-20
 	MOVW R0, _2+16(FP)
 	RET
 
-// func Ysetlocale(t *TLS, category int32, name uintptr) (r uintptr)
+// func Ysetlocale(t *TLS, category int32, locale uintptr) (_3 uintptr)
 TEXT ·Ysetlocale(SB),$32-32
 	GO_ARGS
 	NO_LOCAL_POINTERS
@@ -11182,11 +11023,11 @@ TEXT ·Ysetlocale(SB),$32-32
 	MOVD R0, 8(RSP)
 	MOVW category+8(FP), R0
 	MOVW R0, 16(RSP)
-	MOVD name+16(FP), R0
+	MOVD locale+16(FP), R0
 	MOVD R0, 24(RSP)
 	CALL ·Xsetlocale(SB)
 	MOVD 32(RSP), R0
-	MOVD R0, r+24(FP)
+	MOVD R0, _3+24(FP)
 	RET
 
 // func Ysetrlimit(t *TLS, resource int32, rlim uintptr) (_3 int32)
@@ -11341,77 +11182,6 @@ TEXT ·Yshutdown(SB),$24-20
 	CALL ·Xshutdown(SB)
 	MOVW 24(RSP), R0
 	MOVW R0, _2+16(FP)
-	RET
-
-// func Ysigaddset(t *TLS, set uintptr, signum int32) (_3 int32)
-TEXT ·Ysigaddset(SB),$32-28
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD set+8(FP), R0
-	MOVD R0, 16(RSP)
-	MOVW signum+16(FP), R0
-	MOVW R0, 24(RSP)
-	CALL ·Xsigaddset(SB)
-	MOVW 32(RSP), R0
-	MOVW R0, _3+24(FP)
-	RET
-
-// func Ysigdelset(t *TLS, set uintptr, signum int32) (_3 int32)
-TEXT ·Ysigdelset(SB),$32-28
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD set+8(FP), R0
-	MOVD R0, 16(RSP)
-	MOVW signum+16(FP), R0
-	MOVW R0, 24(RSP)
-	CALL ·Xsigdelset(SB)
-	MOVW 32(RSP), R0
-	MOVW R0, _3+24(FP)
-	RET
-
-// func Ysigemptyset(t *TLS, set uintptr) (_2 int32)
-TEXT ·Ysigemptyset(SB),$24-20
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD set+8(FP), R0
-	MOVD R0, 16(RSP)
-	CALL ·Xsigemptyset(SB)
-	MOVW 24(RSP), R0
-	MOVW R0, _2+16(FP)
-	RET
-
-// func Ysigfillset(t *TLS, set uintptr) (_2 int32)
-TEXT ·Ysigfillset(SB),$24-20
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD set+8(FP), R0
-	MOVD R0, 16(RSP)
-	CALL ·Xsigfillset(SB)
-	MOVW 24(RSP), R0
-	MOVW R0, _2+16(FP)
-	RET
-
-// func Ysigismember(t *TLS, set uintptr, signum int32) (_3 int32)
-TEXT ·Ysigismember(SB),$32-28
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD set+8(FP), R0
-	MOVD R0, 16(RSP)
-	MOVW signum+16(FP), R0
-	MOVW R0, 24(RSP)
-	CALL ·Xsigismember(SB)
-	MOVW 32(RSP), R0
-	MOVW R0, _3+24(FP)
 	RET
 
 // func Ysin(t *TLS, x float64) (_2 float64)
@@ -11715,21 +11485,6 @@ TEXT ·Ystrcmp(SB),$32-28
 	MOVW R0, _2+24(FP)
 	RET
 
-// func Ystrcoll(t *TLS, s1, s2 uintptr) (_2 int32)
-TEXT ·Ystrcoll(SB),$32-28
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD s1+8(FP), R0
-	MOVD R0, 16(RSP)
-	MOVD s2+16(FP), R0
-	MOVD R0, 24(RSP)
-	CALL ·Xstrcoll(SB)
-	MOVW 32(RSP), R0
-	MOVW R0, _2+24(FP)
-	RET
-
 // func Ystrcpy(t *TLS, dest, src uintptr) (r uintptr)
 TEXT ·Ystrcpy(SB),$32-32
 	GO_ARGS
@@ -11786,7 +11541,7 @@ TEXT ·Ystrerror(SB),$24-24
 	MOVD R0, _2+16(FP)
 	RET
 
-// func Ystrerror_r(t *TLS, errnum int32, buf uintptr, buflen types.Size_t) (r int32)
+// func Ystrerror_r(t *TLS, errnum int32, buf uintptr, buflen size_t) (_4 int32)
 TEXT ·Ystrerror_r(SB),$40-36
 	GO_ARGS
 	NO_LOCAL_POINTERS
@@ -11800,7 +11555,7 @@ TEXT ·Ystrerror_r(SB),$40-36
 	MOVD R0, 32(RSP)
 	CALL ·Xstrerror_r(SB)
 	MOVW 40(RSP), R0
-	MOVW R0, r+32(FP)
+	MOVW R0, _4+32(FP)
 	RET
 
 // func Ystrftime(tls *TLS, s uintptr, n size_t, f uintptr, tm uintptr) (r size_t)
@@ -12240,7 +11995,7 @@ TEXT ·Ysysctlbyname(SB),$56-52
 	MOVW R0, _3+48(FP)
 	RET
 
-// func Ysystem(t *TLS, command uintptr) (r int32)
+// func Ysystem(t *TLS, command uintptr) (_2 int32)
 TEXT ·Ysystem(SB),$24-20
 	GO_ARGS
 	NO_LOCAL_POINTERS
@@ -12250,7 +12005,7 @@ TEXT ·Ysystem(SB),$24-20
 	MOVD R0, 16(RSP)
 	CALL ·Xsystem(SB)
 	MOVW 24(RSP), R0
-	MOVW R0, r+16(FP)
+	MOVW R0, _2+16(FP)
 	RET
 
 // func Ytan(t *TLS, x float64) (_2 float64)
@@ -12387,19 +12142,6 @@ TEXT ·Ytmpfile(SB),$16-16
 	CALL ·Xtmpfile(SB)
 	MOVD 16(RSP), R0
 	MOVD R0, _1+8(FP)
-	RET
-
-// func Ytmpnam(t *TLS, s uintptr) (r uintptr)
-TEXT ·Ytmpnam(SB),$24-24
-	GO_ARGS
-	NO_LOCAL_POINTERS
-	MOVD t+0(FP), R0
-	MOVD R0, 8(RSP)
-	MOVD s+8(FP), R0
-	MOVD R0, 16(RSP)
-	CALL ·Xtmpnam(SB)
-	MOVD 24(RSP), R0
-	MOVD R0, r+16(FP)
 	RET
 
 // func Ytoascii(tls *TLS, _c int32) (_2 int32)

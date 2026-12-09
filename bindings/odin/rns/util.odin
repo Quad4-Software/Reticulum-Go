@@ -26,7 +26,11 @@ hash_to_hex :: proc(hash: []u8, allocator := context.allocator) -> (hex_str: str
 }
 
 hex_to_hash :: proc(s: string, allocator := context.allocator) -> (hash: []u8, ok: bool) {
-	return hex.decode(transmute([]byte)s, allocator)
+	decoded, err := hex.decode(transmute([]byte)s, allocator)
+	if err != nil {
+		return nil, false
+	}
+	return decoded, true
 }
 
 clone_cstring_slice :: proc(values: []string, allocator := context.temp_allocator) -> []cstring {

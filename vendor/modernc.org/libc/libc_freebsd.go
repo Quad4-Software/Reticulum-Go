@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	gotime "time"
 	"unicode"
@@ -81,49 +82,24 @@ type file uintptr
 func (f file) fd() int32      { return int32((*stdio.FILE)(unsafe.Pointer(f)).F_file) }
 func (f file) setFd(fd int32) { (*stdio.FILE)(unsafe.Pointer(f)).F_file = int16(fd) }
 
-// id returns the address that identifies f, see stdio_unbuffered.go.
-func (f file) id() uintptr { return uintptr(f) }
-
-// fileEOF and fileErr are the FILE _flags bits of the system stdio.h, __SEOF
-// and __SERR. Its feof, ferror and clearerr macros, and their _unlocked forms,
-// read and clear these bits in transpiled code, so the functions must use them too.
-const (
-	fileEOF = 0x20 // __SEOF
-	fileErr = 0x40 // __SERR
-)
-
 func (f file) err() bool {
-	return (*stdio.FILE)(unsafe.Pointer(f)).F_flags&fileErr != 0
+	return (*stdio.FILE)(unsafe.Pointer(f)).F_flags&1 != 0
 }
 
 func (f file) setErr() {
-	(*stdio.FILE)(unsafe.Pointer(f)).F_flags |= fileErr
+	(*stdio.FILE)(unsafe.Pointer(f)).F_flags |= 1
 }
 
 func (f file) clearErr() {
-	(*stdio.FILE)(unsafe.Pointer(f)).F_flags &^= fileErr | fileEOF
+	(*stdio.FILE)(unsafe.Pointer(f)).F_flags &^= 3
 }
 
 func (f file) eof() bool {
-	return (*stdio.FILE)(unsafe.Pointer(f)).F_flags&fileEOF != 0
+	return (*stdio.FILE)(unsafe.Pointer(f)).F_flags&2 != 0
 }
 
 func (f file) setEOF() {
-	(*stdio.FILE)(unsafe.Pointer(f)).F_flags |= fileEOF
-}
-
-func (f file) clearEOF() {
-	(*stdio.FILE)(unsafe.Pointer(f)).F_flags &^= fileEOF
-}
-
-// sysRead reads up to n bytes into the C memory at p from the descriptor of f.
-func (f file) sysRead(p uintptr, n int) (int, error) {
-	m, _, err := unix.Syscall(unix.SYS_READ, uintptr(f.fd()), p, uintptr(n))
-	if err != 0 {
-		return 0, err
-	}
-
-	return int(m), nil
+	(*stdio.FILE)(unsafe.Pointer(f)).F_flags |= 2
 }
 
 func (f file) close(t *TLS) int32 {
@@ -154,6 +130,19 @@ func fwrite(fd int32, b []byte) (int, error) {
 	// 	dmesg("%v: fd %v: %s", origin(1), fd, b)
 	// }
 	return unix.Write(int(fd), b) //TODO use Xwrite
+}
+
+func Xclearerr(tls *TLS, f uintptr) {
+	file(f).clearErr()
+}
+
+func Xfeof(t *TLS, f uintptr) (r int32) {
+	if __ccgo_strace {
+		trc("t=%v f=%v, (%v:)", t, f, origin(2))
+		defer func() { trc("-> %v", r) }()
+	}
+	r = BoolInt32(file(f).eof())
+	return r
 }
 
 // unsigned long	___runetype(__ct_rune_t) __pure;
@@ -195,6 +184,20 @@ func Xgetrusage(t *TLS, who int32, usage uintptr) int32 {
 	return 0
 }
 
+// int fgetc(FILE *stream);
+func Xfgetc(t *TLS, stream uintptr) int32 {
+	if __ccgo_strace {
+		trc("t=%v stream=%v, (%v:)", t, stream, origin(2))
+	}
+	fd := int((*stdio.FILE)(unsafe.Pointer(stream)).F_file)
+	var buf [1]byte
+	if n, _ := unix.Read(fd, buf[:]); n != 0 {
+		return int32(buf[0])
+	}
+
+	return stdio.EOF
+}
+
 // int lstat(const char *pathname, struct stat *statbuf);
 func Xlstat(t *TLS, pathname, statbuf uintptr) int32 {
 	if __ccgo_strace {
@@ -230,20 +233,46 @@ func Xchdir(t *TLS, path uintptr) int32 {
 var localtime time.Tm
 
 // struct tm *localtime(const time_t *timep);
-func Xlocaltime(t *TLS, timep uintptr) uintptr {
-	if !localtimeTm(t, int64(*(*time.Time_t)(unsafe.Pointer(timep))), &localtime) {
-		return 0
-	}
-
+func Xlocaltime(_ *TLS, timep uintptr) uintptr {
+	// trc("%T timep=%+v", time.Time_t(0), *(*time.Time_t)(unsafe.Pointer(timep)))
+	loc := getLocalLocation()
+	ut := *(*time.Time_t)(unsafe.Pointer(timep))
+	t := gotime.Unix(int64(ut), 0).In(loc)
+	localtime.Ftm_sec = int32(t.Second())
+	localtime.Ftm_min = int32(t.Minute())
+	localtime.Ftm_hour = int32(t.Hour())
+	localtime.Ftm_mday = int32(t.Day())
+	localtime.Ftm_mon = int32(t.Month() - 1)
+	localtime.Ftm_year = int32(t.Year() - 1900)
+	localtime.Ftm_wday = int32(t.Weekday())
+	localtime.Ftm_yday = int32(t.YearDay() - 1)
+	localtime.Ftm_isdst = Bool32(isTimeDST(t))
+	_, off := t.Zone()
+	setTmGmtoff(&localtime, off)
+	localtime.Ftm_zone = 0
+	// trc("%T localtime=%+v", localtime, localtime)
 	return uintptr(unsafe.Pointer(&localtime))
 }
 
 // struct tm *localtime_r(const time_t *timep, struct tm *result);
-func Xlocaltime_r(t *TLS, timep, result uintptr) uintptr {
-	if !localtimeTm(t, int64(*(*unix.Time_t)(unsafe.Pointer(timep))), (*time.Tm)(unsafe.Pointer(result))) {
-		return 0
-	}
-
+func Xlocaltime_r(_ *TLS, timep, result uintptr) uintptr {
+	// trc("%T timep=%+v", time.Time_t(0), *(*time.Time_t)(unsafe.Pointer(timep)))
+	loc := getLocalLocation()
+	ut := *(*unix.Time_t)(unsafe.Pointer(timep))
+	t := gotime.Unix(int64(ut), 0).In(loc)
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_sec = int32(t.Second())
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_min = int32(t.Minute())
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_hour = int32(t.Hour())
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_mday = int32(t.Day())
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_mon = int32(t.Month() - 1)
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_year = int32(t.Year() - 1900)
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_wday = int32(t.Weekday())
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_yday = int32(t.YearDay() - 1)
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_isdst = Bool32(isTimeDST(t))
+	_, off := t.Zone()
+	setTmGmtoff((*time.Tm)(unsafe.Pointer(result)), off)
+	(*time.Tm)(unsafe.Pointer(result)).Ftm_zone = 0
+	// trc("%T localtime_r=%+v", localtime, (*time.Tm)(unsafe.Pointer(result)))
 	return result
 }
 
@@ -1107,6 +1136,20 @@ func Xtzset(t *TLS) {
 	//TODO
 }
 
+var strerrorBuf [100]byte
+
+// char *strerror(int errnum);
+func Xstrerror(t *TLS, errnum int32) uintptr {
+	if __ccgo_strace {
+		trc("t=%v errnum=%v, (%v:)", t, errnum, origin(2))
+	}
+	if dmesgs {
+		dmesg("%v: %v\n%s", origin(1), errnum, debug.Stack())
+	}
+	copy(strerrorBuf[:], fmt.Sprintf("strerror(%d)\x00", errnum))
+	return uintptr(unsafe.Pointer(&strerrorBuf[0]))
+}
+
 // void *dlopen(const char *filename, int flags);
 func Xdlopen(t *TLS, filename uintptr, flags int32) uintptr {
 	if __ccgo_strace {
@@ -1213,6 +1256,14 @@ func Xfork(t *TLS) int32 {
 
 var emptyStr = [1]byte{}
 
+// char *setlocale(int category, const char *locale);
+func Xsetlocale(t *TLS, category int32, locale uintptr) uintptr {
+	if __ccgo_strace {
+		trc("t=%v category=%v locale=%v, (%v:)", t, category, locale, origin(2))
+	}
+	return uintptr(unsafe.Pointer(&emptyStr)) //TODO
+}
+
 // char *nl_langinfo(nl_item item);
 func Xnl_langinfo(t *TLS, item langinfo.Nl_item) uintptr {
 	if __ccgo_strace {
@@ -1294,6 +1345,27 @@ func Xfflush(t *TLS, stream uintptr) int32 {
 	return 0 //TODO
 }
 
+// size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream);
+func Xfread(t *TLS, ptr uintptr, size, nmemb types.Size_t, stream uintptr) types.Size_t {
+	if __ccgo_strace {
+		trc("t=%v ptr=%v nmemb=%v stream=%v, (%v:)", t, ptr, nmemb, stream, origin(2))
+	}
+	if size == 0 || nmemb == 0 {
+		return 0
+	}
+	m, _, err := unix.Syscall(unix.SYS_READ, uintptr(file(stream).fd()), ptr, uintptr(size*nmemb))
+	if err != 0 {
+		file(stream).setErr()
+		return 0
+	}
+
+	// if dmesgs {
+	// 	// dmesg("%v: %d %#x x %#x: %#x\n%s", origin(1), file(stream).fd(), size, nmemb, types.Size_t(m)/size, hex.Dump(GoBytes(ptr, int(m))))
+	// 	dmesg("%v: %d %#x x %#x: %#x", origin(1), file(stream).fd(), size, nmemb, types.Size_t(m)/size)
+	// }
+	return types.Size_t(m) / size
+}
+
 // size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream);
 func Xfwrite(t *TLS, ptr uintptr, size, nmemb types.Size_t, stream uintptr) types.Size_t {
 	if __ccgo_strace {
@@ -1302,10 +1374,10 @@ func Xfwrite(t *TLS, ptr uintptr, size, nmemb types.Size_t, stream uintptr) type
 	if size == 0 || nmemb == 0 {
 		return 0
 	}
-	m, err := writeAll(int(file(stream).fd()), unsafe.Slice((*byte)(unsafe.Pointer(ptr)), size*nmemb))
-	if err != nil {
-		t.setErrno(err)
+	m, _, err := unix.Syscall(unix.SYS_WRITE, uintptr(file(stream).fd()), ptr, uintptr(size*nmemb))
+	if err != 0 {
 		file(stream).setErr()
+		return 0
 	}
 
 	// if dmesgs {
@@ -1313,6 +1385,14 @@ func Xfwrite(t *TLS, ptr uintptr, size, nmemb types.Size_t, stream uintptr) type
 	// 	dmesg("%v: %d %#x x %#x: %#x", origin(1), file(stream).fd(), size, nmemb, types.Size_t(m)/size)
 	// }
 	return types.Size_t(m) / size
+}
+
+// int fclose(FILE *stream);
+func Xfclose(t *TLS, stream uintptr) int32 {
+	if __ccgo_strace {
+		trc("t=%v stream=%v, (%v:)", t, stream, origin(2))
+	}
+	return file(stream).close(t)
 }
 
 // int fputc(int c, FILE *stream);
@@ -1327,12 +1407,64 @@ func Xfputc(t *TLS, c int32, stream uintptr) int32 {
 	return int32(byte(c))
 }
 
+// int fseek(FILE *stream, long offset, int whence);
+func Xfseek(t *TLS, stream uintptr, offset long, whence int32) int32 {
+	if __ccgo_strace {
+		trc("t=%v stream=%v offset=%v whence=%v, (%v:)", t, stream, offset, whence, origin(2))
+	}
+	if n := Xlseek(t, int32(file(stream).fd()), types.Off_t(offset), whence); n < 0 {
+		// if dmesgs {
+		// 	dmesg("%v: fd %v, off %#x, whence %v: %v", origin(1), file(stream).fd(), offset, whenceStr(whence), n)
+		// }
+		file(stream).setErr()
+		return -1
+	}
+
+	// if dmesgs {
+	// 	dmesg("%v: fd %v, off %#x, whence %v: ok", origin(1), file(stream).fd(), offset, whenceStr(whence))
+	// }
+	return 0
+}
+
+// long ftell(FILE *stream);
+func Xftell(t *TLS, stream uintptr) long {
+	if __ccgo_strace {
+		trc("t=%v stream=%v, (%v:)", t, stream, origin(2))
+	}
+	n := Xlseek(t, file(stream).fd(), 0, stdio.SEEK_CUR)
+	if n < 0 {
+		file(stream).setErr()
+		return -1
+	}
+
+	// if dmesgs {
+	// 	dmesg("%v: fd %v, n %#x: ok %#x", origin(1), file(stream).fd(), n, long(n))
+	// }
+	return long(n)
+}
+
 // int ferror(FILE *stream);
 func Xferror(t *TLS, stream uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v stream=%v, (%v:)", t, stream, origin(2))
 	}
 	return Bool32(file(stream).err())
+}
+
+// int ungetc(int c, FILE *stream);
+func Xungetc(t *TLS, c int32, stream uintptr) int32 {
+	if __ccgo_strace {
+		trc("t=%v c=%v stream=%v, (%v:)", t, c, stream, origin(2))
+	}
+	panic(todo(""))
+}
+
+// int fscanf(FILE *stream, const char *format, ...);
+func Xfscanf(t *TLS, stream, format, va uintptr) int32 {
+	if __ccgo_strace {
+		trc("t=%v va=%v, (%v:)", t, va, origin(2))
+	}
+	panic(todo(""))
 }
 
 // int fputs(const char *s, FILE *stream);
@@ -1718,9 +1850,6 @@ func X__swbuf(t *TLS, n int32, file uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v n=%v file=%v, (%v:)", t, n, file, origin(2))
 	}
-	// The putc_unlocked macro calls __swbuf once --_w went negative. As in
-	// __srget, put _w back to 0 so it cannot wrap.
-	(*stdio.FILE)(unsafe.Pointer(file)).F_w = 0
 	return Xfputc(t, n, file) //TODO improve performance, use a real buffer.
 }
 
@@ -1939,10 +2068,6 @@ func X__srget(t *TLS, stream uintptr) int32 {
 	if __ccgo_strace {
 		trc("t=%v stream=%v, (%v:)", t, stream, origin(2))
 	}
-	// The getc_unlocked macro calls __srget once --_r went negative. Input is not
-	// buffered here, so put _r back to 0: else it counts down on every call and
-	// after 2^31 of them wraps, and the macro reads through the NULL _p.
-	(*stdio.FILE)(unsafe.Pointer(stream)).F_r = 0
 	return Xgetc(t, stream)
 }
 
@@ -2331,19 +2456,4 @@ func X__inline_isnanl(t *TLS, x float64) int32 {
 
 func AtomicLoadNUint8(ptr uintptr, memorder int32) uint8 {
 	return byte(a_load_8(ptr))
-}
-
-// int isblank(int c);
-func Xisblank(t *TLS, c int32) int32 {
-	if __ccgo_strace {
-		trc("t=%v c=%v, (%v:)", t, c, origin(2))
-	}
-	return Bool32(c == ' ' || c == '\t')
-}
-
-// tmSetZone sets the zone fields of tm for a time in the zone abbreviated name,
-// off seconds east of UTC.
-func tmSetZone(tm *time.Tm, name string, off int) {
-	setTmGmtoff(tm, off)
-	tm.Ftm_zone = tzAbbrev(name)
 }

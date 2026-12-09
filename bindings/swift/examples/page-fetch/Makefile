@@ -28,6 +28,6 @@ $(RNS_LIB):
 check: $(RNS_LIB)
 	LIBRARY_PATH="$(ABS_BIN):$${LIBRARY_PATH:-}" \
 	LD_LIBRARY_PATH="$(ABS_BIN):$${LD_LIBRARY_PATH:-}" \
-	$(SWIFT) build --package-path "$(PKG)" --product RNSPageFetch $(SWIFT_FLAGS)
+	$(SWIFT) build --build-system native --package-path "$(PKG)" --product RNSPageFetch $(SWIFT_FLAGS)
 
 clean:

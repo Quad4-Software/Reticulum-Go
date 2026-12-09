@@ -7,7 +7,11 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const librns_dir = "../../bin";
+    const librns_dir = b.pathResolve(&.{
+        b.root.root_dir.path orelse ".",
+        b.root.sub_path,
+        "../../bin",
+    });
 
     const rns_mod = b.addModule("rns", .{
         .root_source_file = b.path("src/root.zig"),
