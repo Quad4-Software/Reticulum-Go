@@ -358,7 +358,7 @@ Wrapped surface includes node lifecycle, identity, destination, path table, link
 
 Path: bindings/zig/
 
-Idiomatic Zig package over librns.so. Requires Zig 0.16.0 or later on PATH and a built shared library.
+Idiomatic Zig package over librns.so. Requires Zig 0.17.1 or later on PATH and a built shared library.
 
 ```bash
 make build-librns

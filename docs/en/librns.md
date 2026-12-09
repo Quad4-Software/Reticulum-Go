@@ -323,7 +323,7 @@ make -C bindings/odin test
 make -C bindings/odin smoke
 ```
 
-CI runs the same suite (test-odin job, pinned Odin dev-2026-06).
+CI runs the same suite (test-odin job, pinned Odin dev-2026-12).
 
 Tests cover version and node lifecycle, identity and destination helpers, and a live UDP announce, link, and send round trip through librns.so.
 
@@ -351,7 +351,7 @@ const rns = @import("rns");
 | Events | eventPoll, setEventCallback, destination_data, helpers for app data and hashes |
 | Raw ABI | c.rns_* in bindings/zig/src/c.zig |
 
-Linux only (matches librns.so). Requires Zig 0.16.0 or later on PATH and a built shared library.
+Linux only (matches librns.so). Requires Zig 0.17.1 or later on PATH and a built shared library.
 
 ### Build and test
 
@@ -362,7 +362,7 @@ make test-zig
 make -C bindings/zig test
 ```
 
-CI runs the same suite (test-zig job, pinned Zig 0.16.0).
+CI runs the same suite (test-zig job, pinned Zig 0.17.1).
 
 Tests cover version and node lifecycle, identity and destination helpers, and a live UDP announce, link, and send round trip through librns.so.
 

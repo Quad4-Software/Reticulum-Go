@@ -14,7 +14,7 @@ Full English index: [docs/en](docs/en).
 
 ## Requirements
 
-- Go 1.27.4
+- Go 1.27.5
 - [Reticulum-Go](https://git.quad4.io/reticulum/Reticulum-Go)
 - [Make](https://www.gnu.org/software/make/) and/or [Task](https://taskfile.dev/) (optional wrappers)
 

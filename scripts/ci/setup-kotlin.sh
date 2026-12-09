@@ -4,11 +4,11 @@
 #
 # Install a pinned Kotlin compiler for CI. Usage:
 #   sh scripts/ci/setup-kotlin.sh [version] [install_dir]
-# Example version: 2.1.10
+# Example version: 2.5.0
 
 set -eu
 
-VERSION="${1:-${CI_KOTLIN_VERSION:-2.1.10}}"
+VERSION="${1:-${CI_KOTLIN_VERSION:-2.5.0}}"
 INSTALL_DIR="${2:-${KOTLIN_INSTALL_DIR:-$HOME/.local/kotlin}}"
 
 OS="$(uname -s)"

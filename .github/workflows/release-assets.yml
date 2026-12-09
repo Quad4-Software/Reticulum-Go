@@ -89,12 +89,12 @@ env:
     go.dev:443
     dl.google.com:443
     storage.googleapis.com:443
-  CI_GO_VERSION: "1.27.4"
-  CI_GO_LEGACY_WIN7_VERSION: "1.27.2-1"
-  CI_GO_LEGACY_WINXP_VERSION: "1.27.1"
+  CI_GO_VERSION: "1.27.5"
+  CI_GO_LEGACY_WIN7_VERSION: "1.27.4-1"
+  CI_GO_LEGACY_WINXP_VERSION: "1.27.4"
   CI_TASK_VERSION: "3.55.0"
-  CI_COSIGN_VERSION: "3.1.4"
-  CI_TRIVY_VERSION: "0.76.2"
+  CI_COSIGN_VERSION: "3.1.6"
+  CI_TRIVY_VERSION: "0.77.0"
   # Anchor cosign attestation bundles in the public Rekor transparency log.
   COSIGN_REKOR_URL: "https://rekor.sigstore.dev"
   GOFLAGS: -mod=vendor
@@ -318,8 +318,8 @@ jobs:
               ;;
           esac
           # Official go.mod targets Go 1.27.x. Rewrite down to go-legacy-win7.
-          sed -i 's/^go 1\.2[67]\.[0-9][0-9]*$/go 1.27.2/' go.mod
-          sed -i 's/go 1\.2[67]\.[0-9][0-9]*/go 1.27.2/g' vendor/modules.txt
+          sed -i 's/^go 1\.2[67]\.[0-9][0-9]*$/go 1.27.4/' go.mod
+          sed -i 's/go 1\.2[67]\.[0-9][0-9]*/go 1.27.4/g' vendor/modules.txt
           output_name="reticulum-go-windows-${GOARCH}-win7.exe"
           "$LEGACY_GO" build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X main.defaultVersion=${VERSION} -X git.quad4.io/reticulum/Reticulum-Go/pkg/common.implementationVersion=${VERSION}" -o "${output_name}" ./cmd/reticulum-go
           echo "Built: ${output_name}"
@@ -377,8 +377,8 @@ jobs:
               ;;
           esac
           # Official go.mod targets Go 1.27.x. Rewrite down to go-legacy-winxp.
-          sed -i 's/^go 1\.2[67]\.[0-9][0-9]*$/go 1.27.1/' go.mod
-          sed -i 's/go 1\.2[67]\.[0-9][0-9]*/go 1.27.1/g' vendor/modules.txt
+          sed -i 's/^go 1\.2[67]\.[0-9][0-9]*$/go 1.27.4/' go.mod
+          sed -i 's/go 1\.2[67]\.[0-9][0-9]*/go 1.27.4/g' vendor/modules.txt
           output_name="reticulum-go-windows-${GOARCH}-winxp.exe"
           "$LEGACY_GO" build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X main.defaultVersion=${VERSION} -X git.quad4.io/reticulum/Reticulum-Go/pkg/common.implementationVersion=${VERSION}" -o "${output_name}" ./cmd/reticulum-go
           echo "Built: ${output_name}"

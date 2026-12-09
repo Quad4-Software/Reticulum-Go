@@ -6,7 +6,7 @@ See [CONTRIBUTING.md](https://git.quad4.io/reticulum/Reticulum-Go/blob/master/CO
 
 Requirements:
 
-- Go 1.27.4 or later (see scripts/ci/dev-tools.env and mise.toml)
+- Go 1.27.5 or later (see scripts/ci/dev-tools.env and mise.toml)
 - Make (or plain `go` commands)
 - revive and staticcheck (`make bootstrap` installs pinned versions)
 - shellcheck and yamllint (optional system packages)
@@ -535,7 +535,7 @@ GitHub Actions workflows in .github/workflows/:
 
 After a tagged GitHub release finishes, the same assets can be published to the rngit repository (`rns://06a54b505bb67b25ef3f8097e8001edc/public/Reticulum-Go`) with `task release-rngit TAG=<tag>`. Run it with `ARGS=--dry-run` first to generate the signatures and manifest without uploading. See the releasing section in CONTRIBUTING.md.
 
-CI uses Go 1.27.4 via actions/setup-go in .github/actions/setup-ci with GOTOOLCHAIN=local and vendored modules. Actions are SHA-pinned.
+CI uses Go 1.27.5 via actions/setup-go in .github/actions/setup-ci with GOTOOLCHAIN=local and vendored modules. Actions are SHA-pinned.
 
 ## Cross-compilation
 
@@ -594,7 +594,7 @@ make build-librns
 make test-zig
 ```
 
-Requires Zig 0.16.0 or later on PATH (CI installs a pinned release via scripts/ci/setup-zig.sh, job Zig bindings). Package lives under bindings/zig. See [librns](librns.md#zig-bindings).
+Requires Zig 0.17.1 or later on PATH (CI installs a pinned release via scripts/ci/setup-zig.sh, job Zig bindings). Package lives under bindings/zig. See [librns](librns.md#zig-bindings).
 
 ## C++ bindings
 
@@ -612,7 +612,7 @@ make build-librns
 make test-dart
 ```
 
-Requires the Dart SDK on PATH (CI pins 3.11.4, job Dart bindings) and CGO for librns.so FFI smoke tests. Package and examples live under bindings/dart. See [librns Dart FFI](librns.md#dart-ffi-bindings) and [Control API](control-api.md#dart-and-flutter).
+Requires the Dart SDK on PATH (CI pins 3.14.3, job Dart bindings) and CGO for librns.so FFI smoke tests. Package and examples live under bindings/dart. See [librns Dart FFI](librns.md#dart-ffi-bindings) and [Control API](control-api.md#dart-and-flutter).
 
 ## Rust bindings
 
@@ -648,7 +648,7 @@ make build-librns
 make test-swift
 ```
 
-Requires swift on PATH (CI pins 6.0.3 via scripts/ci/setup-swift.sh, job Swift bindings). Package and examples live under bindings/swift.
+Requires swift on PATH (CI pins 6.4.3 via scripts/ci/setup-swift.sh, job Swift bindings). Package and examples live under bindings/swift.
 
 ## Java bindings
 
@@ -670,7 +670,7 @@ make build-librns
 make test-kotlin
 ```
 
-Requires kotlinc and javac on PATH (CI pins Kotlin 2.1.10 via scripts/ci/setup-kotlin.sh, job Kotlin bindings). Package and examples live under bindings/kotlin and depend on bindings/java.
+Requires kotlinc and javac on PATH (CI pins Kotlin 2.5.0 via scripts/ci/setup-kotlin.sh, job Kotlin bindings). Package and examples live under bindings/kotlin and depend on bindings/java.
 
 ## C ABI examples
 

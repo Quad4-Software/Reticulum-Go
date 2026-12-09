@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Go 1.27.4 or later
+- Go 1.27.5 or later
 - Make (optional, for convenience targets, plain `go` works too)
 - A writable home directory for ~/.reticulum-go
 
@@ -187,7 +187,7 @@ make test-odin
 # or: make test-odin / make test-zig / make test-cpp
 ```
 
-Odin bindings need the Odin compiler on PATH. Zig needs 0.16.0 or later. C++ needs CMake and a C++17 compiler. See [librns](librns.md).
+Odin bindings need the Odin compiler on PATH. Zig needs 0.17.1 or later. C++ needs CMake and a C++17 compiler. See [librns](librns.md).
 
 ## Dart bindings
 

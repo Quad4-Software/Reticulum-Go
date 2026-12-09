@@ -11,8 +11,8 @@ git.quad4.io/libraries/msgpack/v5/pkg/msgpack/msgpcode
 git.quad4.io/libraries/tagparser/v2/internal
 git.quad4.io/libraries/tagparser/v2/internal/parser
 git.quad4.io/libraries/tagparser/v2/pkg/tagparser
-# git.quad4.io/reticulum/Reticulum-Go v1.4.1 => ../..
-## explicit; go 1.27.4
+# git.quad4.io/reticulum/Reticulum-Go v1.6.3 => ../..
+## explicit; go 1.27.5
 git.quad4.io/reticulum/Reticulum-Go/internal/sqlitestore
 git.quad4.io/reticulum/Reticulum-Go/internal/storage
 git.quad4.io/reticulum/Reticulum-Go/pkg/announce
@@ -86,7 +86,7 @@ github.com/mdlayher/socket
 # github.com/mdlayher/vsock v1.4.0
 ## explicit; go 1.26.0
 github.com/mdlayher/vsock
-# github.com/ncruces/go-strftime v1.1.0
+# github.com/ncruces/go-strftime v1.2.0
 ## explicit; go 1.24
 github.com/ncruces/go-strftime
 # github.com/quic-go/qpack v0.6.0
@@ -133,7 +133,7 @@ golang.org/x/crypto/curve25519
 golang.org/x/crypto/hkdf
 golang.org/x/crypto/internal/alias
 golang.org/x/crypto/internal/poly1305
-# golang.org/x/net v0.63.0
+# golang.org/x/net v0.64.0
 ## explicit; go 1.26.0
 golang.org/x/net/bpf
 golang.org/x/net/http/httpguts
@@ -165,7 +165,7 @@ golang.org/x/text/unicode/norm
 # kernel.org/pub/linux/libs/security/libcap/psx v1.2.78
 ## explicit; go 1.11
 kernel.org/pub/linux/libs/security/libcap/psx
-# modernc.org/libc v1.82.0
+# modernc.org/libc v1.83.0
 ## explicit; go 1.26.0
 modernc.org/libc
 modernc.org/libc/errno
@@ -175,6 +175,7 @@ modernc.org/libc/grp
 modernc.org/libc/honnef.co/go/netdb
 modernc.org/libc/langinfo
 modernc.org/libc/limits
+modernc.org/libc/locale
 modernc.org/libc/netdb
 modernc.org/libc/netinet/in
 modernc.org/libc/poll

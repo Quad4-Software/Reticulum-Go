@@ -39,7 +39,7 @@ done
 cat > "$ROOT/go.mod" <<EOF
 module git.quad4.io/reticulum/Reticulum-Go
 
-go 1.27.4
+go 1.27.5
 
 require (
 	git.quad4.io/libraries/bzip2 v1.0.2
@@ -52,7 +52,7 @@ require (
 
 require (
 	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 )
 
 replace (
@@ -66,7 +66,7 @@ EOF
 cat > "$ROOT/examples/wasm/go.mod" <<EOF
 module git.quad4.io/reticulum/Reticulum-Go/examples/wasm
 
-go 1.27.4
+go 1.27.5
 
 require (
 	git.quad4.io/reticulum/Reticulum-Go v0.0.0
@@ -78,7 +78,7 @@ require (
 	git.quad4.io/libraries/pbt v1.0.3 // indirect
 	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 )
 
 replace (
@@ -94,7 +94,7 @@ EOF
 cat > "$ROOT/examples/pageserver/go.mod" <<EOF
 module git.quad4.io/reticulum/Reticulum-Go/examples/pageserver
 
-go 1.27.4
+go 1.27.5
 
 require git.quad4.io/reticulum/Reticulum-Go v0.0.0
 
@@ -104,7 +104,7 @@ require (
 	git.quad4.io/libraries/pbt v1.0.3 // indirect
 	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 )
 
 replace (

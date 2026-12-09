@@ -87,7 +87,7 @@ zizmor)
 	if command -v zizmor >/dev/null 2>&1; then
 		zizmor --persona pedantic .github/
 	elif command -v uvx >/dev/null 2>&1; then
-		uvx "zizmor==${CI_ZIZMOR_VERSION:-1.30.1}" --persona pedantic .github/
+		uvx "zizmor==${CI_ZIZMOR_VERSION:-1.33.1}" --persona pedantic .github/
 	else
 		echo "run-suite: zizmor not found (install zizmor or uv)" >&2
 		exit 1

@@ -4,11 +4,11 @@
 #
 # Install a pinned Odin release for CI. Usage:
 #   sh scripts/ci/setup-odin.sh [tag] [install_dir]
-# Example tag: dev-2026-06
+# Example tag: dev-2026-12
 
 set -eu
 
-TAG="${1:-${CI_ODIN_VERSION:-dev-2026-06}}"
+TAG="${1:-${CI_ODIN_VERSION:-dev-2026-12}}"
 INSTALL_DIR="${2:-${ODIN_INSTALL_DIR:-$HOME/.local/odin}}"
 ARCH="$(uname -m)"
 

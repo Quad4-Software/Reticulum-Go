@@ -52,9 +52,9 @@ env:
     go.dev:443
     dl.google.com:443
     storage.googleapis.com:443
-  CI_GO_VERSION: "1.27.4"
+  CI_GO_VERSION: "1.27.5"
   CI_TASK_VERSION: "3.55.0"
-  CI_TRIVY_VERSION: "0.76.2"
+  CI_TRIVY_VERSION: "0.77.0"
   GOFLAGS: -mod=vendor
   GOPROXY: "off"
   GOTOOLCHAIN: local

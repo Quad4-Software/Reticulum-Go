@@ -1194,14 +1194,6 @@ func Xrandom_r(t *TLS, buf, result uintptr) int32 {
 	return 0
 }
 
-// int strerror_r(int errnum, char *buf, size_t buflen);
-func Xstrerror_r(t *TLS, errnum int32, buf uintptr, buflen size_t) int32 {
-	if __ccgo_strace {
-		trc("t=%v errnum=%v buf=%v buflen=%v, (%v:)", t, errnum, buf, buflen, origin(2))
-	}
-	panic(todo(""))
-}
-
 // void endpwent(void);
 func Xendpwent(t *TLS) {
 	if __ccgo_strace {

@@ -9,7 +9,7 @@ import (
 // Workers must be joined before GenerateStampedKey returns, so callers can
 // wipe material without racing in-flight worker copies. Run under -race.
 func TestGenerateStampedKeyJoinsWorkers(t *testing.T) {
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		material := make([]byte, 64)
 		for j := range material {
 			material[j] = byte(i + j)
@@ -25,7 +25,7 @@ func TestGenerateStampedKeyJoinsWorkers(t *testing.T) {
 }
 
 func TestGenerateStampJoinsWorkers(t *testing.T) {
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		material := make([]byte, 64)
 		for j := range material {
 			material[j] = byte(i + j)

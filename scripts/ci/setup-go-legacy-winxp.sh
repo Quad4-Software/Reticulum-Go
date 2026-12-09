@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install go-legacy-winxp from Quad4-Software GitHub releases.
 # Usage: setup-go-legacy-winxp.sh <version>
-#   version: e.g. 1.27.1 (no "v" or "go-legacy-winxp-" prefix)
+#   version: e.g. 1.27.4 (no "v" or "go-legacy-winxp-" prefix)
 set -eu
 
 . "$(dirname "$0")/priv.sh"
@@ -21,8 +21,8 @@ TARBALL="go-legacy-winxp-${VER}.linux_${ARCH}.tar.gz"
 URL="${BASE}/${TARBALL}"
 
 case "$ARCH" in
-    amd64) EXPECTED_SHA256="c627806bccb8c5ec2fc43041a2f01a231d4b69eb200c0baffc10e709be4af030" ;;
-    arm64) EXPECTED_SHA256="f38ba248edeca69ab9bff69f5c80d325a0d6e7068288210a956dfc36ae936afe" ;;
+    amd64) EXPECTED_SHA256="1fd5db067ed90bfcabeaf7d23c2bde1f04f979dfc558f55a1eea6430dac21d86" ;;
+    arm64) EXPECTED_SHA256="89abc8566dd69be514f36f986b4f343cecf1623de155494dfdb3454604c7274b" ;;
 esac
 
 curl -fsSL "$URL" -o /tmp/go-legacy-winxp.tar.gz

@@ -4,11 +4,11 @@
 #
 # Install a pinned Zig release for CI. Usage:
 #   sh scripts/ci/setup-zig.sh [version] [install_dir]
-# Example version: 0.16.0
+# Example version: 0.17.1
 
 set -eu
 
-VERSION="${1:-${CI_ZIG_VERSION:-0.16.0}}"
+VERSION="${1:-${CI_ZIG_VERSION:-0.17.1}}"
 INSTALL_DIR="${2:-${ZIG_INSTALL_DIR:-$HOME/.local/zig}}"
 ARCH="$(uname -m)"
 

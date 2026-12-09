@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install go-legacy-win7 from GitHub releases with SHA256 pin.
 # Usage: setup-go-legacy-win7.sh <version>
-#   version: e.g. 1.27.2-1 (no "v" or "go-legacy-win7-" prefix)
+#   version: e.g. 1.27.4-1 (no "v" or "go-legacy-win7-" prefix)
 set -eu
 
 . "$(dirname "$0")/priv.sh"
@@ -21,8 +21,8 @@ TARBALL="go-legacy-win7-${VER}.linux_${ARCH}.tar.gz"
 URL="${BASE}/${TARBALL}"
 
 case "$ARCH" in
-    amd64) EXPECTED_SHA256="55e030fa608b782d6f19ad121c696f115fb3fb1833baab57d611c1f78ebf5a88" ;;
-    arm64) EXPECTED_SHA256="b6da0d28b8b203d2c02c08b0f8fcf0c9f531473a982a9b80860b5f039779af80" ;;
+    amd64) EXPECTED_SHA256="ac19ede77803f1b7e1de6bd43fa01882c6b16e8efd06a78416392a08bca99bc2" ;;
+    arm64) EXPECTED_SHA256="92ec3691d854b73b2a0e6d70821c9c7de0303571ef4591fee3cfcd321db25a4c" ;;
 esac
 
 curl -fsSL "$URL" -o /tmp/go-legacy-win7.tar.gz

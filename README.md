@@ -25,7 +25,7 @@ Status detail: [docs/en/overview.md](docs/en/overview.md) and [COMPATIBILITY.md]
 
 ## Install / Build from source
 
-Requires Go 1.27.4 or later. Dependencies are vendored (`GOFLAGS=-mod=vendor`).
+Requires Go 1.27.5 or later. Dependencies are vendored (`GOFLAGS=-mod=vendor`).
 
 ```bash
 git clone https://git.quad4.io/reticulum/Reticulum-Go.git

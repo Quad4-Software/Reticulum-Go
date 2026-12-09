@@ -5,7 +5,7 @@ set -eu
 
 . "$(dirname "$0")/priv.sh"
 
-NODE_MAJOR="${1:-24}"
+NODE_MAJOR="${1:-26}"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
