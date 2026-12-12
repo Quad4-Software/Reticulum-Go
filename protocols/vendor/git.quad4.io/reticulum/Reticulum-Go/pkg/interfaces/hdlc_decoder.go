@@ -14,6 +14,7 @@ type hdlcStreamDecoder struct {
 	minPayload int
 	inFrame    bool
 	escape     bool
+	overflowed bool
 	toggle     bool
 	data       []byte
 	maxFrame   int
@@ -52,6 +53,7 @@ func newHDLCStreamDecoderOpts(mtu int, toggle bool, minPayload int, onFrame func
 func (d *hdlcStreamDecoder) reset() {
 	d.inFrame = false
 	d.escape = false
+	d.overflowed = false
 	d.data = d.data[:0]
 }
 
@@ -97,9 +99,15 @@ func (d *hdlcStreamDecoder) appendRun(run []byte) {
 	if d.mtu > 0 && d.mtu < limit {
 		limit = d.mtu
 	}
+	if d.overflowed {
+		return
+	}
 	if len(d.data)+len(run) > limit {
+		// Oversized frame: discard buffered bytes but stay in-frame so the
+		// closing flag still terminates this frame. Clearing inFrame here
+		// would flip the toggle phase and desync every following frame.
 		d.data = d.data[:0]
-		d.inFrame = false
+		d.overflowed = true
 		d.escape = false
 		return
 	}
@@ -122,7 +130,7 @@ func (d *hdlcStreamDecoder) dropPartial() bool {
 
 func (d *hdlcStreamDecoder) feedByte(b byte) {
 	if b == HDLCFlag {
-		if d.inFrame && len(d.data) > 0 {
+		if !d.overflowed && d.inFrame && len(d.data) > 0 {
 			// maxFrame allows escaped assembly headroom. Delivered payload
 			// must still fit the interface MTU (matching KISS). TCP/Backbone
 			// also reject frames at or below HEADER_MINSIZE (RNS 1.3.9).
@@ -135,15 +143,16 @@ func (d *hdlcStreamDecoder) feedByte(b byte) {
 			}
 		}
 		d.data = d.data[:0]
-		if d.toggle {
-			d.inFrame = !d.inFrame
-		} else {
-			d.inFrame = true
-		}
+		d.overflowed = false
+		// A flag both terminates the current frame and opens the next one
+		// (RFC 1662: a single flag serves both roles between back-to-back
+		// frames). Reopening unconditionally keeps the assembler in sync
+		// even after an oversized frame was discarded.
+		d.inFrame = true
 		d.escape = false
 		return
 	}
-	if !d.inFrame {
+	if d.overflowed || !d.inFrame {
 		return
 	}
 	if b == HDLCEsc {
@@ -160,7 +169,7 @@ func (d *hdlcStreamDecoder) feedByte(b byte) {
 	}
 	if len(d.data) >= limit {
 		d.data = d.data[:0]
-		d.inFrame = false
+		d.overflowed = true
 		d.escape = false
 		return
 	}

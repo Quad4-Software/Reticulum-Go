@@ -13,7 +13,7 @@ import (
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
-func (t *Transport) classifyInboundTraffic(data []byte, iface common.NetworkInterface, packetType, destType byte) int {
+func (t *Transport) classifyInboundTraffic(data []byte, iface common.NetworkInterface, packetType byte) int {
 	tc := TCData
 	if packetType == PacketTypeAnnounce {
 		tc = TCAnnounce
@@ -32,7 +32,6 @@ func (t *Transport) classifyInboundTraffic(data []byte, iface common.NetworkInte
 			}
 		}
 	}
-	_ = destType
 	return tc
 }
 
@@ -56,12 +55,14 @@ func destinationHashFromRaw(data []byte) []byte {
 	}
 	addrSize := AddrHashSize
 	if headerType == 1 {
+		// HeaderType2 carries [transport_id | destination_hash]; the hash
+		// is the second 16-byte field.
 		addrSize = DoubleAddrSize
 	}
 	if len(data) < start+addrSize {
 		return nil
 	}
-	return data[start : start+AddrHashSize]
+	return data[start+addrSize-AddrHashSize : start+addrSize]
 }
 
 func (t *Transport) preprocessInboundPacket(data []byte, iface common.NetworkInterface) (job packetJob, tc int, ok bool) {
@@ -162,7 +163,7 @@ func (t *Transport) preprocessInboundPacket(data []byte, iface common.NetworkInt
 		return packetJob{}, 0, false
 	}
 
-	tc = t.classifyInboundTraffic(data, iface, packetType, destType)
+	tc = t.classifyInboundTraffic(data, iface, packetType)
 
 	if packetType == PacketTypeAnnounce {
 		if destType == DestTypePlain || destType == DestTypeGroup {
@@ -203,7 +204,7 @@ func (t *Transport) preprocessInboundPacket(data []byte, iface common.NetworkInt
 			return packetJob{}, 0, false
 		}
 	} else if tc == TCPathRequest {
-		destHash, _, tag, _, prOK := parsePathRequestWire(pkt.Data)
+		_, _, tag, _, prOK := parsePathRequestWire(pkt.Data)
 		if !prOK {
 			ifaceProtocolViolation(iface)
 			t.filteredInbound(iface, wireLen)
@@ -215,7 +216,6 @@ func (t *Transport) preprocessInboundPacket(data []byte, iface common.NetworkInt
 			ifaceProtocolViolation(iface)
 		}
 		pathRequestReceived(iface, wireLen)
-		_ = destHash
 	}
 
 	// Python accepted_inbound counts len(raw) as rxb for every frame

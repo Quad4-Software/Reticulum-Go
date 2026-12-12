@@ -252,7 +252,6 @@ func (a *Announce) HandleAnnounce(data []byte) error {
 
 		debug.Log(debug.DebugTrace, "Header type 1 announce", "context", contextByte)
 	}
-	_ = contextByte
 
 	minPayload := PubKeySize + NameHashSize + RandomHashSize + SignatureSize
 	if hasRatchet {

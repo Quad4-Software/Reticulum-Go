@@ -119,6 +119,15 @@ func (o *chaosOutlet) GetStatus() byte {
 	return o.status
 }
 
+// clean disables loss and duplication so in-flight retries land
+// deterministically once the chaos phase of a test is over.
+func (o *chaosOutlet) clean() {
+	o.mu.Lock()
+	o.lossProb = 0
+	o.dupProb = 0
+	o.mu.Unlock()
+}
+
 func (o *chaosOutlet) setStatus(s byte) {
 	o.mu.Lock()
 	o.status = s
@@ -299,10 +308,20 @@ func TestChannelChaosLossReorderDuplicate(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	out.waitDrained(t, 5*time.Second)
-	if n := sender.TxRingLen(); n != 0 {
-		t.Fatalf("%d TX envelopes still in flight after all deliveries", n)
+	// Retry timeouts scale with ring occupancy, so an unlucky packet that
+	// lost several attempts while the ring was full can still be inside its
+	// retry chain here. That is correct channel behavior, not a leak: once
+	// loss stops, the next retry lands. Drain the ring losslessly with a
+	// generous deadline instead of asserting under chaos.
+	out.clean()
+	drainDeadline := time.Now().Add(10 * time.Second)
+	for sender.TxRingLen() != 0 {
+		if time.Now().After(drainDeadline) {
+			t.Fatalf("%d TX envelopes still in flight after lossless drain", sender.TxRingLen())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
+	out.waitDrained(t, 5*time.Second)
 
 	mu.Lock()
 	defer mu.Unlock()

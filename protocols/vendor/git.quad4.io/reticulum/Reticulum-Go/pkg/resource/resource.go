@@ -197,14 +197,15 @@ func (r *Resource) GetSegments() uint16 {
 
 func (r *Resource) Cancel() {
 	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
+	var cb func(*Resource)
 	if r.status == StatusPending || r.status == StatusActive {
 		r.status = StatusCancelled
 		r.completedAt = time.Now()
-		if r.callback != nil {
-			r.callback(r)
-		}
+		cb = r.callback
+	}
+	r.mutex.Unlock()
+	if cb != nil {
+		cb(r)
 	}
 }
 
@@ -257,9 +258,8 @@ func (r *Resource) GetSegmentData(segment uint16) ([]byte, error) {
 // MarkSegmentComplete marks a segment as completed and updates progress
 func (r *Resource) MarkSegmentComplete(segment uint16) {
 	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
 	if segment >= r.segments {
+		r.mutex.Unlock()
 		return
 	}
 
@@ -267,17 +267,24 @@ func (r *Resource) MarkSegmentComplete(segment uint16) {
 	completed := len(r.completedParts)
 	r.progress = float64(completed) / float64(r.segments)
 
-	if r.progressCallback != nil {
-		r.progressCallback(r)
-	}
+	progressCb := r.progressCallback
+	var cb func(*Resource)
 
 	// Check if all segments are complete
 	if completed == int(r.segments) {
 		r.status = StatusComplete
 		r.completedAt = time.Now()
-		if r.callback != nil {
-			r.callback(r)
-		}
+		cb = r.callback
+	}
+	r.mutex.Unlock()
+
+	// Callbacks run outside the lock so they can call GetStatus,
+	// GetProgress, GetHash etc. without deadlocking.
+	if progressCb != nil {
+		progressCb(r)
+	}
+	if cb != nil {
+		cb(r)
 	}
 }
 
@@ -300,13 +307,15 @@ func (r *Resource) Activate() {
 // SetFailed marks the resource as failed
 func (r *Resource) SetFailed() {
 	r.mutex.Lock()
-	defer r.mutex.Unlock()
+	var cb func(*Resource)
 	if r.status != StatusComplete {
 		r.status = StatusFailed
 		r.completedAt = time.Now()
-		if r.callback != nil {
-			r.callback(r)
-		}
+		cb = r.callback
+	}
+	r.mutex.Unlock()
+	if cb != nil {
+		cb(r)
 	}
 }
 
