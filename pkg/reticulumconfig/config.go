@@ -129,8 +129,19 @@ func setBool(dst *bool, value string) bool {
 	v, ok := parseBool(value)
 	if ok {
 		*dst = v
+	} else {
+		warnInvalidConfigValue(value, "boolean")
 	}
 	return ok
+}
+
+// warnInvalidConfigValue logs a warning when a non-empty config value cannot
+// be parsed; the default is left intact so lenient loading is preserved.
+func warnInvalidConfigValue(value, expected string) {
+	if strings.TrimSpace(value) == "" {
+		return
+	}
+	debug.Log(debug.DebugWarning, "Ignoring invalid config value", "value", value, "expected", expected)
 }
 
 func splitCommaPaths(value string) []string {
@@ -1028,6 +1039,7 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 func setInt(value string, dst *int) bool {
 	v, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil {
+		warnInvalidConfigValue(value, "integer")
 		return false
 	}
 	*dst = v
@@ -1055,6 +1067,7 @@ func setInt64(value string, dst *int64) {
 func setFloat(value string, dst *float64) bool {
 	v, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 	if err != nil {
+		warnInvalidConfigValue(value, "number")
 		return false
 	}
 	*dst = v
