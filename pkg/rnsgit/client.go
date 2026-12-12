@@ -45,6 +45,7 @@ type Client struct {
 	link           *link.Link
 	refBatchSize   int
 	remoteRefs     map[string]string
+	objectFormat   bool
 	progress       bool
 	jsonProgress   bool
 	progressWriter io.Writer
@@ -243,6 +244,12 @@ func (c *Client) RunGitHelper(ctx context.Context, stdin io.Reader, stdout, stde
 	if err := c.Connect(ctx); err != nil {
 		return err
 	}
+	return c.serveGitRemote(ctx, stdin, stdout, stderr)
+}
+
+// serveGitRemote speaks the git remote-helper protocol. Connect must already
+// have succeeded before list, fetch, or push.
+func (c *Client) serveGitRemote(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error {
 	in := bufio.NewReader(stdin)
 	fetchQueue := make([][2]string, 0)
 	pushQueue := make([][2]string, 0)
@@ -272,6 +279,7 @@ func (c *Client) RunGitHelper(ctx context.Context, stdin io.Reader, stdout, stde
 			_, _ = fmt.Fprintln(stdout, "fetch")
 			_, _ = fmt.Fprintln(stdout, "push")
 			_, _ = fmt.Fprintln(stdout, "option")
+			_, _ = fmt.Fprintln(stdout, "object-format")
 			_, _ = fmt.Fprintln(stdout)
 			flushWriter(stdout)
 		case line == "list":
@@ -284,10 +292,17 @@ func (c *Client) RunGitHelper(ctx context.Context, stdin io.Reader, stdout, stde
 			}
 		case strings.HasPrefix(line, "option"):
 			parts := strings.Fields(line)
-			if len(parts) >= 3 && parts[1] == "progress" {
+			switch {
+			case len(parts) >= 3 && parts[1] == "progress":
 				c.progress = parts[2] == "true" || parts[2] == "1" || parts[2] == "yes"
 				_, _ = fmt.Fprintln(stdout, "ok")
-			} else {
+			case len(parts) >= 3 && parts[1] == "object-format" && (parts[2] == "true" || parts[2] == "1" || parts[2] == "yes"):
+				// Git sends this before list so the helper can report the
+				// remote hash. Without it git stays on SHA-1 and truncates
+				// 64-character ids.
+				c.objectFormat = true
+				_, _ = fmt.Fprintln(stdout, "ok")
+			default:
 				_, _ = fmt.Fprintln(stdout, "unsupported")
 			}
 			flushWriter(stdout)
@@ -341,7 +356,11 @@ func (c *Client) handleList(ctx context.Context, stdout io.Writer, forPush bool)
 		}
 		c.remoteRefs[parts[1]] = parts[0]
 	}
-	WriteGitListPayload(stdout, text)
+	formatted, err := formatGitRefList(text, c.objectFormat)
+	if err != nil {
+		return err
+	}
+	WriteGitListPayload(stdout, formatted)
 	return nil
 }
 
@@ -404,7 +423,9 @@ func (c *Client) processFetch(ctx context.Context, queue [][2]string, stderr io.
 			continue
 		}
 		c.reportFetchTransfer(stderr, bundlePath)
-		if err := localGitCmd("bundle", "verify", "-q", bundlePath).Run(); err != nil {
+		verify := localGitCmd("bundle", "verify", "-q", bundlePath)
+		verify.Stdout = io.Discard
+		if err := verify.Run(); err != nil {
 			return fmt.Errorf("bundle verify failed")
 		}
 		args := []string{"bundle", "unbundle", bundlePath}
@@ -412,6 +433,9 @@ func (c *Client) processFetch(ctx context.Context, queue [][2]string, stderr io.
 			args = []string{"bundle", "unbundle", "--progress", bundlePath}
 		}
 		cmd := localGitCmd(args...)
+		// unbundle prints ref lines on stdout. That stream is the helper
+		// protocol, so the lines have to stay off it.
+		cmd.Stdout = io.Discard
 		if c.progress {
 			cmd.Stderr = stderr
 		}

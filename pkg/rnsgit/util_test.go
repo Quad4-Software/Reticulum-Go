@@ -49,6 +49,36 @@ func TestExpandSymbolicRefHEAD(t *testing.T) {
 	}
 }
 
+func TestFormatGitRefListObjectFormat(t *testing.T) {
+	sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\n@refs/heads/main HEAD\n"
+	got, err := formatGitRefList(sha1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, ":object-format sha1\n") {
+		t.Fatalf("sha1 list: %q", got)
+	}
+	plain, err := formatGitRefList(sha1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain != sha1 {
+		t.Fatalf("sha1 without the option should pass through, got %q", plain)
+	}
+
+	sha256 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/heads/main\n"
+	got, err = formatGitRefList(sha256, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, ":object-format sha256\n"+sha256) {
+		t.Fatalf("sha256 list: %q", got)
+	}
+	if _, err := formatGitRefList(sha256, false); err == nil {
+		t.Fatal("sha256 without object-format must be refused")
+	}
+}
+
 func TestWriteGitListPayloadTerminates(t *testing.T) {
 	var buf strings.Builder
 	WriteGitListPayload(&buf, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\n")

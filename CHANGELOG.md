@@ -5,6 +5,7 @@
 ### Fixed
 
 - The rngit page node is announced when the node starts. Start used to send the first announce before the nomadnetwork.node destination existed, so with a long interval the page stayed unannounced until the next tick. A restart after the path cache expired left the page dark for the whole interval.
+- git-remote-rns advertises the object-format capability and accepts `option object-format true`. The ref list then starts with `:object-format sha256` or `:object-format sha1`, which current git reads before it parses ids. Without that, git kept the transport on SHA-1, truncated 64-character ids to 40, and rejected the pack as a SHA-1 mismatch. A repository created with `git init --object-format=sha256` got past unbundle and then failed with object not found, because the id git stored was the truncated one. A SHA-256 remote is refused when the caller did not ask for object-format.
 
 ## v1.6.3 - 2026-12-07
 
