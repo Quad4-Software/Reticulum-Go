@@ -44,11 +44,13 @@ env:
 
 jobs:
   dependency-review:
+    if: github.server_url == 'https://github.com'
     name: Review dependency changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block

@@ -36,6 +36,7 @@ env:
 
 jobs:
   analysis:
+    if: github.server_url == 'https://github.com'
     name: Scorecard analysis
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -46,6 +47,7 @@ jobs:
       security-events: write # uploads SARIF results to code scanning
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block

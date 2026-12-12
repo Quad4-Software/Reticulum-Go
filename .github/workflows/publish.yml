@@ -28,7 +28,7 @@ jobs:
       contents: write # creates the GitHub release and uploads assets
       id-token: write # OIDC token for sigstore signing
       attestations: write # build provenance attestation
-    uses: $/.github/workflows/release-assets.yml
+    uses: ./.github/workflows/release-assets.yml
     with:
       tag_name: ${{ inputs.tag_name || github.ref_name }}
       prerelease: false

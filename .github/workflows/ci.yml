@@ -90,19 +90,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      docs_only: ${{ steps.filter.outputs.docs_only || steps.manual.outputs.docs_only }}
-      core: ${{ steps.filter.outputs.core || steps.manual.outputs.core }}
-      bindings: ${{ steps.filter.outputs.bindings || steps.manual.outputs.bindings }}
-      ci: ${{ steps.filter.outputs.ci || steps.manual.outputs.ci }}
-      release: ${{ steps.filter.outputs.release || steps.manual.outputs.release }}
-      examples: ${{ steps.filter.outputs.examples || steps.manual.outputs.examples }}
-      protocols: ${{ steps.filter.outputs.protocols || steps.manual.outputs.protocols }}
+      docs_only: ${{ steps.filter.outputs.docs_only || steps.manual.outputs.docs_only || steps.forge.outputs.docs_only }}
+      core: ${{ steps.filter.outputs.core || steps.manual.outputs.core || steps.forge.outputs.core }}
+      bindings: ${{ steps.filter.outputs.bindings || steps.manual.outputs.bindings || steps.forge.outputs.bindings }}
+      ci: ${{ steps.filter.outputs.ci || steps.manual.outputs.ci || steps.forge.outputs.ci }}
+      release: ${{ steps.filter.outputs.release || steps.manual.outputs.release || steps.forge.outputs.release }}
+      examples: ${{ steps.filter.outputs.examples || steps.manual.outputs.examples || steps.forge.outputs.examples }}
+      protocols: ${{ steps.filter.outputs.protocols || steps.manual.outputs.protocols || steps.forge.outputs.protocols }}
       full: ${{ steps.plan.outputs.full }}
       osruntime: ${{ steps.plan.outputs.osruntime }}
       build_include: ${{ steps.plan.outputs.build_include }}
       test_include: ${{ steps.plan.outputs.test_include }}
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -141,7 +142,9 @@ jobs:
           fi
 
       - name: Detect changed paths
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/'))
+        if: >-
+          (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')))
+          && github.server_url == 'https://github.com'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
@@ -254,6 +257,25 @@ jobs:
             echo "osruntime=true"
           } >> "$GITHUB_OUTPUT"
 
+      # dorny/paths-filter is not mirrored off GitHub, so other forges count
+      # every category as changed. The manual step above dominates the
+      # outputs chain on dispatch/schedule/tag events. full_build and
+      # osruntime stay false here: the VM jobs they gate need GitHub-hosted
+      # runners.
+      - name: Treat all paths as changed off GitHub
+        if: github.server_url != 'https://github.com'
+        id: forge
+        run: |
+          {
+            echo "docs_only=false"
+            echo "core=true"
+            echo "bindings=true"
+            echo "ci=true"
+            echo "release=true"
+            echo "examples=true"
+            echo "protocols=true"
+          } >> "$GITHUB_OUTPUT"
+
       # Plan job subsets: routine push/PR runs get the core build matrix and
       # amd64-only tests. Schedule/dispatch/tag or build-tag-relevant path
       # changes get the full matrix. Keeps required-check names stable.
@@ -301,6 +323,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -310,7 +333,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -349,6 +372,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -359,7 +383,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -390,7 +414,7 @@ jobs:
         run: sh scripts/ci/check-hermetic.sh
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   goreleaser:
     name: GoReleaser
@@ -400,6 +424,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -410,7 +435,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -423,7 +448,7 @@ jobs:
       - name: Snapshot binary --version
         run: ./dist/reticulum-go_linux_amd64_v1/reticulum-go --version
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.goarch }})
@@ -438,6 +463,7 @@ jobs:
 
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -448,7 +474,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -484,7 +510,7 @@ jobs:
           retention-days: 14
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-live-interop:
     name: Live interop (Go/Python RNS)
@@ -494,6 +520,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           # audit only: live interop dials arbitrary public Reticulum peers
@@ -505,7 +532,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -525,7 +552,7 @@ jobs:
         run: go run ./scripts/ci/testsummary -count=1 -timeout 30m ./tests/interop/
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   protocols-live:
     name: Protocols live (Go/Python LXMF)
@@ -535,6 +562,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -545,7 +573,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -569,12 +597,12 @@ jobs:
           "$RUNNER_TEMP/testsummary" -p 1 -count=1 -timeout 35m -run 'Interop_Live' ./pkg/lxmf/...
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-os-matrix:
     name: OS runtime (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.osruntime == 'true'
+    if: (needs.changes.outputs.osruntime == 'true') && github.server_url == 'https://github.com'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -584,6 +612,7 @@ jobs:
 
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           # audit on Windows: schannel revocation checks hit CA CRL/OCSP
@@ -596,7 +625,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -617,16 +646,17 @@ jobs:
         run: task test-self-check
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-freebsd:
     name: FreeBSD self-check
     needs: changes
-    if: needs.changes.outputs.full == 'true'
+    if: (needs.changes.outputs.full == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           # audit only: the guest VM's egress is NAT'd through qemu on the host,
@@ -654,16 +684,17 @@ jobs:
             sh scripts/ci/bsd-guest-self-check.sh
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-openbsd:
     name: OpenBSD self-check
     needs: changes
-    if: needs.changes.outputs.full == 'true'
+    if: (needs.changes.outputs.full == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           # audit only: the guest VM's egress is NAT'd through qemu on the host,
@@ -691,16 +722,17 @@ jobs:
             sh scripts/ci/bsd-guest-self-check.sh
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-netbsd:
     name: NetBSD self-check
     needs: changes
-    if: needs.changes.outputs.full == 'true'
+    if: (needs.changes.outputs.full == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           # audit only: the guest VM's egress is NAT'd through qemu on the host,
@@ -730,16 +762,17 @@ jobs:
             sh scripts/ci/bsd-guest-self-check.sh
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-haiku:
     name: Haiku self-check
     needs: changes
-    if: needs.changes.outputs.full == 'true'
+    if: (needs.changes.outputs.full == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           # audit only: the guest VM's egress is NAT'd through qemu on the host,
@@ -784,7 +817,7 @@ jobs:
             ./bin/reticulum-go self-check --binary "$(pwd)/bin/reticulum-go" --json --full
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-qemu-arch:
     name: Linux ${{ matrix.goarch }} self-check (qemu-user)
@@ -809,6 +842,7 @@ jobs:
             qemu: qemu-ppc64-static
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -819,7 +853,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -850,7 +884,7 @@ jobs:
         run: sh scripts/ci/run-qemu-arch-self-check.sh "${GOARCH_TARGET}"
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   check-bindings-abi:
     name: Binding ABI drift
@@ -860,6 +894,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -873,7 +908,7 @@ jobs:
         run: sh scripts/check-bindings-abi.sh
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-odin:
     name: Odin bindings
@@ -883,6 +918,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -893,7 +929,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -905,7 +941,7 @@ jobs:
         run: task test-odin
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-zig:
     name: Zig bindings
@@ -915,6 +951,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -925,7 +962,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -937,7 +974,7 @@ jobs:
         run: task test-zig
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-cpp:
     name: C++ bindings
@@ -947,6 +984,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -957,7 +995,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -969,7 +1007,7 @@ jobs:
         run: task test-cpp
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-c:
     name: C librns examples
@@ -979,6 +1017,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -989,7 +1028,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -998,7 +1037,7 @@ jobs:
         run: task test-c
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-rust:
     name: Rust bindings
@@ -1008,6 +1047,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1018,7 +1058,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1027,7 +1067,7 @@ jobs:
         run: task test-rust
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-swift:
     name: Swift bindings
@@ -1039,6 +1079,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1049,7 +1090,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1063,7 +1104,7 @@ jobs:
           task test-swift
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-lua:
     name: Lua bindings
@@ -1073,6 +1114,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1083,7 +1125,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1095,16 +1137,17 @@ jobs:
         run: task test-lua
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-java:
     name: Java bindings
     needs: changes
-    if: needs.changes.outputs.bindings == 'true'
+    if: (needs.changes.outputs.bindings == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1115,7 +1158,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1130,16 +1173,17 @@ jobs:
         run: task test-java
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-kotlin:
     name: Kotlin bindings
     needs: changes
-    if: needs.changes.outputs.bindings == 'true'
+    if: (needs.changes.outputs.bindings == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1150,7 +1194,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1170,7 +1214,7 @@ jobs:
           task test-kotlin
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-python:
     name: Python bindings
@@ -1180,6 +1224,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1190,7 +1235,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1199,16 +1244,17 @@ jobs:
         run: task test-python
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-dart:
     name: Dart bindings
     needs: changes
-    if: needs.changes.outputs.bindings == 'true'
+    if: (needs.changes.outputs.bindings == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1224,7 +1270,7 @@ jobs:
           sdk: ${{ env.CI_DART_VERSION }}
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1233,7 +1279,7 @@ jobs:
         run: task test-dart
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-mutation:
     name: Mutation testing (${{ matrix.name }})
@@ -1255,6 +1301,7 @@ jobs:
           - { name: interfaces, pkg: ./pkg/interfaces, threshold: 40 }
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1265,7 +1312,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1277,7 +1324,7 @@ jobs:
         run: task test-mutation
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   test-extra:
     name: Extra (${{ matrix.suite }})
@@ -1292,6 +1339,7 @@ jobs:
 
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1302,7 +1350,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1340,7 +1388,7 @@ jobs:
           esac
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   build:
     name: Build (${{ matrix.goos }}, ${{ matrix.goarch }})
@@ -1355,6 +1403,7 @@ jobs:
 
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1365,7 +1414,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1380,7 +1429,7 @@ jobs:
         run: sh scripts/ci/build-named-release-binary.sh
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   build-windows-legacy:
     name: Build (windows, ${{ matrix.goarch }}, win7)
@@ -1395,6 +1444,7 @@ jobs:
 
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1437,7 +1487,7 @@ jobs:
             ./cmd/reticulum-go
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   build-windows-xp:
     name: Build (windows, ${{ matrix.goarch }}, winxp)
@@ -1452,6 +1502,7 @@ jobs:
 
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1494,7 +1545,7 @@ jobs:
             ./cmd/reticulum-go
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   examples:
     name: Examples (pageserver, wasm)
@@ -1504,6 +1555,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1514,7 +1566,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1564,7 +1616,7 @@ jobs:
         run: task build-wasm
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   reproducibility:
     name: Reproducible build
@@ -1574,6 +1626,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1584,7 +1637,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1593,7 +1646,7 @@ jobs:
         run: task reproducibility
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   benchmark:
     name: Benchmark gate
@@ -1603,6 +1656,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -1613,7 +1667,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -1622,4 +1676,4 @@ jobs:
         run: task test-bench-gate
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean

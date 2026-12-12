@@ -80,6 +80,7 @@ jobs:
 
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -90,7 +91,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -107,7 +108,7 @@ jobs:
         run: task "${SCANNER_TASK}"
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   trivy:
     name: Trivy
@@ -115,6 +116,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -125,7 +127,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
@@ -140,7 +142,7 @@ jobs:
         run: task trivy:ci
 
       - name: Verify workspace clean
-        uses: $/.github/actions/verify-workspace-clean
+        uses: ./.github/actions/verify-workspace-clean
 
   sbom:
     name: SBOM
@@ -149,6 +151,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -159,7 +162,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI
-        uses: $/.github/actions/setup-ci
+        uses: ./.github/actions/setup-ci
         with:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}

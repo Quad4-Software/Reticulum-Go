@@ -47,9 +47,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # No PR exists on a manual dispatch, so there is no title to validate.
-    if: github.event_name == 'pull_request'
+    # amannn/action-semantic-pull-request is not mirrored off GitHub.
+    if: github.event_name == 'pull_request' && github.server_url == 'https://github.com'
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -80,6 +82,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
@@ -112,6 +115,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block

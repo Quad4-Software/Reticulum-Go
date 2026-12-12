@@ -38,6 +38,7 @@ env:
 
 jobs:
   analyze:
+    if: github.server_url == 'https://github.com'
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -67,6 +68,7 @@ jobs:
       GOTOOLCHAIN: local
     steps:
       - name: Harden runner
+        if: github.server_url == 'https://github.com'
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: block
