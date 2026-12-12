@@ -88,6 +88,15 @@ func (n *Node) Start(rnsConfig string) error {
 	dest.SetLinkCost(n.cfg.LinkCost)
 	n.dest = dest
 	n.registerHandlers()
+	// The page destination has to exist before the first announce.
+	// announce covers it too and the next tick can be hours away.
+	if n.cfg.ServeNomadNet {
+		if err := n.startPageNode(); err != nil {
+			n.logf(debug.DebugError, "Failed to start NomadNet page node", "error", err)
+			n.Stop()
+			return err
+		}
+	}
 	if n.cfg.AnnounceInterval >= 0 {
 		n.announce()
 		if n.cfg.AnnounceInterval > 0 {
@@ -99,12 +108,6 @@ func (n *Node) Start(rnsConfig string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		n.mirrorStop = cancel
 		go n.mirrorScheduler(ctx, time.Duration(n.cfg.MirrorIntervalHrs)*time.Hour)
-	}
-	if n.cfg.ServeNomadNet {
-		if err := n.startPageNode(); err != nil {
-			n.logf(debug.DebugError, "Failed to start NomadNet page node", "error", err)
-			return err
-		}
 	}
 	n.logf(debug.DebugInfo, "Reticulum Git Node listening", "destination", n.ReposDestHash())
 	return nil

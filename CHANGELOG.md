@@ -1,5 +1,11 @@
 # Changelog
 
+## [unreleased]
+
+### Fixed
+
+- The rngit page node is announced when the node starts. Start used to send the first announce before the nomadnetwork.node destination existed, so with a long interval the page stayed unannounced until the next tick. A restart after the path cache expired left the page dark for the whole interval.
+
 ## v1.6.3 - 2026-12-07
 
 ### Fixed
