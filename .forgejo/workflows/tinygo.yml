@@ -1,0 +1,114 @@
+# GENERATED from .github/workflows/tinygo.yml by scripts/ci/gen-forgejo-workflows.py.
+# Do not edit by hand; edit the source and regenerate.
+#
+# Pinned first-party actions (bump tag and SHA together when upgrading):
+#   actions/checkout@v7.0.1            3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/upload-artifact@v7.0.2     cf430e030ddbb5b0abf93d22962f4752f3646cd9
+#
+name: TinyGo Build
+
+on:
+  push:
+    branches: [tinygo]
+  pull_request:
+    branches: [tinygo]
+  workflow_dispatch:
+
+concurrency:
+  group: tinygo-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read # run/job metadata for harden-runner
+
+env:
+  # harden-runner egress allowlist (block mode). One union list covers
+  # every job in this workflow.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+    azure.archive.ubuntu.com:80
+    azure.archive.ubuntu.com:443
+    archive.ubuntu.com:80
+    security.ubuntu.com:80
+    motd.ubuntu.com:443
+    esm.ubuntu.com:443
+    packages.microsoft.com:443
+    ppa.launchpadcontent.net:443
+    go.dev:443
+    dl.google.com:443
+    storage.googleapis.com:443
+  CI_GO_VERSION: "1.27.5"
+  CI_TASK_VERSION: "3.55.0"
+  CI_TINYGO_VERSION: "0.45.0"
+  TINYGO_DEB_SHA256: "f34269122b1dc0982f80d6a95483cffeecdb661f49e81b4307729dd7a33e96ce"
+  GOFLAGS: -mod=vendor
+  GOPROXY: "off"
+  GOTOOLCHAIN: local
+
+jobs:
+  tinygo-build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: tinygo-default
+            task: tinygo-build
+            output: reticulum-go-tinygo
+          - name: tinygo-wasm
+            task: tinygo-wasm
+            output: reticulum-go.wasm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup CI
+        uses: ./.github/actions/setup-ci
+        with:
+          go_version: ${{ env.CI_GO_VERSION }}
+          task_version: ${{ env.CI_TASK_VERSION }}
+
+      - name: Apt update (for TinyGo .deb)
+        run: sh scripts/ci/exec-priv.sh apt-get update -qq
+
+      - name: Install TinyGo
+        run: sh scripts/ci/setup-tinygo.sh "${CI_TINYGO_VERSION}"
+
+      - name: Build with TinyGo
+        env:
+          TINYGO_TASK: ${{ matrix.task }}
+          TINYGO_OUTPUT: ${{ matrix.output }}
+        run: |
+          set -euo pipefail
+          task "${TINYGO_TASK}"
+          output_name="${TINYGO_OUTPUT}"
+          if [ -f "bin/${output_name}" ]; then
+            sha256sum "bin/${output_name}" | cut -d' ' -f1 > "bin/${output_name}.sha256"
+            echo "Built: ${output_name}"
+          else
+            echo "Build output not found: bin/${output_name}" >&2
+            ls -la bin/
+            exit 1
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: bin/${{ matrix.output }}*
+          if-no-files-found: error

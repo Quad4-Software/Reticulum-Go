@@ -1,0 +1,67 @@
+# GENERATED from .github/workflows/sim-heavy.yml by scripts/ci/gen-forgejo-workflows.py.
+# Do not edit by hand; edit the source and regenerate.
+#
+# Pinned actions (bump tag and SHA together when upgrading):
+#   actions/checkout@v7.0.1            3d3c42e5aac5ba805825da76410c181273ba90b1
+#
+name: Simulation Heavy
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: sim-heavy-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read # run/job metadata for harden-runner
+
+env:
+  # harden-runner egress allowlist (block mode). One union list covers
+  # every job in this workflow.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+    socket.quad4.io:443
+  CI_GO_VERSION: "1.27.5"
+  CI_TASK_VERSION: "3.55.0"
+  GOFLAGS: -mod=vendor
+  GOPROXY: "off"
+  GOTOOLCHAIN: local
+  TESTSUMMARY_QUIET: "1"
+  RNS_REQUIRED_SIGNER: 6947fc2980d273b51a8ff4bc22b290b1
+
+jobs:
+  sim-heavy:
+    name: Heavy simulation
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup CI
+        uses: ./.github/actions/setup-ci
+        with:
+          go_version: ${{ env.CI_GO_VERSION }}
+          task_version: ${{ env.CI_TASK_VERSION }}
+
+      - name: Run heavy simulation tests
+        run: task test-sim-heavy
+
+      - name: Run link speedtest smoke
+        run: task test-link-speed
+
+      - name: Verify workspace clean
+        uses: ./.github/actions/verify-workspace-clean

@@ -413,6 +413,9 @@ jobs:
       - name: Hermetic CI check
         run: sh scripts/ci/check-hermetic.sh
 
+      - name: Forgejo workflow sync gate
+        run: python3 scripts/ci/gen-forgejo-workflows.py --check
+
       - name: Verify workspace clean
         uses: ./.github/actions/verify-workspace-clean
 
