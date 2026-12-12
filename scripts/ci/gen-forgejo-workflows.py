@@ -43,6 +43,15 @@ SKIP_FILES = {
 # and ci.yml has a fallback step that treats everything as changed.
 DROP_STEPS = {"Harden runner", "Detect changed paths"}
 
+# Actions stripped wherever they appear: the runner resolves them against
+# the instance-local mirror, which does not carry them, and the clone fails
+# before any step condition is evaluated. Artifact uploads are diagnostics;
+# nothing in the forge-included workflows downloads them.
+DROP_USES_RE = re.compile(
+    r"^\s+uses: (actions/upload-artifact|actions/download-artifact)(@|\s|$)",
+    re.MULTILINE,
+)
+
 HEADER = """\
 # GENERATED from .github/workflows/{name} by scripts/ci/gen-forgejo-workflows.py.
 # Do not edit by hand; edit the source and regenerate.
@@ -60,16 +69,16 @@ def strip_steps(text: str, names: set, path: str) -> str:
     while i < len(lines):
         line = lines[i]
         m = re.match(r"^      - name: (.+?)\s*$", line)
-        if m and m.group(1) in names:
-            # drop until the next step at the same indent or the end of the
-            # steps block (a key at 4 or 2 spaces, or a de-indented line)
+        if m:
+            # collect the whole step block first so uses-based drops work
+            # even when the step name does not give the action away
             j = i + 1
             while j < len(lines) and not STEP_RE.match(lines[j]) and not BLOCK_END_RE.match(lines[j]):
                 j += 1
-            if j >= len(lines):
-                raise SystemExit(f"{path}: step {m.group(1)!r} runs to EOF, refusing to guess")
-            i = j
-            continue
+            block = "".join(lines[i:j])
+            if m.group(1) in names or DROP_USES_RE.search(block):
+                i = j
+                continue
         out.append(line)
         i += 1
     return "".join(out)
@@ -84,7 +93,7 @@ def generate() -> dict:
         before = text
         text = strip_steps(text, DROP_STEPS, src.name)
         for line in text.splitlines():
-            if re.match(r"^\s*uses: (step-security/harden-runner|dorny/paths-filter)", line):
+            if re.match(r"^\s*uses: (step-security/harden-runner|dorny/paths-filter|actions/upload-artifact|actions/download-artifact)", line):
                 raise SystemExit(f"{src.name}: ungated reference survived the transform: {line.strip()}")
         if text == before and src.name in ("zizmor.yml", "security.yml", "ci.yml"):
             raise SystemExit(f"{src.name}: transform was a no-op, structure must have changed")
