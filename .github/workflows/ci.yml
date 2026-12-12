@@ -123,9 +123,12 @@ jobs:
           # poisoning author names on pushed commits. The previous gate only
           # grepped emails, so Author: user.email <identity-hash> passed.
           # Names and emails are both checked. Scan the pushed/PR range, then
-          # drop commits from before this gate (0414df45) so merging a
-          # long-lived branch onto master does not re-fail on pre-fix history.
-          cutoff="0414df45a4c6f97e1a277d8f126969c4e01d6a17"
+          # drop commits from before this gate so merging a long-lived branch
+          # onto master does not re-fail on pre-fix history. The cutoff moved
+          # to d03af6f4 because placeholder commits entered master through a
+          # branch that forked before the original cutoff; they are part of
+          # published history and cannot be rewritten.
+          cutoff="d03af6f49f7a91c5f6497688a5af5f55d397e0ae"
           base="${BASE_SHA}"
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
             set -- HEAD

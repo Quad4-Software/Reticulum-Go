@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
 
       - name: Install zizmor
-        run: python3 -m pip install "zizmor==${CI_ZIZMOR_VERSION}"
+        run: sh scripts/ci/setup-venv-pip.sh "zizmor==${CI_ZIZMOR_VERSION}"
 
       - name: Audit workflows
         env:

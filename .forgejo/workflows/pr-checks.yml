@@ -112,7 +112,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install rngcs verifier
-        run: python3 -m pip install "rns==1.6.2"
+        run: sh scripts/ci/setup-venv-pip.sh "rns==1.6.2"
 
       - name: Configure rngcs verification
         run: |
