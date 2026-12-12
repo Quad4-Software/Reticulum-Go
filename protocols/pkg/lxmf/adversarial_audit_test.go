@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -84,13 +83,6 @@ func mustMarshalT(t *testing.T, v any) []byte {
 func nanFloat() float64 {
 	var z float64
 	return z / z
-}
-
-func memAllocMB() uint64 {
-	runtime.GC()
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	return m.Alloc / 1024 / 1024
 }
 
 // Every control/propagation request handler must be total: no panic, no hang,

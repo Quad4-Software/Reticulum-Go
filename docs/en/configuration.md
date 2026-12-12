@@ -4,6 +4,8 @@
 
 Reticulum-Go reads the same INI-style configuration shape as Python Reticulum. The canonical parser lives in pkg/reticulumconfig. The daemon imports it through internal/config.
 
+A value that does not parse as a boolean, integer, or number logs a warning with the value and keeps the default. Loading stays lenient, matching Python.
+
 Default config path:
 
 ```

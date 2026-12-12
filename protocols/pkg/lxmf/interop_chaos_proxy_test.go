@@ -56,11 +56,6 @@ func writeGolxmdTCPClientRNSConfig(t *testing.T, dir string, targetPort int) {
 	}
 }
 
-type chaosDaemon struct {
-	cmd  *exec.Cmd
-	home string
-}
-
 func startChaosGolxmd(t *testing.T, bin, home, rnsDir string) *exec.Cmd {
 	t.Helper()
 	readyPath := filepath.Join(home, "ready.json")

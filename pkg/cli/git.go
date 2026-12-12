@@ -169,9 +169,6 @@ func runGitServer(args []string, opt ...Options) int {
 		_, _ = fmt.Fprintf(stdout, "Repositories Destination  : <%s>\n", term.CyanW(stdout, node.ReposDestHash()))
 		return 0
 	}
-	if serviceMode {
-		_ = serviceMode
-	}
 	if rnsConfig == "" {
 		rnsConfig = cfg.RNSConfigDir
 	}

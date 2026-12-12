@@ -39,6 +39,8 @@ make install also creates legacy symlinks (rgostatus, rgoid, rgoprobe, rgopath, 
 
 Library code lives in pkg/rnsutil and pkg/cli. Pageserver logic lives in pkg/pageserver.
 
+`reticulum-go help <command>` prints that command's help, the same as `reticulum-go <command> --help`. A mistyped command name prints a "did you mean" suggestion.
+
 Shell completions are generated from the live flag sets:
 
 ```bash

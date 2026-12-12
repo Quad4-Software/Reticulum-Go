@@ -6,6 +6,18 @@
 
 - The rngit page node is announced when the node starts. Start used to send the first announce before the nomadnetwork.node destination existed, so with a long interval the page stayed unannounced until the next tick. A restart after the path cache expired left the page dark for the whole interval.
 - git-remote-rns advertises the object-format capability and accepts `option object-format true`. The ref list then starts with `:object-format sha256` or `:object-format sha1`, which current git reads before it parses ids. Without that, git kept the transport on SHA-1, truncated 64-character ids to 40, and rejected the pack as a SHA-1 mismatch. A repository created with `git init --object-format=sha256` got past unbundle and then failed with object not found, because the id git stored was the truncated one. A SHA-256 remote is refused when the caller did not ask for object-format.
+- RNS 1.6.0 deferred resource hashmap (`HASHMAP_IS_EMPTY`, 0xFE) works for both receiver and sender. Before, an advertisement with an empty initial hashmap was rejected, and the sender never served segment 0.
+- Initiator LRPROOF accepts a 96-byte proof without signalling bytes, rejects a mode mismatch, and no longer changes link MTU, mode, or peer keys before the signature checks out.
+- Reverse proof relay now adds the inbound hop. Relayed HeaderType2 packets are keyed in the reverse table by the packet's own hash taken before the header is rewritten, so receipt proofs find their way back.
+- The HDLC TCP decoder lost sync after one oversized frame and dropped every later frame on the connection. The KISS decoder dropped later frames in the same read buffer after an oversized one.
+- Resource callbacks run outside the resource lock, so a callback that calls GetStatus or GetProgress no longer deadlocks. `ResourceAdvertisement.Pack` no longer panics on an out-of-range segment.
+- The discovery path request queue could stall after the drain goroutine exited. Shared-instance Unix client names could collide under concurrent accepts.
+- `destinationHashFromRaw` returned the transport id instead of the destination hash for HeaderType2 frames. Tunnel synthesis rejects NaN, infinite, and negative stamp costs. `CostToFP(+Inf)` returned 0 and `TargetFromFP` could panic on out-of-range input.
+
+### Changed
+
+- HKDF-SHA256 derivation allocates nothing, and stamp value and validity checks allocate nothing. IFAC mask/unmask drops from 24 to 9 allocations per packet, and a Backbone send with IFAC from 28 to 13.
+- `reticulum-go help <command>` prints that command's help. A mistyped command prints a "did you mean" suggestion. A config value that does not parse as a boolean, integer, or number logs a warning with the value and keeps the default.
 
 ## v1.6.3 - 2026-12-07
 
