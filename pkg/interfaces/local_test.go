@@ -116,7 +116,7 @@ func TestLocalSpawnedClientNameTCP(t *testing.T) {
 	defer func() { _ = serverConn.Close() }()
 
 	ls := &LocalServerInterface{useUnix: false}
-	name := localSpawnedClientName(serverConn, ls)
+	name := localSpawnedClientName(serverConn, ls, 0)
 	want := strconv.Itoa(serverConn.RemoteAddr().(*net.TCPAddr).Port)
 	if name != want {
 		t.Fatalf("name = %q, want %q", name, want)
@@ -134,7 +134,8 @@ func TestLocalSpawnedClientNameUnix(t *testing.T) {
 	defer func() { _ = serverConn.Close() }()
 	_ = clientConn.Close()
 
-	name := localSpawnedClientName(serverConn, ls)
+	idx := int(ls.clients.Add(1) - 1)
+	name := localSpawnedClientName(serverConn, ls, idx)
 	if name != "2@rns/testinst" {
 		t.Fatalf("name = %q, want 2@rns/testinst", name)
 	}

@@ -147,7 +147,11 @@ func TestFloodAnnounceReplayIsCheap(t *testing.T) {
 	// every submitted replay.
 	s := health.Default.SnapshotTransport()
 	dups, shed := s.AnnounceDup.Total, s.DoSHandler.Total
+	// FilteredARXC is incremented under iface.Mutex by the inbound drainer
+	// (BaseInterface.FilteredAnnounce); read it under the same lock.
+	iface.Mutex.RLock()
 	filtered := iface.FilteredARXC
+	iface.Mutex.RUnlock()
 	// RNS 1.6.1: identical replays of a known emission are dropped by the
 	// announce prefilter (afrxc) before the dedup claim runs. Both counters
 	// are valid evidence the cheap path executed.

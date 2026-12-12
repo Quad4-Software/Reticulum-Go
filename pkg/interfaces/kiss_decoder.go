@@ -65,8 +65,11 @@ func (d *kissStreamDecoder) feed(buf []byte) {
 		if next > 0 {
 			if len(d.data)+next > d.mtu {
 				// Same bound as feedByte: a frame past MTU is dropped whole.
+				// Skip the run instead of returning so following frames in
+				// the same buffer still decode.
 				d.reset()
-				return
+				buf = buf[next:]
+				continue
 			}
 			d.data = append(d.data, buf[:next]...)
 			buf = buf[next:]

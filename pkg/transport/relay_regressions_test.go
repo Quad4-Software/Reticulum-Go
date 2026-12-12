@@ -209,3 +209,145 @@ func TestRecordLinkRelayKeysForwardedPacket(t *testing.T) {
 		t.Fatalf("entry dest hash = %x want %x", entry.DestinationHash, destHash)
 	}
 }
+
+// Regression: reverse proof forwarding must account inbound hops on the
+// receiving interface (wire+1 for normal ifaces, unchanged for local
+// clients), matching the forward relay path. Before the fix the proof was
+// re-emitted with the incoming hop count.
+func TestReverseProofAccountsInboundHops(t *testing.T) {
+	buildProof := func(th []byte, hops byte) *packet.Packet {
+		flags := byte(0)
+		flags |= (packet.HeaderType1 << 6) & packet.HeaderMaskHeaderType
+		flags |= (packet.DestinationSingle << 2) & packet.HeaderMaskDestinationType
+		flags |= packet.PacketTypeProof & packet.HeaderMaskPacketType
+		raw := make([]byte, 0, 2+16+1+8)
+		raw = append(raw, flags, hops)
+		raw = append(raw, th...)
+		raw = append(raw, packet.ContextNone)
+		raw = append(raw, []byte{1, 2, 3, 4, 5, 6, 7, 8}...)
+		p := &packet.Packet{Raw: raw}
+		if err := p.Unpack(); err != nil {
+			t.Fatalf("unpack proof: %v", err)
+		}
+		return p
+	}
+
+	t.Run("non-local iface increments hops", func(t *testing.T) {
+		tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
+		t.Cleanup(func() { _ = tr.Close() })
+
+		back := newRelayIface("back")
+		out := newRelayIface("out")
+		_ = tr.RegisterInterface("back", back)
+		_ = tr.RegisterInterface("out", out)
+
+		th := bytes.Repeat([]byte{0x22}, 16)
+		tr.reverseTable.put(th, &ReverseEntry{
+			ReceivedIface: back,
+			OutboundIface: out,
+			Timestamp:     time.Now(),
+		})
+
+		if !tr.forwardReverseProof(buildProof(th, 2), out) {
+			t.Fatal("expected reverse proof forward")
+		}
+		got := back.snapshot()
+		if len(got) != 1 {
+			t.Fatalf("back got %d packets want 1", len(got))
+		}
+		if got[0][1] != 3 {
+			t.Fatalf("hops = %d, want wire 2 + inbound 1 = 3", got[0][1])
+		}
+	})
+
+	t.Run("local client iface preserves hops", func(t *testing.T) {
+		tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
+		t.Cleanup(func() { _ = tr.Close() })
+
+		back := newRelayIface("back")
+		local := newRelayIface("local")
+		local.Type = common.IFTypeUnix
+		_ = tr.RegisterInterface("back", back)
+		_ = tr.RegisterInterface("local", local)
+
+		th := bytes.Repeat([]byte{0x33}, 16)
+		tr.reverseTable.put(th, &ReverseEntry{
+			ReceivedIface: back,
+			OutboundIface: local,
+			Timestamp:     time.Now(),
+		})
+
+		if !tr.forwardReverseProof(buildProof(th, 2), local) {
+			t.Fatal("expected reverse proof forward")
+		}
+		got := back.snapshot()
+		if len(got) != 1 {
+			t.Fatalf("back got %d packets want 1", len(got))
+		}
+		if got[0][1] != 2 {
+			t.Fatalf("hops = %d, want unchanged 2 for local client iface", got[0][1])
+		}
+	})
+}
+
+// Regression: forwardTransportPacket must key the reverse-table entry on the
+// packet's own truncated hash captured BEFORE stripHeaderType2 mutates raw.
+// The HT2 hashable covers raw[18:], so hashing after the in-place strip
+// produced a key no proof could ever match.
+func TestForwardTransportPacketReverseEntryKeyedOnOriginalHash(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(true))
+	t.Cleanup(func() { _ = tr.Close() })
+
+	in := newRelayIface("in")
+	out := newRelayIface("out")
+	_ = tr.RegisterInterface("in", in)
+	_ = tr.RegisterInterface("out", out)
+
+	dest := bytes.Repeat([]byte{0xAB}, 16)
+	nextHop := bytes.Repeat([]byte{0xCD}, 16)
+	tr.UpdatePath(dest, nextHop, "out", 1)
+
+	raw := buildHT2Packet(tr.ourTransportID(), dest, 0, []byte("strip-me"))
+
+	// True truncated hash of the HT2 packet, from a pristine copy. The
+	// forwarded packet is NOT pre-hashed, so any lazy-hash reuse inside the
+	// relay sees the mutated raw.
+	truth := &packet.Packet{Raw: append([]byte(nil), raw...)}
+	if err := truth.Unpack(); err != nil {
+		t.Fatalf("unpack truth: %v", err)
+	}
+	th := append([]byte(nil), truth.TruncatedHash()...)
+
+	pkt := &packet.Packet{Raw: raw}
+	if err := pkt.Unpack(); err != nil {
+		t.Fatalf("unpack: %v", err)
+	}
+	if !tr.forwardTransportPacket(pkt, raw, in) {
+		t.Fatal("expected transport relay")
+	}
+
+	if _, ok := tr.reverseTable.get(th); !ok {
+		t.Fatal("reverse entry missing under the true packet truncated hash")
+	}
+
+	// The matching proof must be honored end to end.
+	flags := byte(0)
+	flags |= (packet.HeaderType1 << 6) & packet.HeaderMaskHeaderType
+	flags |= (packet.DestinationSingle << 2) & packet.HeaderMaskDestinationType
+	flags |= packet.PacketTypeProof & packet.HeaderMaskPacketType
+	proofRaw := make([]byte, 0, 2+16+1+8)
+	proofRaw = append(proofRaw, flags, 0x00)
+	proofRaw = append(proofRaw, th...)
+	proofRaw = append(proofRaw, packet.ContextNone)
+	proofRaw = append(proofRaw, []byte{9, 9, 9, 9}...)
+	proof := &packet.Packet{Raw: proofRaw}
+	if err := proof.Unpack(); err != nil {
+		t.Fatalf("unpack proof: %v", err)
+	}
+	if !tr.forwardReverseProof(proof, out) {
+		t.Fatal("proof for relayed HT2 packet was not matched")
+	}
+	if got := in.snapshot(); len(got) != 1 {
+		t.Fatalf("proof should return on ingress iface, got %d", len(got))
+	}
+}

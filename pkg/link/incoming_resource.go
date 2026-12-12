@@ -332,7 +332,7 @@ func (l *Link) beginIncomingResource(adv *resource.ResourceAdvertisement) error 
 	if adv.TransferSize > maxTransfer {
 		return errors.New("incoming resource transfer_size exceeds parts*sdu")
 	}
-	if len(adv.Hashmap) == 0 || len(adv.Hashmap)%resource.MapHashLen != 0 {
+	if len(adv.Hashmap)%resource.MapHashLen != 0 {
 		return errors.New("invalid advertisement hashmap")
 	}
 
@@ -616,9 +616,14 @@ func (l *Link) sendIncomingResourceReqNext() error {
 	// RNS 1.6.0: when the advertisement carried an empty hashmap ("m": b"",
 	// oversized adv deferred to HMU), hashmap[0] is unknown, so request the
 	// initial hashmap with HASHMAP_IS_EMPTY (0xFE) instead of part hashes.
-	if rx.hashmapHeight == 0 && len(rx.mapHashes) == 0 {
-		prefix := []byte{hashmapIsEmpty}
-		reqBody := append(prefix, rx.adv.Hash...)
+	if rx.hashmapHeight == 0 {
+		if waitingHmu {
+			l.incomingMu.Unlock()
+			return nil
+		}
+		rx.markHmuWaitLocked(true)
+		rx.hmuRounds++
+		reqBody := append([]byte{hashmapIsEmpty}, rx.adv.Hash...)
 		iface := l.attachedIfaceName()
 		debug.Log(debug.DebugInfo, "Incoming resource requesting initial hashmap (empty adv)", "link_id", debug.Hex(l.linkID))
 		l.incomingMu.Unlock()
