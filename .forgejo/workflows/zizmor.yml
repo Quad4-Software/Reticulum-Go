@@ -61,4 +61,11 @@ jobs:
           # online audits (impostor-commit, stale-action-refs,
           # known-vulnerable-actions). zizmor is a read-only analyzer.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: zizmor --persona pedantic .github/
+        run: |
+          # Off github.com the injected token belongs to the local forge and
+          # api.github.com answers 401, which fails the online audits. Drop
+          # it so zizmor falls back to anonymous access.
+          if [ "${{ github.server_url }}" != "https://github.com" ]; then
+            unset GH_TOKEN GITHUB_TOKEN
+          fi
+          zizmor --persona pedantic .github/
