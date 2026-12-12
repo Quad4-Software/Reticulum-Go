@@ -5,8 +5,10 @@ package cryptography
 
 import (
 	"bytes"
+	"errors"
 	"math/rand"
 	"strconv"
+	"sync"
 	"testing"
 
 	"git.quad4.io/libraries/pbt/pkg/pbt"
@@ -218,5 +220,59 @@ func TestDeriveKeyAllocBudget(t *testing.T) {
 	// Extract HMAC + expand HMAC + PRK + output + a few small temps.
 	if allocs > 25 {
 		t.Fatalf("DeriveKey(1024) allocs=%.1f want <= 25", allocs)
+	}
+}
+
+// TestDeriveKeyIntoConcurrent exercises the pooled hkdfState under
+// concurrent use; run with -race it catches unsafe sharing.
+func TestDeriveKeyIntoConcurrent(t *testing.T) {
+	const workers = 16
+	const iters = 200
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for w := range workers {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			secret := []byte{byte(w), 1, 2, 3}
+			salt := []byte{byte(w * 7)}
+			want, err := DeriveKey(secret, salt, nil, 64)
+			if err != nil {
+				errs <- err
+				return
+			}
+			dst := make([]byte, 64)
+			for i := 0; i < iters; i++ {
+				if err := DeriveKeyInto(dst, secret, salt, nil); err != nil {
+					errs <- err
+					return
+				}
+				for j := range dst {
+					if dst[j] != want[j] {
+						errs <- errors.New("mismatch")
+						return
+					}
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkDeriveKeyInto(b *testing.B) {
+	secret := []byte("benchmark-secret-material")
+	salt := []byte("benchmark-salt")
+	info := []byte("benchmark-info")
+	dst := make([]byte, 256)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := DeriveKeyInto(dst, secret, salt, info); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

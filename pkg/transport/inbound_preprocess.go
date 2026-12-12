@@ -56,12 +56,14 @@ func destinationHashFromRaw(data []byte) []byte {
 	}
 	addrSize := AddrHashSize
 	if headerType == 1 {
+		// HeaderType2 carries [transport_id | destination_hash]; the hash
+		// is the second 16-byte field.
 		addrSize = DoubleAddrSize
 	}
 	if len(data) < start+addrSize {
 		return nil
 	}
-	return data[start : start+AddrHashSize]
+	return data[start+addrSize-AddrHashSize : start+addrSize]
 }
 
 func (t *Transport) preprocessInboundPacket(data []byte, iface common.NetworkInterface) (job packetJob, tc int, ok bool) {
