@@ -4299,6 +4299,24 @@ func (t *Transport) handleProofPacket(pkt *packet.Packet, iface common.NetworkIn
 		return
 	}
 
+	// Receipt proofs for packets on a link are addressed to the link id
+	// (Python Link.prove_packet). Transport._inbound forwards every
+	// non-LRPROOF packet in the link table, then returns. The reverse
+	// table is keyed by the proved packet's truncated hash, so it cannot
+	// carry these. A direct link send otherwise waits out its receipt.
+	if pkt.DestinationType == packet.DestinationLink && len(pkt.Raw) > 0 {
+		linkID := pkt.DestinationHash
+		if len(linkID) > 16 {
+			linkID = linkID[:16]
+		}
+		if t.forwardLinkData(linkID, pkt.Raw, iface) {
+			debug.Log(debug.DebugVerbose, "Relayed link-addressed proof via link table",
+				"link_id", debug.Hex(linkID),
+				"interface", iface.GetName())
+			return
+		}
+	}
+
 	_ = t.forwardReverseProof(pkt, iface)
 
 	var proofHash []byte

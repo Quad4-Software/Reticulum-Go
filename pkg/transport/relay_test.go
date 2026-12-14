@@ -510,6 +510,99 @@ func TestLinkProofRelayViaLinkTable(t *testing.T) {
 	}
 }
 
+func buildHT1LinkProof(t *testing.T, linkID []byte, context byte, hops byte, payload []byte) *packet.Packet {
+	t.Helper()
+	flags := byte(0)
+	flags |= (packet.HeaderType1 << 6) & packet.HeaderMaskHeaderType
+	flags |= (packet.PropagationBroadcast << 4) & packet.HeaderMaskTransportType
+	flags |= (packet.DestinationLink << 2) & packet.HeaderMaskDestinationType
+	flags |= packet.PacketTypeProof & packet.HeaderMaskPacketType
+
+	raw := make([]byte, 0, 2+16+1+len(payload))
+	raw = append(raw, flags, hops)
+	raw = append(raw, linkID...)
+	raw = append(raw, context)
+	raw = append(raw, payload...)
+
+	pkt := &packet.Packet{Raw: raw}
+	if err := pkt.Unpack(); err != nil {
+		t.Fatalf("unpack link proof: %v", err)
+	}
+	if pkt.DestinationType != packet.DestinationLink {
+		t.Fatalf("destination type = %d, want DestinationLink", pkt.DestinationType)
+	}
+	return pkt
+}
+
+// TestLinkReceiptProofRelayViaLinkTable ensures context-none link proofs
+// relay through the link table like Python Transport._inbound, separate
+// from reverse-table opportunistic receipts and from LRPROOF signature gating.
+func TestLinkReceiptProofRelayViaLinkTable(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
+
+	in := newRelayIface("in")
+	out := newRelayIface("out")
+
+	linkID := bytes.Repeat([]byte{0x77}, 16)
+	destHash := bytes.Repeat([]byte{0x88}, 16)
+	tr.linkTable.put(linkID, &LinkRelayEntry{
+		NextHop:         bytes.Repeat([]byte{0xBB}, 16),
+		NextHopIface:    out,
+		ReceivedIface:   in,
+		RemainingHops:   1,
+		TakenHops:       1,
+		DestinationHash: destHash,
+		ProofTimeout:    time.Now().Add(time.Hour),
+		Timestamp:       time.Now(),
+		OriginalLinkID:  linkID,
+		Validated:       true,
+	})
+
+	unknownID := bytes.Repeat([]byte{0x99}, 16)
+	unknown := buildHT1LinkProof(t, unknownID, packet.ContextNone, 0, []byte{0xaa, 0xbb})
+	tr.handleProofPacket(unknown, out)
+	if got := in.snapshot(); len(got) != 0 {
+		t.Fatalf("unknown link id proof must not relay, got %d packets", len(got))
+	}
+	if got := out.snapshot(); len(got) != 0 {
+		t.Fatalf("unknown link id proof must not forward out, got %d packets", len(got))
+	}
+
+	proof := buildHT1LinkProof(t, linkID, packet.ContextNone, 0, []byte{0x01, 0x02, 0x03, 0x04})
+	tr.handleProofPacket(proof, out)
+	gotIn := in.snapshot()
+	if len(gotIn) != 1 {
+		t.Fatalf("responder proof return: expected 1 packet on in, got %d", len(gotIn))
+	}
+	if gotIn[0][1] != 0x01 {
+		t.Fatalf("return proof hops = %d, want 1 (accounted from wire 0)", gotIn[0][1])
+	}
+
+	in.mu.Lock()
+	in.sent = nil
+	in.mu.Unlock()
+	out.mu.Lock()
+	out.sent = nil
+	out.mu.Unlock()
+
+	proofBack := buildHT1LinkProof(t, linkID, packet.ContextNone, 0, []byte{0x05, 0x06, 0x07, 0x08})
+	tr.handleProofPacket(proofBack, in)
+	gotOut := out.snapshot()
+	if len(gotOut) != 1 {
+		t.Fatalf("initiator-side proof: expected 1 packet on out, got %d", len(gotOut))
+	}
+	if gotOut[0][1] != 0x01 {
+		t.Fatalf("initiator proof hops = %d, want 1", gotOut[0][1])
+	}
+
+	lrProof := buildHT1LinkProof(t, linkID, packet.ContextLRProof, 0, []byte{0x01, 0x02, 0x03, 0x04})
+	tr.handleProofPacket(lrProof, out)
+	if got := in.snapshot(); len(got) != 0 {
+		t.Fatalf("LRPROOF must not use link-receipt relay path, got %d packets", len(got))
+	}
+}
+
 // TestRecordLinkRelayUsesWireLinkID verifies relay registration keys match
 // endpoint link IDs derived from the link request wire format.
 func TestRecordLinkRelayUsesWireLinkID(t *testing.T) {

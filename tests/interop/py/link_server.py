@@ -168,6 +168,8 @@ def main() -> int:
         INTEROP_ASPECT,
     )
     destination.set_link_established_callback(client_connected)
+    if os.environ.get("INTEROP_PROVE_ALL", "0") == "1":
+        destination.set_proof_strategy(RNS.Destination.PROVE_ALL)
 
     req_path = os.environ.get("INTEROP_REQUEST_PATH", "").strip()
     reply_sha = ""

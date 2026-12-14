@@ -115,6 +115,20 @@ def main() -> int:
             sys.stdout.flush()
             return None
 
+        if mode == "prove":
+            receipt = RNS.Packet(link, b"prove-me").send()
+            prove_deadline = time.time() + 15.0
+            while time.time() < prove_deadline:
+                if receipt is not None and receipt.status == RNS.PacketReceipt.DELIVERED:
+                    sys.stdout.write("PROVED\n")
+                    sys.stdout.flush()
+                    interop_events.emit("request_ok", detail="prove")
+                    return
+                time.sleep(0.05)
+            sys.stderr.write("receipt never reached DELIVERED\n")
+            sys.stderr.flush()
+            return
+
         if mode == "echo":
 
             def got(message, packet):
