@@ -195,6 +195,7 @@ type Transport struct {
 	growMu                sync.Mutex
 	pendingAnnounceJobs   []delayedAnnounceJob
 	pendingAnnounceMu     sync.Mutex
+	announceFwdKick       chan struct{}
 	pathfinder            *pathfinder.PathFinder
 	announceHandlers      []announce.Handler
 	destFilters           *destinationFilters
@@ -458,6 +459,7 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 		ifaceStates:              newIfaceStateTable(),
 		pendingDiscoveryPRs:      make([]pendingDiscoveryPR, 0, maxQueuedDiscoveryPRs),
 		done:                     make(chan struct{}),
+		announceFwdKick:          make(chan struct{}, 1),
 		startTime:                time.Now(),
 		pathPoolLastChecked:      time.Now(),
 		lastMgmtAnnounce:         time.Now().Add(-MgmtAnnounceInterval + MgmtAnnounceFirstDelay),
@@ -614,8 +616,33 @@ func (t *Transport) startMaintenanceJobs() {
 	defer ticker.Stop()
 	announceTicker := time.NewTicker(announceTableCheckInterval)
 	defer announceTicker.Stop()
-	announceFwdTicker := time.NewTicker(announceForwardCheckInterval)
-	defer announceFwdTicker.Stop()
+	// Armed only while a delayed forward or an interface announce queue is
+	// pending. An idle node must not wake every announceForwardCheckInterval.
+	announceFwd := time.NewTimer(announceForwardCheckInterval)
+	if !announceFwd.Stop() {
+		select {
+		case <-announceFwd.C:
+		default:
+		}
+	}
+	defer announceFwd.Stop()
+	announceFwdArmed := false
+	armAnnounceFwd := func() {
+		if announceFwdArmed {
+			return
+		}
+		announceFwd.Reset(announceForwardCheckInterval)
+		announceFwdArmed = true
+	}
+	runAnnounceFwd := func() {
+		t.runMaintenanceTick(func() {
+			t.processDelayedAnnounceJobs()
+			t.processInterfaceAnnounceQueues()
+		})
+		if t.announceForwardDue() {
+			armAnnounceFwd()
+		}
+	}
 
 	for {
 		select {
@@ -653,15 +680,48 @@ func (t *Transport) startMaintenanceJobs() {
 			})
 		case <-announceTicker.C:
 			t.runMaintenanceTick(t.processAnnounceTable)
-		case <-announceFwdTicker.C:
-			t.runMaintenanceTick(func() {
-				t.processDelayedAnnounceJobs()
-				t.processInterfaceAnnounceQueues()
-			})
+		case <-announceFwd.C:
+			announceFwdArmed = false
+			runAnnounceFwd()
+		case <-t.announceFwdKick:
+			if announceFwdArmed {
+				// The armed timer will observe the job that raised the kick.
+				break
+			}
+			runAnnounceFwd()
 		case <-t.done:
 			return
 		}
 	}
+}
+
+func (t *Transport) kickAnnounceForward() {
+	if t == nil || t.announceFwdKick == nil {
+		return
+	}
+	select {
+	case t.announceFwdKick <- struct{}{}:
+	default:
+	}
+}
+
+func (t *Transport) announceForwardDue() bool {
+	if t == nil {
+		return false
+	}
+	t.pendingAnnounceMu.Lock()
+	pending := len(t.pendingAnnounceJobs) > 0
+	t.pendingAnnounceMu.Unlock()
+	if pending {
+		return true
+	}
+	for _, e := range t.snapshotRegisteredInterfaces() {
+		q, ok := e.iface.(interfaces.OutgoingAnnounceQueue)
+		if ok && q.AnnounceQueueLen() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *Transport) sampleInterfaceTraffic() {
@@ -2769,6 +2829,7 @@ func (t *Transport) scheduleAnnounceForward(data []byte, dest hash16, destinatio
 		retries: retries,
 	})
 	t.pendingAnnounceMu.Unlock()
+	t.kickAnnounceForward()
 }
 
 // hasPendingAnnounceForward reports whether an accepted announce for dest is
@@ -3056,6 +3117,7 @@ func (t *Transport) transmitOrQueueAnnounce(outIface common.NetworkInterface, na
 		if q, ok := outIface.(interfaces.OutgoingAnnounceQueue); ok {
 			if q.ShouldQueueAnnounce() {
 				q.QueueOutgoingAnnounce(data, dest, hops, 0)
+				t.kickAnnounceForward()
 				return nil
 			}
 			q.NoteAnnounceSent(len(data))

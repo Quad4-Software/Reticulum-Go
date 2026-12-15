@@ -22,6 +22,7 @@ func (p *recordingPoller) Close() error                 { return nil }
 func (p *recordingPoller) Wait(int) ([]pollEvent, error) {
 	select {}
 }
+func (p *recordingPoller) Wake() error { return nil }
 
 func (p *recordingPoller) Mod(fd int, events int) error {
 	p.mu.Lock()

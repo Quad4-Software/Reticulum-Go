@@ -154,6 +154,11 @@ func (ls *LocalServerInterface) acceptLoop(ln net.Listener, done <-chan struct{}
 				return
 			}
 			debug.Log(debug.DebugError, "Local shared instance accept error", "error", err)
+			select {
+			case <-done:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
 			continue
 		}
 		d, release := protect.AdmitConn(ls.Name)
@@ -494,6 +499,9 @@ func (lc *LocalClientInterface) runHDLCLoop(onFrame func([]byte)) {
 		if n == 0 {
 			if err != nil {
 				lc.handleDisconnect()
+				return
+			}
+			if !pauseZeroRead(done) {
 				return
 			}
 			continue

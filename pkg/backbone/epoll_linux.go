@@ -12,7 +12,8 @@ import (
 )
 
 type epollPoller struct {
-	fd int
+	fd   int
+	wake *wakePipe
 }
 
 func newEpollPoller() (poller, error) {
@@ -20,7 +21,14 @@ func newEpollPoller() (poller, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &epollPoller{fd: fd}, nil
+	p := &epollPoller{fd: fd}
+	w, err := armWake(p)
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	p.wake = w
+	return p, nil
 }
 
 func epollEvents(events int) uint32 {
@@ -49,6 +57,7 @@ func (p *epollPoller) Del(fd int) error {
 }
 
 func (p *epollPoller) Wait(timeoutMs int) ([]pollEvent, error) {
+	notePollWait()
 	events := make([]unix.EpollEvent, 64)
 	n, err := unix.EpollWait(p.fd, events, timeoutMs)
 	if err != nil {
@@ -71,9 +80,21 @@ func (p *epollPoller) Wait(timeoutMs int) ([]pollEvent, error) {
 		}
 		out = append(out, ev)
 	}
-	return out, nil
+	return dropWake(out, p.wake), nil
+}
+
+func (p *epollPoller) Wake() error {
+	if p == nil || p.wake == nil {
+		return nil
+	}
+	p.wake.poke()
+	return nil
 }
 
 func (p *epollPoller) Close() error {
+	if p.wake != nil {
+		p.wake.close()
+		p.wake = nil
+	}
 	return unix.Close(p.fd)
 }
