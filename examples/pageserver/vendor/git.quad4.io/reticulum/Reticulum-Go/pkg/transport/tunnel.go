@@ -420,7 +420,10 @@ func (t *Transport) handleTunnelSynthesize(data []byte, iface common.NetworkInte
 // strict Python `type(...) == float` check.
 func extCostFloat(v any) (float64, bool) {
 	f, ok := v.(float64)
-	return f, ok
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+		return 0, false
+	}
+	return f, true
 }
 
 func (t *Transport) handleTunnel(tunnelID []byte, iface TunnelInterface) {

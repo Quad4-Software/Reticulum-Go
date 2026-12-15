@@ -366,11 +366,10 @@ func (l *Link) dispatchOutgoingResourceRequests(plaintext []byte) {
 	if plaintext[0] == hashmapIsEmpty {
 		anchor := out.MapHashAt(0)
 		if len(anchor) == resource.MapHashLen {
-			if _, err := l.sendResourceHashmapUpdate(out, hashmapMDU, anchor, 0); err == nil {
-				l.outgoingMu.Lock()
-				l.outgoingReceiverMinPart = resource.HashmapEntriesPerSegment(hashmapMDU)
-				l.outgoingMu.Unlock()
-			}
+			// Match Python Resource.py:1066-1079: serve hashmap segment 0
+			// directly; receiver_min_part stays 0 until the receiver sends
+			// HASHMAP_IS_EXHAUSTED.
+			_ = l.sendResourceHashmapSegment(out, hashmapMDU, 0)
 		}
 		return
 	}
@@ -502,6 +501,12 @@ func (l *Link) sendResourceHashmapUpdate(out *resource.Resource, sdu int, anchor
 	if !ok {
 		return -1, nil
 	}
+	if err := l.sendResourceHashmapSegment(out, sdu, segment); err != nil {
+		return -1, err
+	}
+	return nextMin, nil
+}
+func (l *Link) sendResourceHashmapSegment(out *resource.Resource, sdu int, segment int) error {
 	hashmap := out.HashmapSegment(sdu, segment)
 	if len(hashmap) == 0 {
 		// Match Python Resource.request_hashed_data_maps (RNS 1.3.9).
@@ -509,15 +514,15 @@ func (l *Link) sendResourceHashmapUpdate(out *resource.Resource, sdu int, anchor
 			"resource_hash", debug.Hex(out.GetHash()))
 		out.Cancel()
 		l.signalOutgoingResourceComplete()
-		return -1, errors.New("empty hashmap update")
+		return errors.New("empty hashmap update")
 	}
 	update, err := msgpack.Marshal([]any{segment, hashmap})
 	if err != nil {
-		return -1, err
+		return err
 	}
 	payload := append(append([]byte{}, out.GetHash()...), update...)
 	if err := l.SendPacketWithContext(payload, packet.ContextResourceHMU); err != nil {
-		return -1, err
+		return err
 	}
 	debug.Log(
 		debug.DebugVerbose,
@@ -528,10 +533,8 @@ func (l *Link) sendResourceHashmapUpdate(out *resource.Resource, sdu int, anchor
 		segment,
 		"entries",
 		len(hashmap)/resource.MapHashLen,
-		"next_min_part",
-		nextMin,
 	)
-	return nextMin, nil
+	return nil
 }
 func selectRequestedPartIndexes(out *resource.Resource, reqHashes []byte, receiverMinPart int) []int {
 	if out == nil || len(reqHashes)%resource.MapHashLen != 0 {

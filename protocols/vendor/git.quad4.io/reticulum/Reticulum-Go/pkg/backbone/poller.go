@@ -3,11 +3,26 @@
 
 package backbone
 
+import "sync/atomic"
+
 const (
 	evRead = 1 << iota
 	evWrite
 	evHangup
 )
+
+// waitForever blocks inside poller.Wait until a descriptor is ready or Wake.
+// A short timeout parks the runtime sysmon thread on its fast poll and turns
+// one idle hub into about 1000 epoll_pwait calls per second.
+const waitForever = -1
+
+// pollWaitEntries counts entries into a kernel Wait. Idle-hub tests read it
+// to prove the loop is blocked rather than spinning on a short timeout.
+var pollWaitEntries atomic.Uint64
+
+func notePollWait() {
+	pollWaitEntries.Add(1)
+}
 
 type pollEvent struct {
 	fd     int
@@ -19,6 +34,8 @@ type poller interface {
 	Mod(fd int, events int) error
 	Del(fd int) error
 	Wait(timeoutMs int) ([]pollEvent, error)
+	// Wake unblocks a concurrent Wait so shutdown does not need a short timeout.
+	Wake() error
 	Close() error
 }
 

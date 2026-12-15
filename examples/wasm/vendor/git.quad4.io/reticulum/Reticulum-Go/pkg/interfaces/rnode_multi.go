@@ -463,8 +463,8 @@ func (m *RNodeMultiInterface) readLoop(port SerialPort) {
 			m.handleIOError(port, err)
 			return
 		}
-		if n == 0 {
-			time.Sleep(5 * time.Millisecond)
+		if n == 0 && !pauseZeroRead(m.done) {
+			return
 		}
 	}
 }

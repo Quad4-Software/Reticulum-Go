@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -25,8 +26,35 @@ const (
 )
 
 // Version is the rngit version string shown in page footers. The CLI stamps
-// it from the build version. Library users may set it before serving.
+// it from the build version. Library users may set it before serving. When
+// left at "dev", the footer falls back to the Reticulum-Go module version from
+// the build info.
 var Version = "dev"
+
+const modulePath = "git.quad4.io/reticulum/Reticulum-Go"
+
+func displayVersion() string {
+	if Version != "" && Version != "dev" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if info.Main.Path == modulePath && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			return info.Main.Version
+		}
+		for _, d := range info.Deps {
+			if d.Path != modulePath {
+				continue
+			}
+			if d.Replace != nil {
+				d = d.Replace
+			}
+			if d.Version != "" && d.Version != "(devel)" {
+				return d.Version
+			}
+		}
+	}
+	return "dev"
+}
 
 // tabWidth matches the Python format_tabs replacement width.
 const tabWidth = 3
@@ -194,7 +222,7 @@ func (n *Node) renderTemplate(pageContent, nav, name string, st time.Time) []byt
 		gen = "Generated in " + prettyTime(time.Since(st).Seconds())
 	}
 	out := strings.ReplaceAll(base, tplNodeName, n.cfg.NodeName)
-	out = strings.ReplaceAll(out, tplVersion, Version)
+	out = strings.ReplaceAll(out, tplVersion, displayVersion())
 	out = strings.ReplaceAll(out, tplNavigation, nav)
 	out = strings.ReplaceAll(out, tplGenTime, gen)
 	out = strings.ReplaceAll(out, tplPageContent, content)

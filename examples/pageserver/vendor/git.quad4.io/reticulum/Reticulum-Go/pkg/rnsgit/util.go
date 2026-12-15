@@ -186,6 +186,73 @@ func flushWriter(w io.Writer) {
 	}
 }
 
+// formatGitRefList prepares a remote-helper list body. When reportFormat is
+// set, the body starts with the :object-format keyword git reads before it
+// parses ids. A sha256 list is refused when the caller did not ask for the
+// format, because git would keep SHA-1 and truncate the ids.
+func formatGitRefList(text string, reportFormat bool) (string, error) {
+	algo, err := objectFormatFromRefList(text)
+	if err != nil {
+		return "", err
+	}
+	if algo == "sha256" && !reportFormat {
+		return "", fmt.Errorf("remote uses sha256 but object-format was not requested")
+	}
+	if !reportFormat {
+		return text, nil
+	}
+	if algo == "" {
+		algo = "sha1"
+	}
+	return ":object-format " + algo + "\n" + text, nil
+}
+
+// objectFormatFromRefList reports sha1 or sha256 from the hex ids in a
+// server ref list. Symbolic HEAD lines are ignored. An empty list has no
+// algorithm yet.
+func objectFormatFromRefList(text string) (string, error) {
+	var algo string
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		oid, _, ok := strings.Cut(line, " ")
+		if !ok || oid == "" {
+			continue
+		}
+		switch oid[0] {
+		case '@', '?', ':':
+			continue
+		}
+		got, err := gitHashAlgo(oid)
+		if err != nil {
+			return "", fmt.Errorf("remote ref list has an invalid object id")
+		}
+		if algo == "" {
+			algo = got
+			continue
+		}
+		if algo != got {
+			return "", fmt.Errorf("remote ref list mixes sha1 and sha256 object ids")
+		}
+	}
+	return algo, nil
+}
+
+func gitHashAlgo(oid string) (string, error) {
+	if len(oid) != 40 && len(oid) != 64 {
+		return "", fmt.Errorf("bad object id length")
+	}
+	if _, err := hex.DecodeString(oid); err != nil {
+		return "", err
+	}
+	if len(oid) == 64 {
+		return "sha256", nil
+	}
+	return "sha1", nil
+}
+
 // WriteGitListPayload writes a remote-helper list response and the required
 // terminating blank line (matches Python git-remote-rns).
 func WriteGitListPayload(w io.Writer, text string) {

@@ -72,7 +72,17 @@ func Main(args []string, opt Options) int {
 	if !ok {
 		if len(args) > 0 {
 			switch args[0] {
-			case "-h", "--help", "help":
+			case "-h", "--help":
+				printRootHelp(opt.Stdout)
+				return 0
+			case "help":
+				if len(args) >= 2 {
+					if _, _, known := resolveCommand("", []string{args[1]}); known {
+						return Main([]string{args[1], "--help"}, opt)
+					}
+					_, _ = fmt.Fprintln(opt.Stderr, errMsg(opt.Stderr, unknownCommandMsg(args[1])))
+					return 2
+				}
 				printRootHelp(opt.Stdout)
 				return 0
 			case "-v", "--version", "version":
@@ -88,7 +98,7 @@ func Main(args []string, opt Options) int {
 			}
 			return opt.RunDaemon(args)
 		}
-		_, _ = fmt.Fprintf(opt.Stderr, "%s\n\n", errMsg(opt.Stderr, fmt.Sprintf("unknown command %q", args[0])))
+		_, _ = fmt.Fprintf(opt.Stderr, "%s\n\n", errMsg(opt.Stderr, unknownCommandMsg(args[0])))
 		printRootHelp(opt.Stderr)
 		return 2
 	}
@@ -286,4 +296,63 @@ func printRootHelp(w io.Writer) {
 	_, _ = fmt.Fprintln(w)
 	helpNote(w, "Legacy tool names (rgostatus, rgoid, rgoprobe, rgopath, rgocp, rgox, rnx, rgosh, rgoslow, rgospeed, rgodump, rgosnap, rgozen) work as subcommands or when the binary is installed under those names (symlinks).")
 	helpNote(w, "Configuration defaults to ~/.reticulum-go/config.")
+}
+
+// rootCommandNames lists every subcommand for suggestion matching.
+var rootCommandNames = []string{
+	CmdDaemon, CmdStatus, CmdID, CmdProbe, CmdPath, CmdCP, CmdX, CmdSH,
+	CmdPageserver, CmdDebug, CmdSlow, CmdSelfCheck, CmdSpeedtest, CmdDump,
+	CmdSnapshot, CmdZen, CmdGit, CmdCompletion,
+}
+
+// unknownCommandMsg formats an unknown-command error with a "did you mean"
+// hint when the input is a close edit-distance match to a real subcommand.
+func unknownCommandMsg(input string) string {
+	if sug := suggestCommand(input); sug != "" {
+		return fmt.Sprintf("unknown command %q (did you mean %q?)", input, sug)
+	}
+	return fmt.Sprintf("unknown command %q", input)
+}
+
+// suggestCommand returns the closest root command within Levenshtein
+// distance 2 of input, or "" when nothing is close.
+func suggestCommand(input string) string {
+	best := ""
+	bestDist := 3
+	for _, name := range rootCommandNames {
+		if d := levenshtein(input, name); d < bestDist {
+			best, bestDist = name, d
+		}
+	}
+	return best
+}
+
+func levenshtein(a, b string) int {
+	if a == b {
+		return 0
+	}
+	la, lb := len(a), len(b)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	cur := make([]int, lb+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		cur[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, min(cur[j-1]+1, prev[j-1]+cost))
+		}
+		prev, cur = cur, prev
+	}
+	return prev[lb]
 }

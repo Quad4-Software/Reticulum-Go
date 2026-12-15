@@ -61,9 +61,11 @@ func RememberRatchet(destHash, ratchet []byte) {
 	entry := knownRatchets[key]
 	ratchetPersistLock.Unlock()
 
-	debug.Log(debug.DebugTrace, "Remembering ratchet",
-		"ratchet_id", hex.EncodeToString(TruncatedHash(ratchet)[:NameHashLength/8]),
-		"destination", hex.EncodeToString(destHash))
+	if debug.Enabled(debug.DebugTrace) {
+		debug.Log(debug.DebugTrace, "Remembering ratchet",
+			"ratchet_id", hex.EncodeToString(TruncatedHash(ratchet)[:NameHashLength/8]),
+			"destination", hex.EncodeToString(destHash))
+	}
 
 	if knownPersistMemory.Load() || knownPersistDisabled.Load() {
 		return
@@ -114,7 +116,9 @@ func CopyRatchet(destHash, dst []byte) int {
 
 	loaded := loadKnownRatchetFromDisk(destHash)
 	if loaded == nil {
-		debug.Log(debug.DebugTrace, "Could not load ratchet", "destination", hex.EncodeToString(destHash))
+		if debug.Enabled(debug.DebugTrace) {
+			debug.Log(debug.DebugTrace, "Could not load ratchet", "destination", hex.EncodeToString(destHash))
+		}
 		return 0
 	}
 	return copy(dst, loaded)

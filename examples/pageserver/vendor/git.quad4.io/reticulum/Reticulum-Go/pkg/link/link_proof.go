@@ -303,41 +303,48 @@ func (l *Link) validateLinkProofLocked(pkt *packet.Packet, networkIface common.N
 		}
 	}
 
-	if len(pkt.Data) < identity.SigLength/8+KeySize {
+	sigLen := identity.SigLength / 8
+	if len(pkt.Data) != sigLen+KeySize && len(pkt.Data) != sigLen+KeySize+LinkMTUSize {
 		incProofFail(networkIface)
-		return errors.New("link proof data too short")
+		return errors.New("link proof data has invalid length")
 	}
 
-	signature := pkt.Data[0 : identity.SigLength/8]
-	peerPub := pkt.Data[identity.SigLength/8 : identity.SigLength/8+KeySize]
+	signature := pkt.Data[0:sigLen]
+	peerPub := pkt.Data[sigLen : sigLen+KeySize]
 
-	signalling := []byte{0, 0, 0}
-	if len(pkt.Data) >= identity.SigLength/8+KeySize+LinkMTUSize {
-		signalling = pkt.Data[identity.SigLength/8+KeySize : identity.SigLength/8+KeySize+LinkMTUSize]
-		mtu := (int(signalling[0]&0x1F) << 16) | (int(signalling[1]) << 8) | int(signalling[2])
-		mode := (signalling[0] & ModeByteMask) >> 5
-		l.mtu = mtu
-		l.mode = mode
-		debug.Log(debug.DebugVerbose, "Link proof includes MTU", "mtu", mtu, "mode", mode)
+	var signalling []byte
+	var proofMTU int
+	hasSignalling := len(pkt.Data) == sigLen+KeySize+LinkMTUSize
+	if hasSignalling {
+		signalling = pkt.Data[sigLen+KeySize : sigLen+KeySize+LinkMTUSize]
+		proofMTU = (int(signalling[0]&0x1F) << 16) | (int(signalling[1]) << 8) | int(signalling[2])
+		proofMode := (signalling[0] & ModeByteMask) >> 5
+		// Match Python Link.py:484: a proof advertising a different link
+		// mode than the pending link is rejected outright.
+		if proofMode != l.mode {
+			incProofFail(networkIface)
+			return fmt.Errorf("link proof mode mismatch: got %d want %d", proofMode, l.mode)
+		}
+		debug.Log(debug.DebugVerbose, "Link proof includes MTU", "mtu", proofMTU, "mode", proofMode)
 	}
 
-	l.peerPub = append([]byte(nil), peerPub...)
+	var peerSigPub []byte
 	if l.destination != nil && l.destination.GetIdentity() != nil {
 		destIdent := l.destination.GetIdentity()
 		pubKey := destIdent.GetPublicKey()
 		if len(pubKey) >= ECPubSize {
-			l.peerSigPub = append([]byte(nil), pubKey[KeySize:ECPubSize]...)
+			peerSigPub = pubKey[KeySize:ECPubSize]
 		}
 	}
 
-	signedData := make([]byte, 0, len(l.linkID)+KeySize+len(l.peerSigPub)+len(signalling))
+	signedData := make([]byte, 0, len(l.linkID)+KeySize+len(peerSigPub)+len(signalling))
 	signedData = append(signedData, l.linkID...)
 	signedData = append(signedData, peerPub...)
-	signedData = append(signedData, l.peerSigPub...)
+	signedData = append(signedData, peerSigPub...)
 	signedData = append(signedData, signalling...)
 
 	first32Len := min(len(signedData), 32)
-	debug.Log(debug.DebugVerbose, "Constructed signed data for validation", "link_id", debug.Hex(l.linkID[:8]), "peer_pub", debug.Hex(peerPub[:8]), "peer_sig_pub", debug.Hex(l.peerSigPub[:8]), "signalling", debug.Hex(signalling), "signed_data_len", len(signedData), "signed_data_first32", debug.Hex(signedData[:first32Len]))
+	debug.Log(debug.DebugVerbose, "Constructed signed data for validation", "link_id", debug.Hex(l.linkID[:8]), "peer_pub", debug.Hex(peerPub[:8]), "peer_sig_pub", debug.Hex(peerSigPub[:min(len(peerSigPub), 8)]), "signalling", debug.Hex(signalling), "signed_data_len", len(signedData), "signed_data_first32", debug.Hex(signedData[:first32Len]))
 
 	if l.destination == nil || l.destination.GetIdentity() == nil {
 		l.markInitiatorEstablishmentFailedLocked()
@@ -350,6 +357,14 @@ func (l *Link) validateLinkProofLocked(pkt *packet.Packet, networkIface common.N
 		return errors.New("link proof signature validation failed")
 	}
 	debug.Log(debug.DebugVerbose, "Link proof signature validated successfully", "link_id", debug.Hex(l.linkID[:8]))
+
+	// Signature verified: commit peer keys and negotiated MTU. Mutating
+	// before Verify would let a forged proof corrupt the pending link.
+	l.peerPub = append([]byte(nil), peerPub...)
+	l.peerSigPub = append([]byte(nil), peerSigPub...)
+	if hasSignalling {
+		l.mtu = proofMTU
+	}
 
 	if err := l.performHandshakeLocked(); err != nil {
 		l.markInitiatorEstablishmentFailedLocked()

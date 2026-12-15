@@ -1,9 +1,9 @@
 # Pinned actions (bump tag and SHA together when upgrading):
 #   actions/checkout@v7.0.1            3d3c42e5aac5ba805825da76410c181273ba90b1
 #   dorny/paths-filter@v4.0.3          ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
-#   actions/setup-node@v7.1.0          949feb2413d6458794dcd2491c4babbbce0c15c1
+#   actions/setup-node@v7.2.0          8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
 #   actions/setup-java@v6.3.0          d1374f8ac74474200d16ef8ecee22c7ae7a51880
-#   vmactions/freebsd-vm@v1.6.0        811efaaac0668df8bfb8308c3ec997b5ab50037b
+#   vmactions/freebsd-vm@v1.6.1        ce0e1b31d546d0c27ad43c9ec18f10bca2487915
 #   vmactions/openbsd-vm@v1.4.9        f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
 #   vmactions/netbsd-vm@v1.5.3         5957cf330aef2e6ddc63c604364c99ce2e02b91d
 #   vmactions/haiku-vm@v1.1.6          4d49d1f4d8c265fe5b27c41aa98b7153255d9d4c
@@ -104,7 +104,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -327,7 +327,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -376,7 +376,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -431,7 +431,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -470,7 +470,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -527,7 +527,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit only: live interop dials arbitrary public Reticulum peers
           # discovered via directory.rns.recipes. Endpoints are not enumerable.
@@ -569,7 +569,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -619,7 +619,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit on Windows: schannel revocation checks hit CA CRL/OCSP
           # endpoints that vary by issuer and cannot be statically listed.
@@ -663,7 +663,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit only: the guest VM's egress is NAT'd through qemu on the host,
           # so per-domain allowlisting cannot see the real destinations.
@@ -674,7 +674,7 @@ jobs:
           persist-credentials: false
 
       - name: Run FreeBSD VM tests
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: "14.3"
           usesh: true
@@ -701,7 +701,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit only: the guest VM's egress is NAT'd through qemu on the host,
           # so per-domain allowlisting cannot see the real destinations.
@@ -739,7 +739,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit only: the guest VM's egress is NAT'd through qemu on the host,
           # so per-domain allowlisting cannot see the real destinations.
@@ -779,7 +779,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # audit only: the guest VM's egress is NAT'd through qemu on the host,
           # so per-domain allowlisting cannot see the real destinations.
@@ -849,7 +849,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -901,7 +901,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -925,7 +925,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -958,7 +958,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -991,7 +991,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1024,7 +1024,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1054,7 +1054,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1086,7 +1086,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1121,7 +1121,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1154,7 +1154,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1190,7 +1190,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1231,7 +1231,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1261,7 +1261,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1308,7 +1308,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1346,7 +1346,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1363,7 +1363,7 @@ jobs:
 
       - name: Set up Node.js
         if: matrix.suite == 'wasm'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "${{ env.CI_NODE_MAJOR }}"
           package-manager-cache: false
@@ -1410,7 +1410,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1451,7 +1451,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1509,7 +1509,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1562,7 +1562,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1633,7 +1633,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -1663,7 +1663,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}

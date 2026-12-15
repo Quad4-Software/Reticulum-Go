@@ -360,6 +360,15 @@ func (t *Transport) forwardTransportPacket(pkt *packet.Packet, raw []byte, sourc
 		return true
 	}
 
+	// The reverse-table key is the packet's own truncated hash. stripHeaderType2
+	// and rewriteHopsInPlace mutate raw in place, and pkt.Raw aliases it, so
+	// capture the hash before the rewrite or the entry is keyed on the
+	// rewritten (or truncated) bytes and proofs can never match.
+	var revHash []byte
+	if pkt.PacketType != packet.PacketTypeLinkReq && pkt.PacketType != packet.PacketTypeAnnounce {
+		revHash = append([]byte(nil), pkt.TruncatedHash()...)
+	}
+
 	var out []byte
 	var err error
 	switch {
@@ -380,7 +389,7 @@ func (t *Transport) forwardTransportPacket(pkt *packet.Packet, raw []byte, sourc
 		out = clampRelayedLinkRequestMTU(out, pkt, sourceIface, path.Interface)
 		t.recordLinkRelay(out, sourceIface, path, int(newHops))
 	} else if pkt.PacketType != packet.PacketTypeAnnounce {
-		t.recordReverseEntry(pkt, sourceIface, path.Interface)
+		t.recordReverseHash(revHash, sourceIface, path.Interface)
 	}
 
 	if debug.Enabled(debug.DebugVerbose) {
@@ -885,15 +894,29 @@ func (t *Transport) queueDiscoveryPathRequest(destHash, tag, ext []byte, exclude
 }
 
 func (t *Transport) drainDiscoveryPRs() {
-	defer t.discoveryDraining.Store(false)
+	// discoveryDraining must be cleared while holding pendingDiscoveryPRMu:
+	// clearing it unlocked lets an enqueue see draining==true while this
+	// goroutine is between the final unlock and the deferred store,
+	// permanently stalling the queue (no new drainer is ever started).
+	clearDraining := func() {
+		t.pendingDiscoveryPRMu.Lock()
+		if len(t.pendingDiscoveryPRs) == 0 {
+			t.pendingDiscoveryPRs = nil
+		}
+		t.discoveryDraining.Store(false)
+		t.pendingDiscoveryPRMu.Unlock()
+	}
 	for {
 		select {
 		case <-t.done:
+			clearDraining()
 			return
 		default:
 		}
 		t.pendingDiscoveryPRMu.Lock()
 		if len(t.pendingDiscoveryPRs) == 0 {
+			t.pendingDiscoveryPRs = nil
+			t.discoveryDraining.Store(false)
 			t.pendingDiscoveryPRMu.Unlock()
 			return
 		}
@@ -905,6 +928,7 @@ func (t *Transport) drainDiscoveryPRs() {
 		t.rebroadcastPathRequest(entry.destHash, nil, entry.tag, entry.ext, entry.exclude)
 		select {
 		case <-t.done:
+			clearDraining()
 			return
 		case <-time.After(discoveryPRTxThrottle):
 		}

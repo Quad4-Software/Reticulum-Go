@@ -240,6 +240,9 @@ func (pi *PipeInterface) readLoop() {
 				pi.handleProcessExit()
 				return
 			}
+			if !pauseZeroRead(done) {
+				return
+			}
 			continue
 		}
 		decoder.feed(buffer[:n])

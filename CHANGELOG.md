@@ -14,9 +14,12 @@
 - Resource callbacks run outside the resource lock, so a callback that calls GetStatus or GetProgress no longer deadlocks. `ResourceAdvertisement.Pack` no longer panics on an out-of-range segment.
 - The discovery path request queue could stall after the drain goroutine exited. Shared-instance Unix client names could collide under concurrent accepts.
 - `destinationHashFromRaw` returned the transport id instead of the destination hash for HeaderType2 frames. Tunnel synthesis rejects NaN, infinite, and negative stamp costs. `CostToFP(+Inf)` returned 0 and `TargetFromFP` could panic on out-of-range input.
+- The backbone I/O hub no longer polls every millisecond on a node with no backbone or local socket. The event loop starts when the first stream is registered and then blocks until I/O or shutdown. Announce forwarding stays on its 25 ms cadence only while a forward or an interface announce queue is pending. Empty reads and accept errors wait instead of spinning.
 
 ### Changed
 
+- govulncheck v1.11.0 reports no known vulnerabilities in pkg, cmd, internal, or tests. Go stays at 1.27.5, the current stable release. Dependencies move to x/crypto v0.61.0, x/net v0.65.0, x/sys v0.51.0, x/term v0.49.0, x/mod v0.44.0, and x/text v0.45.0. govulncheck is v1.11.0 and nfpm is v2.49.2. Task 3.55.0, revive v1.17.1, staticcheck v0.8.2, gosec v2.30.0, and Trivy 0.77.0 are already current.
+- GitHub Actions pins move to setup-go v7.1.0, setup-node v7.2.0, dependency-review-action v5.0.1, harden-runner v2.24.0, action-semantic-pull-request v6.1.4, freebsd-vm v1.6.1, scorecard-action v2.6.0, and codeql-action v4.39.7. Protocols workflows move checkout to v7.0.1, upload-artifact to v7.0.2, download-artifact to v8.0.2, and zizmor-action to v0.9.2. Pins stay full commit SHAs.
 - HKDF-SHA256 derivation allocates nothing, and stamp value and validity checks allocate nothing. IFAC mask/unmask drops from 24 to 9 allocations per packet, and a Backbone send with IFAC from 28 to 13.
 - `reticulum-go help <command>` prints that command's help. A mistyped command prints a "did you mean" suggestion. A config value that does not parse as a boolean, integer, or number logs a warning with the value and keeps the default.
 

@@ -292,15 +292,17 @@ func (si *SerialInterface) readLoop() {
 			return
 		}
 		if n == 0 {
+			timer := time.NewTimer(si.opts.FrameIdle)
 			select {
 			case <-done:
+				timer.Stop()
 				return
-			case <-idle.C:
+			case <-timer.C:
 				if decoder.dropPartial() {
 					si.Stats.FramingErrors.Add(1)
 				}
+				drainTimer(idle)
 				idle.Reset(si.opts.FrameIdle)
-			case <-time.After(10 * time.Millisecond):
 			}
 		}
 	}

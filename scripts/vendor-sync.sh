@@ -46,13 +46,13 @@ require (
 	git.quad4.io/libraries/msgpack/v5 v5.9.3
 	git.quad4.io/libraries/pbt v1.0.3
 	github.com/landlock-lsm/go-landlock v0.11.2
-	golang.org/x/crypto v0.60.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
 	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 )
 
 replace (
@@ -77,8 +77,8 @@ require (
 	git.quad4.io/libraries/msgpack/v5 v5.9.3 // indirect
 	git.quad4.io/libraries/pbt v1.0.3 // indirect
 	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 )
 
 replace (
@@ -103,8 +103,8 @@ require (
 	git.quad4.io/libraries/msgpack/v5 v5.9.3 // indirect
 	git.quad4.io/libraries/pbt v1.0.3 // indirect
 	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 )
 
 replace (

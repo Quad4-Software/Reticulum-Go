@@ -77,7 +77,8 @@ func (n *Node) pageRoutes() []struct {
 }
 
 // startPageNode creates the nomadnetwork.node destination and registers all
-// page and file routes. Called from Start when serve_nomadnet is enabled.
+// page and file routes. Start calls this before the initial announce so the
+// page node goes out with it. The next periodic tick can be hours away.
 func (n *Node) startPageNode() error {
 	if n.n == nil {
 		return fmt.Errorf("transport not ready")

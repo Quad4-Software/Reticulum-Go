@@ -345,6 +345,9 @@ func (tc *TCPClientInterface) readLoop() {
 				}
 				return
 			}
+			if !pauseZeroRead(done) {
+				return
+			}
 			continue
 		}
 		feed(buffer[:n])
@@ -872,6 +875,9 @@ func (ts *TCPServerInterface) readFramedLoop(conn net.Conn) {
 			if err != nil {
 				return
 			}
+			if !pauseZeroRead(done) {
+				return
+			}
 			continue
 		}
 		feed(buf[:n])
@@ -1071,6 +1077,7 @@ func (c *TCPServerClientInterface) readLoop() {
 			if err != nil {
 				break
 			}
+			pauseZeroRead(nil)
 			continue
 		}
 		feed(buf[:n])
@@ -1167,6 +1174,27 @@ func (c *TCPServerClientInterface) Send(data []byte, address string) error {
 	}
 	c.updateBandwidthStats(uint64(len(masked)))
 	return nil
+}
+
+// zeroReadBackoff is the pause after a stream Read returns no bytes and no
+// error. Blocking readers almost never do that. A tight retry would spin.
+const zeroReadBackoff = 50 * time.Millisecond
+
+// pauseZeroRead reports whether the caller should read again. False means done
+// closed during the wait.
+func pauseZeroRead(done <-chan struct{}) bool {
+	timer := time.NewTimer(zeroReadBackoff)
+	defer timer.Stop()
+	if done == nil {
+		<-timer.C
+		return true
+	}
+	select {
+	case <-done:
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func (c *TCPServerClientInterface) Detach() {

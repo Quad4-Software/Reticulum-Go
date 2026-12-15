@@ -5,6 +5,7 @@ package i2p
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -106,12 +107,15 @@ func (t *ClientTunnel) acceptLoop(ctx context.Context, destB64 string) {
 		}
 		conn, err := t.listener.Accept()
 		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
-			default:
-				continue
+			case <-time.After(100 * time.Millisecond):
 			}
+			continue
 		}
 		go t.handleClient(ctx, conn, destB64)
 	}

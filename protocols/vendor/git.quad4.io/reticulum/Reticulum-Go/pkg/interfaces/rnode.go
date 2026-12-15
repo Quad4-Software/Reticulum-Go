@@ -481,8 +481,8 @@ func (r *RNodeInterface) readLoop(port SerialPort) {
 			r.handleIOError(port, err)
 			return
 		}
-		if n == 0 {
-			time.Sleep(5 * time.Millisecond)
+		if n == 0 && !pauseZeroRead(r.done) {
+			return
 		}
 	}
 }

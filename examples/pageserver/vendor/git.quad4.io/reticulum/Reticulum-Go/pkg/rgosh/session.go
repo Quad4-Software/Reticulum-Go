@@ -893,7 +893,7 @@ func sendRetryReady(ctx context.Context, sender Sender, msg Message) error {
 		select {
 		case <-waitCtx.Done():
 			return waitCtx.Err()
-		case <-time.After(time.Millisecond):
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
 }

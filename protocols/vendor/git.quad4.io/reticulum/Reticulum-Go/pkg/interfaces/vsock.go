@@ -418,12 +418,12 @@ func (vs *VSOCKServerInterface) acceptLoop(ln net.Listener) {
 			if !online {
 				return
 			}
+			debug.Log(debug.DebugVerbose, "VSOCK accept error", "name", vs.Name, "error", err)
 			select {
 			case <-done:
 				return
-			default:
+			case <-time.After(100 * time.Millisecond):
 			}
-			debug.Log(debug.DebugVerbose, "VSOCK accept error", "name", vs.Name, "error", err)
 			continue
 		}
 		d, release := protect.AdmitConn(vs.Name)

@@ -22,4 +22,5 @@ func (p *goPoller) Wait(int) ([]pollEvent, error) {
 		return nil, nil
 	}
 }
+func (p *goPoller) Wake() error  { return nil }
 func (p *goPoller) Close() error { return nil }

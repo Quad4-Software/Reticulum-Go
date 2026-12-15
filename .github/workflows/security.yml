@@ -75,13 +75,13 @@ jobs:
             task: scan
           - scanner: govulncheck
             setup: setup-govulncheck.sh
-            version: v1.10.0
+            version: v1.11.0
             task: vulncheck
 
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -117,7 +117,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -152,7 +152,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}

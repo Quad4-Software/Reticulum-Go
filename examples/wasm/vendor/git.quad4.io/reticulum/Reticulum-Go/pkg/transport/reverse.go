@@ -208,6 +208,16 @@ func (t *Transport) recordReverseEntry(pkt *packet.Packet, recvIface, outIface c
 	if len(th) == 0 {
 		return
 	}
+	t.recordReverseHash(th, recvIface, outIface)
+}
+
+// recordReverseHash records a reverse entry for an already-computed
+// truncated hash. Relay paths that rewrite pkt.Raw in place must snapshot
+// the hash before mutating and call this directly.
+func (t *Transport) recordReverseHash(th []byte, recvIface, outIface common.NetworkInterface) {
+	if t == nil || t.reverseTable == nil || len(th) == 0 || recvIface == nil || outIface == nil {
+		return
+	}
 	t.reverseTable.put(th, &ReverseEntry{
 		ReceivedIface: recvIface,
 		OutboundIface: outIface,
@@ -249,7 +259,10 @@ func (t *Transport) forwardReverseProof(pkt *packet.Packet, iface common.Network
 	if popped, ok := t.reverseTable.pop(dest); !ok || popped != entry {
 		return true
 	}
-	out := rewriteHopsOnly(pkt.Raw, pkt.Hops)
+	// Account inbound hops on the receiving interface (wire+1 except
+	// local-client ifaces), same as the forward relay path in lrproof.go.
+	accounted := AccountInboundHops(pkt.Hops, iface)
+	out := rewriteHopsOnly(pkt.Raw, accounted)
 	debug.Log(debug.DebugInfo, "Transporting receipt proof via reverse table",
 		"dest_hash", debug.Hex(dest),
 		"out_iface", entry.ReceivedIface.GetName())

@@ -99,7 +99,12 @@ func (ra *ResourceAdvertisement) Pack(segment int, linkMDU int) ([]byte, error) 
 	hashmapStart := segment * hashmapMaxLen
 	hashmapEnd := min(hashmapStart+hashmapMaxLen, len(ra.Hashmap)/MapHashLen)
 
-	hashmap := ra.Hashmap[hashmapStart*MapHashLen : hashmapEnd*MapHashLen]
+	var hashmap []byte
+	if segment < 0 || hashmapStart >= len(ra.Hashmap)/MapHashLen {
+		hashmap = []byte{}
+	} else {
+		hashmap = ra.Hashmap[hashmapStart*MapHashLen : hashmapEnd*MapHashLen]
+	}
 
 	dict := map[string]any{
 		"t": packInt64Compact(ra.TransferSize),

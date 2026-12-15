@@ -154,6 +154,11 @@ func (ls *LocalServerInterface) acceptLoop(ln net.Listener, done <-chan struct{}
 				return
 			}
 			debug.Log(debug.DebugError, "Local shared instance accept error", "error", err)
+			select {
+			case <-done:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
 			continue
 		}
 		d, release := protect.AdmitConn(ls.Name)
@@ -167,7 +172,7 @@ func (ls *LocalServerInterface) acceptLoop(ln net.Listener, done <-chan struct{}
 	}
 }
 
-func localSpawnedClientName(conn net.Conn, ls *LocalServerInterface) string {
+func localSpawnedClientName(conn net.Conn, ls *LocalServerInterface, idx int) string {
 	if tcpAddr, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
 		return strconv.Itoa(tcpAddr.Port)
 	}
@@ -176,7 +181,6 @@ func localSpawnedClientName(conn net.Conn, ls *LocalServerInterface) string {
 		if path == "" {
 			path = "default"
 		}
-		idx := int(ls.clients.Load())
 		return fmt.Sprintf("%d@rns/%s", idx, path)
 	}
 	if conn.RemoteAddr() != nil {
@@ -185,14 +189,17 @@ func localSpawnedClientName(conn net.Conn, ls *LocalServerInterface) string {
 		}
 	}
 	if ls != nil {
-		return fmt.Sprintf("client-%d", ls.clients.Load())
+		return fmt.Sprintf("client-%d", idx)
 	}
 	return "client"
 }
 
 func (ls *LocalServerInterface) handleConnection(conn net.Conn) {
-	name := localSpawnedClientName(conn, ls)
-	ls.clients.Add(1)
+	// Allocate the client index atomically: reading clients.Load() for the
+	// name and adding later races with concurrent accepts and produces
+	// duplicate names.
+	idx := int(ls.clients.Add(1) - 1)
+	name := localSpawnedClientName(conn, ls, idx)
 	ls.liveClients.Add(1)
 	client := newLocalClientFromConn(name, conn, ls, true)
 	client.Out = ls.Out
@@ -492,6 +499,9 @@ func (lc *LocalClientInterface) runHDLCLoop(onFrame func([]byte)) {
 		if n == 0 {
 			if err != nil {
 				lc.handleDisconnect()
+				return
+			}
+			if !pauseZeroRead(done) {
 				return
 			}
 			continue

@@ -27,7 +27,9 @@ const PathRequestGrace = 400 * time.Millisecond
 const announceTableCheckInterval = 250 * time.Millisecond
 
 // announceForwardCheckInterval is how often delayed announce rebroadcasts are
-// drained. Must stay well below sim/line hop budgets (pathfinder delay can be 0).
+// drained while a forward job or an interface announce queue is pending.
+// Idle transports leave the timer stopped. The interval stays well below
+// sim and line hop budgets because pathfinder delay can be 0.
 const announceForwardCheckInterval = 25 * time.Millisecond
 
 // cachedAnnounce holds the wire fields needed to rebuild an announce

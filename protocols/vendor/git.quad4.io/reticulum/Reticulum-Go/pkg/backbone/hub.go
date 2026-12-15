@@ -45,8 +45,13 @@ type Hub struct {
 	stop         chan struct{}
 	stopOnce     sync.Once
 	shutdownOnce sync.Once
+	loopOnce     sync.Once
 	wg           sync.WaitGroup
 }
+
+// pollRetryBackoff is the pause after a kernel poll error. The happy path
+// blocks in Wait, so this only runs when the poller itself fails.
+const pollRetryBackoff = 50 * time.Millisecond
 
 func newHub(backend Backend) (*Hub, error) {
 	p, err := newPoller(backend)
@@ -60,11 +65,22 @@ func newHub(backend Backend) (*Hub, error) {
 		streams: make(map[int]*Stream),
 		stop:    make(chan struct{}),
 	}
-	if !h.goMode {
-		h.wg.Add(1)
-		go h.loop()
-	}
 	return h, nil
+}
+
+// ensurePollLoop starts the kernel event loop on the first registered stream.
+// A node with no backbone or local socket never enters Wait, and an idle
+// stream blocks there until I/O or shutdown instead of polling every millisecond.
+func (h *Hub) ensurePollLoop() {
+	if h == nil || h.goMode {
+		return
+	}
+	h.loopOnce.Do(func() {
+		if !h.beginWorker() {
+			return
+		}
+		go h.loop()
+	})
 }
 
 // Backend reports the active multiplexer implementation.
@@ -100,13 +116,20 @@ func (h *Hub) removeAcceptListener(ln net.Listener) {
 	}
 }
 
-func (h *Hub) errIfClosed() error {
+func (h *Hub) stopped() bool {
 	select {
 	case <-h.stop:
-		return fmt.Errorf("backbone hub closed")
+		return true
 	default:
-		return nil
+		return false
 	}
+}
+
+func (h *Hub) errIfClosed() error {
+	if h.stopped() {
+		return fmt.Errorf("backbone hub closed")
+	}
+	return nil
 }
 
 func (h *Hub) beginWorker() bool {
@@ -200,6 +223,11 @@ func (h *Hub) RegisterStream(conn net.Conn, mtu int, onFrame func([]byte), onClo
 		delete(h.streams, fd)
 		h.mu.Unlock()
 		return nil, fmt.Errorf("register stream fd %d: %w", fd, err)
+	}
+	h.ensurePollLoop()
+	if err := h.errIfClosed(); err != nil {
+		h.removeStream(fd)
+		return nil, err
 	}
 	return s, nil
 }
@@ -339,6 +367,9 @@ func (h *Hub) removeStream(fd int) {
 func (h *Hub) Close() {
 	h.shutdownOnce.Do(func() {
 		h.stopOnce.Do(func() { close(h.stop) })
+		if h.poller != nil {
+			_ = h.poller.Wake()
+		}
 		h.closeAllAcceptListeners()
 		h.closeAllStreams()
 		h.wg.Wait()
@@ -376,23 +407,23 @@ func (h *Hub) loop() {
 	defer h.wg.Done()
 	readBuf := make([]byte, streamReadSize(0))
 	for {
-		select {
-		case <-h.stop:
-			return
-		default:
-		}
-		if h.poller == nil {
+		if h.stopped() || h.poller == nil {
 			return
 		}
-		events, err := h.poller.Wait(1)
+		events, err := h.poller.Wait(waitForever)
+		if h.stopped() {
+			return
+		}
 		if err != nil {
+			debug.Log(debug.DebugError, "backbone poll", "error", err)
+			timer := time.NewTimer(pollRetryBackoff)
 			select {
 			case <-h.stop:
+				timer.Stop()
 				return
-			default:
-				debug.Log(debug.DebugError, "backbone poll", "error", err)
-				continue
+			case <-timer.C:
 			}
+			continue
 		}
 		for _, ev := range events {
 			if ev.events&evHangup != 0 {
