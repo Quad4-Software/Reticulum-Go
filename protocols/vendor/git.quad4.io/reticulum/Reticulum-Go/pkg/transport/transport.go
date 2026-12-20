@@ -3112,6 +3112,12 @@ func announceHops(data []byte) byte {
 }
 
 func (t *Transport) transmitOrQueueAnnounce(outIface common.NetworkInterface, name string, data []byte, dest []byte) error {
+	// Python Transport._outbound never considers interfaces with OUT false.
+	// Without this gate a receive-only interface (outgoing = no, or a
+	// spawned-mode listener) hoards announces on a queue nothing can drain.
+	if !AllowsOutgoing(outIface) {
+		return nil
+	}
 	hops := announceHops(data)
 	if hops > 0 {
 		if q, ok := outIface.(interfaces.OutgoingAnnounceQueue); ok {
@@ -3143,15 +3149,20 @@ func (t *Transport) processInterfaceAnnounceQueues() {
 		if !ok {
 			continue
 		}
-		raw, ready := q.NextOutgoingAnnounce()
-		if !ready {
-			continue
+		// Pop until the cap window blocks further sends. One entry per tick
+		// would drain at most 40 Hz while the cap can allow a much faster
+		// pace on high-bitrate interfaces.
+		for {
+			raw, ready := q.NextOutgoingAnnounce()
+			if !ready {
+				break
+			}
+			if err := sendOnInterface(e.iface, raw, ""); err != nil {
+				debug.Log(debug.DebugAll, "Failed to send queued announce", "name", e.name, "error", err)
+				break
+			}
+			announceSent(e.iface, len(raw))
 		}
-		if err := sendOnInterface(e.iface, raw, ""); err != nil {
-			debug.Log(debug.DebugAll, "Failed to send queued announce", "name", e.name, "error", err)
-			continue
-		}
-		announceSent(e.iface, len(raw))
 	}
 }
 

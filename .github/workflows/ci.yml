@@ -446,7 +446,7 @@ jobs:
           go_version: ${{ env.CI_GO_VERSION }}
           task_version: ${{ env.CI_TASK_VERSION }}
       - name: Install goreleaser
-        run: sh scripts/ci/setup-goreleaser.sh "${CI_GORELEASER_VERSION:-v2.20.5}"
+        run: sh scripts/ci/setup-goreleaser.sh "${CI_GORELEASER_VERSION:-v2.20.6}"
       - name: Goreleaser check
         run: goreleaser check
       - name: Goreleaser snapshot build

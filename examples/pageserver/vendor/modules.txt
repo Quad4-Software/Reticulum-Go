@@ -123,7 +123,7 @@ github.com/remyoudompheng/bigfft
 ## explicit; go 1.25.0
 go.bug.st/serial
 go.bug.st/serial/unixutils
-# golang.org/x/crypto v0.61.0
+# golang.org/x/crypto v0.62.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/argon2
 golang.org/x/crypto/blake2b

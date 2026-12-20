@@ -155,6 +155,7 @@ func NewQUICClientInterfaceWithRetries(name, targetHost string, targetPort int, 
 		txFrame:           make([]byte, 0, DefaultMTU*2+4),
 	}
 	qc.MTU = DefaultMTU
+	qc.Bitrate = BitrateGuess
 	qc.initReconnectDriver()
 	if enabled {
 		qc.startReconnect()
@@ -458,6 +459,7 @@ func NewQUICServerInterface(name, bindAddr string, bindPort int, opts QUICServer
 		txFrame:       make([]byte, 0, DefaultMTU*2+4),
 	}
 	qs.MTU = DefaultMTU
+	qs.Bitrate = BitrateGuess
 	return qs, nil
 }
 
@@ -670,9 +672,9 @@ func (qs *QUICServerInterface) ProcessOutgoing(data []byte) error {
 		conns = append(conns, c)
 	}
 	qs.Mutex.Unlock()
-	if len(conns) == 0 {
-		return fmt.Errorf("no QUIC sessions")
-	}
+	// Fan-out to zero sessions is a no-op, matching TCPServerInterface and
+	// Python process_outgoing. A listening server with no connected peers is
+	// a normal state, not a send error.
 	var lastErr error
 	for _, c := range conns {
 		if _, err := c.Write(out); err != nil {

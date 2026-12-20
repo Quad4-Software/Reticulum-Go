@@ -271,6 +271,7 @@ func NewWebTransportClientInterfaceWithRetries(name, host string, port int, path
 		txFrame:           make([]byte, 0, DefaultMTU*2+4),
 	}
 	wc.MTU = DefaultMTU
+	wc.Bitrate = BitrateGuess
 	wc.initReconnectDriver()
 	if enabled {
 		wc.startReconnect()
@@ -770,6 +771,7 @@ func NewWebTransportServerInterface(name, bindAddr string, bindPort int, path st
 		txFrame:       make([]byte, 0, DefaultMTU*2+4),
 	}
 	ws.MTU = DefaultMTU
+	ws.Bitrate = BitrateGuess
 	return ws, nil
 }
 
@@ -1032,9 +1034,8 @@ func (ws *WebTransportServerInterface) ProcessOutgoing(data []byte) error {
 		sessions = append(sessions, s)
 	}
 	ws.Mutex.Unlock()
-	if len(sessions) == 0 {
-		return fmt.Errorf("no WebTransport sessions")
-	}
+	// Fan-out to zero sessions is a no-op, matching TCPServerInterface and
+	// Python process_outgoing: an idle listener is not a send error.
 
 	var out []byte
 	if mode == wtModeStream {

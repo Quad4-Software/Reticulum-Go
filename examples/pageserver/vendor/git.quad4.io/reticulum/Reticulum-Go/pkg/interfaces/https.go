@@ -196,6 +196,7 @@ func NewHTTPSClientInterfaceWithRetries(name, host string, port int, enabled boo
 		},
 	}
 	hc.MTU = DefaultMTU
+	hc.Bitrate = BitrateGuess
 	if enabled {
 		hc.startPollLoop()
 	}
@@ -551,6 +552,7 @@ func NewHTTPSServerInterface(name, bindAddr string, bindPort int, opts HTTPSServ
 		done:          make(chan struct{}),
 	}
 	hs.MTU = DefaultMTU
+	hs.Bitrate = BitrateGuess
 	return hs, nil
 }
 
@@ -786,10 +788,8 @@ func (hs *HTTPSServerInterface) ProcessOutgoing(data []byte) error {
 		queues = append(queues, q)
 	}
 	hs.Mutex.Unlock()
-	if len(queues) == 0 {
-		return fmt.Errorf("no HTTPS peers")
-	}
-
+	// Fan-out to zero peers is a no-op, matching TCPServerInterface and
+	// Python process_outgoing: an idle listener is not a send error.
 	for _, q := range queues {
 		q.enqueue(append([]byte(nil), data...))
 	}
