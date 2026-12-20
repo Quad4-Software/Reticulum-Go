@@ -67,7 +67,14 @@ case "$OS" in
             echo "SHA256 verification failed for ${ZIP}" >&2
             exit 1
         fi
-        unzip -qo /tmp/task.zip -d /tmp/task-extract
+        # windows-latest images no longer ship unzip in Git Bash. Fall back
+        # to PowerShell's Expand-Archive, which is always present.
+        mkdir -p /tmp/task-extract
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -qo /tmp/task.zip -d /tmp/task-extract
+        else
+            powershell.exe -NoProfile -NonInteractive -Command "try { Expand-Archive -LiteralPath '$(cygpath -w /tmp/task.zip)' -DestinationPath '$(cygpath -w /tmp/task-extract)' -Force -ErrorAction Stop } catch { exit 1 }"
+        fi
         cp /tmp/task-extract/task.exe "$INSTALL_DIR/task.exe"
         rm -rf /tmp/task-extract /tmp/task.zip /tmp/task-checksums.txt
         ;;

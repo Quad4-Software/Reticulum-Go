@@ -175,16 +175,6 @@ func NewAutoInterface(name string, config *common.InterfaceConfig) (*AutoInterfa
 	}
 
 	ai := &AutoInterface{
-		Name:                    name,
-		Mode:                    common.IFModeFull,
-		Type:                    common.IFTypeAuto,
-		Online:                  false,
-		Enabled:                 config.Enabled,
-		Detached:                false,
-		In:                      true,
-		Out:                     false,
-		MTU:                     HWMTU,
-		Bitrate:                 BitrateGuess,
 		groupID:                 []byte(groupID),
 		groupHash:               groupHash[:],
 		discoveryPort:           discoveryPort,
@@ -212,6 +202,16 @@ func NewAutoInterface(name string, config *common.InterfaceConfig) (*AutoInterfa
 		mifDeque:                make([]DequeEntry, 0, MultiIFDequeLen),
 		done:                    make(chan struct{}),
 	}
+	// Assign the base fields in place. An inline nested literal gets
+	// rewritten by go fix into promoted fields, which need Go 1.27, but
+	// Haiku's bootstrap is Go 1.26. Copying a premade base trips copylocks.
+	ai.Name = name
+	ai.Mode = common.IFModeFull
+	ai.Type = common.IFTypeAuto
+	ai.Enabled = config.Enabled
+	ai.In = true
+	ai.MTU = HWMTU
+	ai.Bitrate = BitrateGuess
 
 	debug.Log(debug.DebugInfo, "AutoInterface configured", "name", name, "group", groupID, "mcast_addr", mcastAddr)
 	return ai, nil

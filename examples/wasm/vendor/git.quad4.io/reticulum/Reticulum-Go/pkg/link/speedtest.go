@@ -418,16 +418,19 @@ type speedPipe struct {
 
 func newSpeedPipe(name string) *speedPipe {
 	p := &speedPipe{
-		Name:    name,
-		Type:    common.IFTypeUDP,
-		Enabled: true,
-		Online:  true,
-		Bitrate: 1_000_000_000,
-		MTU:     common.DefaultMTU,
-		online:  true,
-		inbox:   make(chan []byte, speedPipeInbox),
-		stop:    make(chan struct{}),
+		online: true,
+		inbox:  make(chan []byte, speedPipeInbox),
+		stop:   make(chan struct{}),
 	}
+	// Assign the base fields in place. An inline nested literal gets
+	// rewritten by go fix into promoted fields, which need Go 1.27, but
+	// Haiku's bootstrap is Go 1.26. Copying a premade base trips copylocks.
+	p.Name = name
+	p.Type = common.IFTypeUDP
+	p.Enabled = true
+	p.Online = true
+	p.Bitrate = 1_000_000_000
+	p.MTU = common.DefaultMTU
 	go p.dispatch()
 	return p
 }
