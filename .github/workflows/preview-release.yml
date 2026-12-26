@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: Harden runner
         if: github.server_url == 'https://github.com'
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: ${{ env.HR_ENDPOINTS }}
@@ -76,9 +76,11 @@ jobs:
             fi
           fi
 
-          echo "tag_name=${tag}" >> "$GITHUB_OUTPUT"
-          echo "commit_sha=${full_sha}" >> "$GITHUB_OUTPUT"
-          echo "skip_release=${skip_release}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag_name=${tag}"
+            echo "commit_sha=${full_sha}"
+            echo "skip_release=${skip_release}"
+          } >> "$GITHUB_OUTPUT"
           echo "Preview tag: ${tag} @ ${full_sha} (skip_release=${skip_release})"
 
   release:

@@ -1,7 +1,8 @@
+# shellcheck shell=bash
 # Shared portable CI environment. Source from run.sh or setup.sh.
-_ci_script_dir="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(CDPATH= cd -- "${_ci_script_dir}/../.." && pwd)"
-cd "$ROOT"
+_ci_script_dir="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(CDPATH='' cd -- "${_ci_script_dir}/../.." && pwd)"
+cd "$ROOT" || return 1
 
 export GOFLAGS="${GOFLAGS:--mod=vendor}"
 export GOPROXY="${GOPROXY:-off}"

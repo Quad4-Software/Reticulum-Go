@@ -21,7 +21,7 @@ fi
 
 ignorefile="${CI_DOCKER_IGNOREFILE:-$ROOT/scripts/ci/ci.dockerignore}"
 
-GOFLAGS= "$container" build --ignorefile "$ignorefile" -f "$ROOT/scripts/ci/Dockerfile.ci" -t "$image" "$ROOT"
+GOFLAGS='' "$container" build --ignorefile "$ignorefile" -f "$ROOT/scripts/ci/Dockerfile.ci" -t "$image" "$ROOT"
 
 git_mount=()
 if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then

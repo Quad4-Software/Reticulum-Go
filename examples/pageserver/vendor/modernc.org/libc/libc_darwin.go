@@ -1614,22 +1614,6 @@ func Xgai_strerror(t *TLS, errcode int32) uintptr {
 	// return uintptr(unsafe.Pointer(&gai_strerrorBuf))
 }
 
-// int tcgetattr(int fd, struct termios *termios_p);
-func Xtcgetattr(t *TLS, fd int32, termios_p uintptr) int32 {
-	if __ccgo_strace {
-		trc("t=%v fd=%v termios_p=%v, (%v:)", t, fd, termios_p, origin(2))
-	}
-	panic(todo(""))
-}
-
-// int tcsetattr(int fd, int optional_actions, const struct termios *termios_p);
-func Xtcsetattr(t *TLS, fd, optional_actions int32, termios_p uintptr) int32 {
-	if __ccgo_strace {
-		trc("t=%v optional_actions=%v termios_p=%v, (%v:)", t, optional_actions, termios_p, origin(2))
-	}
-	panic(todo(""))
-}
-
 // speed_t cfgetospeed(const struct termios *termios_p);
 func Xcfgetospeed(t *TLS, termios_p uintptr) termios.Speed_t {
 	if __ccgo_strace {
@@ -1747,7 +1731,21 @@ func Xabort(t *TLS) {
 	(*signal.Sigaction)(unsafe.Pointer(p)).F__sigaction_u.F__sa_handler = signal.SIG_DFL
 	Xsigaction(t, signal.SIGABRT, p, 0)
 	Xfree(t, p)
+	// The process must die by SIGABRT with nothing on stderr: SQLite's
+	// writecrash.test wants Tcl's exec to report "child killed: ...".
+	// Xsigaction records SIG_DFL for os/signal only, the Go runtime's handler
+	// stays installed in the kernel, catches the signal, prints a goroutine
+	// dump and only then dies. So reset SIGABRT in the kernel, unblock it in
+	// this thread and send it. kill(2) is process-directed: should the kernel
+	// deliver it to another thread, the process dies a moment later, and the
+	// sleep keeps this thread from running into the panic before that.
+	runtime.LockOSThread()
+	var sa signal.X__sigaction // SIG_DFL
+	unix.Syscall(unix.SYS_SIGACTION, signal.SIGABRT, uintptr(unsafe.Pointer(&sa)), 0)
+	set := signal.Sigset_t(1 << (signal.SIGABRT - 1))
+	unix.Syscall(unix.SYS_SIGPROCMASK, signal.SIG_UNBLOCK, uintptr(unsafe.Pointer(&set)), 0)
 	unix.Kill(unix.Getpid(), unix.Signal(signal.SIGABRT))
+	gotime.Sleep(gotime.Second)
 	panic(todo("unrechable"))
 }
 
@@ -1857,11 +1855,13 @@ func fseeko(t *TLS, stream uintptr, offset types.Off_t, whence int32) int32 {
 	if r := f.s().F_r; whence == stdio.SEEK_CUR && r > 0 {
 		offset -= types.Off_t(r)
 	}
+	// A failed seek, such as ESPIPE on a pipe, sets errno and leaves the error
+	// indicator alone, as in macOS's libc and musl. SQLite's readfile seeks a
+	// FIFO to its end, rewinds it, reads it and then checks ferror.
 	if n := Xlseek(t, int32(file(stream).fd()), offset, whence); n < 0 {
 		if dmesgs {
 			dmesg("%v: fd %v, off %#x, whence %v: %v", origin(1), file(stream).fd(), offset, whenceStr(whence), n)
 		}
-		file(stream).setErr()
 		return -1
 	}
 
@@ -1879,8 +1879,7 @@ func ftello(t *TLS, stream uintptr) types.Off_t {
 	defer file(stream).mu().Unlock()
 
 	n := Xlseek(t, file(stream).fd(), 0, stdio.SEEK_CUR)
-	if n < 0 {
-		file(stream).setErr()
+	if n < 0 { // Like fseeko, without setting the error indicator.
 		return -1
 	}
 
@@ -2192,28 +2191,6 @@ func Xcopyfile(t *TLS, _ ...interface{}) int32 {
 	panic(todo(""))
 }
 
-// int truncate(const char *path, off_t length);
-func Xtruncate(t *TLS, path uintptr, length types.Off_t) int32 {
-	if __ccgo_strace {
-		trc("t=%v path=%v length=%v, (%v:)", t, path, length, origin(2))
-	}
-	if err := unix.Truncate(GoString(path), int64(length)); err != nil {
-		t.setErrno(err)
-		return -1
-	}
-
-	return 0
-}
-
-type darwinDir struct {
-	buf [4096]byte
-	fd  int
-	h   int
-	l   int
-
-	eof bool
-}
-
 // DIR *opendir(const char *name);
 func Xopendir(t *TLS, name uintptr) uintptr {
 	if __ccgo_strace {
@@ -2241,6 +2218,7 @@ func Xopendir(t *TLS, name uintptr) uintptr {
 	(*darwinDir)(unsafe.Pointer(p)).h = 0
 	(*darwinDir)(unsafe.Pointer(p)).l = 0
 	(*darwinDir)(unsafe.Pointer(p)).eof = false
+	(*darwinDir)(unsafe.Pointer(p)).pos = 0
 	// trc("==== opendir: %#x", p)
 	return p
 }
@@ -2276,6 +2254,7 @@ func Xreaddir(t *TLS, dir uintptr) uintptr {
 	de := dir + unsafe.Offsetof(darwinDir{}.buf) + uintptr((*darwinDir)(unsafe.Pointer(dir)).l)
 	// trc("dir %#x de %#x", dir, de)
 	(*darwinDir)(unsafe.Pointer(dir)).l += int((*unix.Dirent)(unsafe.Pointer(de)).Reclen)
+	(*darwinDir)(unsafe.Pointer(dir)).pos++
 	// trc("final l %v, h %v", (*darwinDir)(unsafe.Pointer(dir)).l, (*darwinDir)(unsafe.Pointer(dir)).h)
 	return de
 }
@@ -3166,18 +3145,6 @@ func Xfaccessat(t *TLS, dirfd int32, pathname uintptr, mode int32, flags int32) 
 	}
 
 	return 0
-}
-
-// timespecs converts the two struct timespec at p, a null p means now.
-func timespecs(p uintptr) []unix.Timespec {
-	if p == 0 {
-		return nil
-	}
-
-	return []unix.Timespec{
-		*(*unix.Timespec)(unsafe.Pointer(p)),
-		*(*unix.Timespec)(unsafe.Pointer(p + unsafe.Sizeof(unix.Timespec{}))),
-	}
 }
 
 // int utimensat(int dirfd, const char *pathname, const struct timespec times[2], int flags);

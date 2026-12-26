@@ -3,7 +3,7 @@
 # Usage: setup-task.sh [version]
 set -eu
 
-TASK_VERSION="${1:-3.49.1}"
+TASK_VERSION="${1:-3.55.0}"
 
 ARCH="$(uname -m)"
 case "$ARCH" in

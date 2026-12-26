@@ -648,7 +648,7 @@ make build-librns
 make test-swift
 ```
 
-Requires swift on PATH (CI pins 6.4.3 via scripts/ci/setup-swift.sh, job Swift bindings). Package and examples live under bindings/swift.
+Requires swift on PATH (CI pins 6.4.4 via scripts/ci/setup-swift.sh, job Swift bindings). Package and examples live under bindings/swift.
 
 ## Java bindings
 

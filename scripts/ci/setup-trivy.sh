@@ -2,7 +2,7 @@
 # Install Trivy from the official Aqua Security GitHub release with a pinned SHA256.
 #
 # Usage: setup-trivy.sh <version>
-#   version: e.g. 0.69.3
+#   version: e.g. 0.77.0
 #
 # Optional overrides:
 #   TRIVY_DEB_URL     direct .deb URL (default: official GitHub release asset)
@@ -16,7 +16,7 @@ if [ -z "$VER" ] && [ -n "${TRIVY_DEB_URL:-}" ]; then
     VER="custom"
 fi
 if [ -z "$VER" ]; then
-    echo "setup-trivy.sh: usage: setup-trivy.sh <version> (e.g. 0.69.3)" >&2
+    echo "setup-trivy.sh: usage: setup-trivy.sh <version> (e.g. 0.77.0)" >&2
     exit 1
 fi
 

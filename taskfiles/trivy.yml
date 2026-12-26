@@ -17,7 +17,7 @@ tasks:
     cmds:
       - |
         if ! command -v trivy &> /dev/null; then
-          sh scripts/ci/setup-trivy.sh 0.69.3
+          sh scripts/ci/setup-trivy.sh 0.77.0
         else
           echo "Trivy is already installed: $(trivy --version)"
         fi

@@ -46,7 +46,7 @@ github.com/mdlayher/vsock
 # github.com/miekg/dns v1.1.74
 ## explicit; go 1.26.0
 github.com/miekg/dns
-# github.com/ncruces/go-strftime v1.2.0
+# github.com/ncruces/go-strftime v1.2.2
 ## explicit; go 1.24
 github.com/ncruces/go-strftime
 # github.com/quic-go/qpack v0.6.0
@@ -131,7 +131,7 @@ golang.org/x/text/unicode/norm
 # kernel.org/pub/linux/libs/security/libcap/psx v1.2.78
 ## explicit; go 1.11
 kernel.org/pub/linux/libs/security/libcap/psx
-# modernc.org/libc v1.82.0
+# modernc.org/libc v1.83.3
 ## explicit; go 1.26.0
 modernc.org/libc
 modernc.org/libc/errno
@@ -141,6 +141,7 @@ modernc.org/libc/grp
 modernc.org/libc/honnef.co/go/netdb
 modernc.org/libc/langinfo
 modernc.org/libc/limits
+modernc.org/libc/locale
 modernc.org/libc/netdb
 modernc.org/libc/netinet/in
 modernc.org/libc/poll
@@ -162,7 +163,7 @@ modernc.org/libc/wctype
 # modernc.org/mathutil v1.7.1
 ## explicit; go 1.21
 modernc.org/mathutil
-# modernc.org/memory v1.13.1
+# modernc.org/memory v1.13.2
 ## explicit; go 1.23.0
 modernc.org/memory
 # modernc.org/sqlite v1.64.0

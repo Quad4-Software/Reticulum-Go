@@ -22,7 +22,6 @@ REL_WASM_LIBS="$(relpath "$LIBS_ROOT" "$ROOT/examples/wasm")"
 REL_PS_LIBS="$(relpath "$LIBS_ROOT" "$ROOT/examples/pageserver")"
 
 # The protocols module lives in this repository under protocols/.
-PROTO_DIR="protocols"
 REL_PROTO="$(relpath "$ROOT/protocols" "$ROOT/examples/wasm")"
 if [ ! -d "$ROOT/protocols" ]; then
 	echo "vendor-sync.sh: missing $ROOT/protocols" >&2
@@ -46,7 +45,7 @@ require (
 	git.quad4.io/libraries/msgpack/v5 v5.9.3
 	git.quad4.io/libraries/pbt v1.0.3
 	github.com/landlock-lsm/go-landlock v0.11.2
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 )
 
@@ -77,7 +76,7 @@ require (
 	git.quad4.io/libraries/msgpack/v5 v5.9.3 // indirect
 	git.quad4.io/libraries/pbt v1.0.3 // indirect
 	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 )
 
@@ -103,7 +102,7 @@ require (
 	git.quad4.io/libraries/msgpack/v5 v5.9.3 // indirect
 	git.quad4.io/libraries/pbt v1.0.3 // indirect
 	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 )
 

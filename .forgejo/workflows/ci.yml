@@ -71,7 +71,7 @@ env:
     packages.microsoft.com:443
     ppa.launchpadcontent.net:443
   CI_GO_VERSION: "1.27.5"
-  CI_GO_LEGACY_WIN7_VERSION: "1.27.4-1"
+  CI_GO_LEGACY_WIN7_VERSION: "1.27.5-1"
   CI_GO_LEGACY_WINXP_VERSION: "1.27.4"
   CI_TASK_VERSION: "3.55.0"
   CI_REVIVE_VERSION: "v1.17.1"
@@ -80,7 +80,7 @@ env:
   CI_ODIN_VERSION: "dev-2026-12"
   CI_ZIG_VERSION: "0.17.1"
   CI_DART_VERSION: "3.14.3"
-  CI_SWIFT_VERSION: "6.4.3"
+  CI_SWIFT_VERSION: "6.4.4"
   CI_KOTLIN_VERSION: "2.5.0"
   GOFLAGS: -mod=vendor
   GOPROXY: "off"
@@ -137,7 +137,7 @@ jobs:
           if git cat-file -e "${cutoff}^{commit}" 2>/dev/null; then
             set -- "$@" --not "${cutoff}^"
           fi
-          if git log --format='%an%n%cn%n%ae%n%ce' "$@" | grep -qE '^user\.(name|email)$'; then
+          if grep -qE '^user\.(name|email)$' < <(git log --format='%an%n%cn%n%ae%n%ce' "$@"); then
             echo "placeholder commit identity found:"
             git log --format='%h author=%an <%ae> committer=%cn <%ce>' "$@" | grep -E 'user\.(name|email)' | head -5
             exit 1
@@ -1011,7 +1011,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Dart
-        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: ${{ env.CI_DART_VERSION }}
 

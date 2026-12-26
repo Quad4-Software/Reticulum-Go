@@ -12,7 +12,7 @@ case "${1:-}" in
     *) usage >&2; exit 2 ;;
 esac
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 header="$root/include/rns.h"
 version=$(sed -n 's/^#define RNS_API_VERSION "\([^"]*\)".*/\1/p' "$header")
 if [ -z "$version" ]; then

@@ -4,11 +4,11 @@
 #
 # Install a pinned Swift toolchain for CI. Usage:
 #   sh scripts/ci/setup-swift.sh [version] [install_dir]
-# Example version: 6.4.3
+# Example version: 6.4.4
 
 set -eu
 
-SWIFT_VERSION="${1:-${CI_SWIFT_VERSION:-6.4.3}}"
+SWIFT_VERSION="${1:-${CI_SWIFT_VERSION:-6.4.4}}"
 INSTALL_DIR="${2:-${SWIFT_INSTALL_DIR:-$HOME/.local/swift}}"
 ARCH="$(uname -m)"
 

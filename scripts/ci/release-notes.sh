@@ -42,7 +42,7 @@ git log --no-merges --format='%H%x09%s' "$range" | while IFS="$(printf '\t')" re
 		fix:*|fix\(*\):*)          b=fix ;;
 		perf:*|perf\(*\):*)        b=perf ;;
 		docs:*|docs\(*\):*)        b=docs ;;
-		test:*|tests:*|test\(*\):*|tests\(*\):*) b=test ;;
+		test:*|tests:*|test\(*\):*|tests\(*\):*) b="test" ;;
 		ci:*|ci\(*\):*)            b=ci ;;
 		*)                         b=other ;;
 	esac

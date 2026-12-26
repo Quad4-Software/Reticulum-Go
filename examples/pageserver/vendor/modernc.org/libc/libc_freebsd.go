@@ -1162,22 +1162,6 @@ func Xgai_strerror(t *TLS, errcode int32) uintptr {
 	return uintptr(unsafe.Pointer(&gai_strerrorBuf))
 }
 
-// int tcgetattr(int fd, struct termios *termios_p);
-func Xtcgetattr(t *TLS, fd int32, termios_p uintptr) int32 {
-	if __ccgo_strace {
-		trc("t=%v fd=%v termios_p=%v, (%v:)", t, fd, termios_p, origin(2))
-	}
-	panic(todo(""))
-}
-
-// int tcsetattr(int fd, int optional_actions, const struct termios *termios_p);
-func Xtcsetattr(t *TLS, fd, optional_actions int32, termios_p uintptr) int32 {
-	if __ccgo_strace {
-		trc("t=%v optional_actions=%v termios_p=%v, (%v:)", t, optional_actions, termios_p, origin(2))
-	}
-	panic(todo(""))
-}
-
 // speed_t cfgetospeed(const struct termios *termios_p);
 func Xcfgetospeed(t *TLS, termios_p uintptr) termios.Speed_t {
 	if __ccgo_strace {
@@ -1282,6 +1266,23 @@ func Xabort(t *TLS) {
 	(*signal.Sigaction)(unsafe.Pointer(p)).F__sigaction_u.F__sa_handler = signal.SIG_DFL
 	Xsigaction(t, signal.SIGABRT, p, 0)
 	Xfree(t, p)
+	// The process must die by SIGABRT with nothing on stderr: SQLite's
+	// writecrash.test wants Tcl's exec to report "child killed: ...".
+	// Xsigaction records SIG_DFL for os/signal only, the Go runtime's handler
+	// stays installed in the kernel, catches the signal, prints a goroutine
+	// dump and only then dies. So reset SIGABRT in the kernel, unblock it in
+	// this thread and send it to this thread with thr_kill, as the Go
+	// runtime's raise does. The kernel then terminates the process before
+	// thr_kill returns. The kill and the panic are fallbacks.
+	runtime.LockOSThread()
+	var sa signal.Sigaction // SIG_DFL
+	unix.Syscall(unix.SYS_SIGACTION, signal.SIGABRT, uintptr(unsafe.Pointer(&sa)), 0)
+	var set signal.Sigset_t
+	set.F__bits[0] = 1 << (signal.SIGABRT - 1)
+	unix.Syscall(unix.SYS_SIGPROCMASK, signal.SIG_UNBLOCK, uintptr(unsafe.Pointer(&set)), 0)
+	var tid long
+	unix.Syscall(unix.SYS_THR_SELF, uintptr(unsafe.Pointer(&tid)), 0, 0)
+	unix.Syscall(unix.SYS_THR_KILL, uintptr(tid), signal.SIGABRT, 0)
 	unix.Kill(unix.Getpid(), unix.Signal(signal.SIGABRT))
 	panic(todo("unrechable"))
 }
@@ -1772,16 +1773,8 @@ func Xreaddir(t *TLS, dir uintptr) uintptr {
 	}
 	de := dir + unsafe.Offsetof(darwinDir{}.buf) + uintptr((*darwinDir)(unsafe.Pointer(dir)).l)
 	(*darwinDir)(unsafe.Pointer(dir)).l += int((*unix.Dirent)(unsafe.Pointer(de)).Reclen)
+	(*darwinDir)(unsafe.Pointer(dir)).pos++
 	return de
-}
-
-type darwinDir struct {
-	buf [4096]byte
-	fd  int
-	h   int
-	l   int
-
-	eof bool
 }
 
 // int sscanf(const char *str, const char *format, ...);
@@ -2346,4 +2339,43 @@ func Xisblank(t *TLS, c int32) int32 {
 func tmSetZone(tm *time.Tm, name string, off int) {
 	setTmGmtoff(tm, off)
 	tm.Ftm_zone = tzAbbrev(name)
+}
+
+// int statfs(const char *path, struct statfs *buf);
+func Xstatfs(t *TLS, path uintptr, buf uintptr) int32 {
+	if __ccgo_strace {
+		trc("t=%v path=%v buf=%v, (%v:)", t, path, buf, origin(2))
+	}
+	if err := unix.Statfs(GoString(path), (*unix.Statfs_t)(unsafe.Pointer(buf))); err != nil {
+		t.setErrno(err)
+		return -1
+	}
+
+	return 0
+}
+
+// int mknod(const char *pathname, mode_t mode, dev_t dev);
+func Xmknod(t *TLS, pathname uintptr, mode types.Mode_t, dev types.Dev_t) int32 {
+	if __ccgo_strace {
+		trc("t=%v pathname=%v mode=%v dev=%v, (%v:)", t, pathname, mode, dev, origin(2))
+	}
+	if err := unix.Mknod(GoString(pathname), uint32(mode), uint64(dev)); err != nil {
+		t.setErrno(err)
+		return -1
+	}
+
+	return 0
+}
+
+// int link(const char *oldpath, const char *newpath);
+func Xlink(t *TLS, oldpath, newpath uintptr) int32 {
+	if __ccgo_strace {
+		trc("t=%v oldpath=%v newpath=%v, (%v:)", t, oldpath, newpath, origin(2))
+	}
+	if err := unix.Link(GoString(oldpath), GoString(newpath)); err != nil {
+		t.setErrno(err)
+		return -1
+	}
+
+	return 0
 }
