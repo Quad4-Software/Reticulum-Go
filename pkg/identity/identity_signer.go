@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package identity
@@ -9,8 +9,8 @@ import (
 	"errors"
 	"sync"
 
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/securemem"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/securemem"
 )
 
 // NewIdentityWithSigner builds an identity whose Ed25519 operations go through
@@ -45,12 +45,7 @@ func NewIdentityWithSigner(x25519Private []byte, signer cryptography.Ed25519Sign
 	if err := storeX25519(i, x25519Private); err != nil {
 		return nil, err
 	}
-
-	combinedPub := make([]byte, KeySize/8)
-	copy(combinedPub[:KeySize/16], i.publicKey)
-	copy(combinedPub[KeySize/16:], i.verificationKey)
-	fullHash := cryptography.Hash(combinedPub)
-	i.hash = fullHash[:TruncatedHashLength/8]
+	i.cachePublicHash()
 	i.hexHash = hex.EncodeToString(i.hash)
 
 	return i, nil

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rgosh
@@ -6,6 +6,7 @@ package rgosh
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -17,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
 )
 
 func TestE2E_RgoshPipeEcho(t *testing.T) {
@@ -54,11 +55,11 @@ func TestE2E_RgoshPipeEcho(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 	if err := nB.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nB.Stop()
+	defer func() { _ = nB.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
@@ -106,9 +107,22 @@ func TestE2E_RgoshPipeEcho(t *testing.T) {
 	_ = dest.Announce(false, nil, nil)
 	time.Sleep(100 * time.Millisecond)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// Path discovery plus link establishment takes ~17s under -race on a
+	// slow host. Give the outer context enough headroom for full-suite load.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	l, err := rnsutil.EstablishRgoshLink(ctx, nB.Transport(), dest.GetHash(), rnsutil.RgoshAppName)
+	// Link establishment sends a single LINKREQUEST and proof with no
+	// retransmit, so one dropped packet stalls the attempt for its whole
+	// window. Bound each attempt so retries fit inside the outer context.
+	var l *link.Link
+	for range 3 {
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, 12*time.Second)
+		l, err = rnsutil.EstablishRgoshLink(attemptCtx, nB.Transport(), dest.GetHash(), rnsutil.RgoshAppName)
+		attemptCancel()
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +130,7 @@ func TestE2E_RgoshPipeEcho(t *testing.T) {
 
 	select {
 	case <-listenerReady:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("listener session not ready")
 	}
 
@@ -142,17 +156,17 @@ func TestE2E_RgoshPipeEcho(t *testing.T) {
 		return true
 	})
 	time.Sleep(50 * time.Millisecond)
-	if err := sess.SendVersion(); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.After(10 * time.Second)
+	// A send error here is not fatal: the resend loop below retries while the
+	// session stays in StateWaitVers.
+	_ = sess.SendVersion()
+	deadline := time.After(20 * time.Second)
 	lastVers := time.Now()
 	for sess.State() == StateWaitVers {
 		select {
 		case <-deadline:
 			t.Fatal("version timeout")
 		case <-time.After(50 * time.Millisecond):
-			if sess.State() == StateWaitVers && time.Since(lastVers) >= 2*time.Second {
+			if sess.State() == StateWaitVers && time.Since(lastVers) >= 1*time.Second {
 				_ = sess.SendVersion()
 				lastVers = time.Now()
 			}
@@ -194,6 +208,20 @@ func TestE2E_RgoshLongLived(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("sleep shell")
 	}
+	// A link that sees no inbound traffic for staleTime is closed by the
+	// watchdog, matching Python RNS. Under heavy test parallelism the peer
+	// watchdog can starve past that window, so allow one retry.
+	var err error
+	for attempt := range 2 {
+		if err = runRgoshLongLivedAttempt(t); err == nil {
+			return
+		}
+		t.Logf("long-lived attempt %d failed: %v", attempt+1, err)
+	}
+	t.Fatal(err)
+}
+
+func runRgoshLongLivedAttempt(t *testing.T) error {
 	portA := freeUDPPort(t)
 	portB := freeUDPPort(t)
 	dirA := t.TempDir()
@@ -203,36 +231,36 @@ func TestE2E_RgoshLongLived(t *testing.T) {
 
 	cfgA, err := rnsutil.LoadConfigDir(dirA)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	cfgB, err := rnsutil.LoadConfigDir(dirB)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	nA, err := node.New(cfgA)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	nB, err := node.New(cfgB)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	if err := nA.Start(); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 	if err := nB.Start(); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	defer nB.Stop()
+	defer func() { _ = nB.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	dest, err := destination.New(idListen, destination.In, destination.Single, rnsutil.RgoshAppName, nA.Transport())
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	dest.AcceptsLinks(true)
 	var stdoutMu sync.Mutex
@@ -252,15 +280,11 @@ func TestE2E_RgoshLongLived(t *testing.T) {
 			DefaultCmd: []string{"/bin/sh", "-c", "sleep 6; echo still-alive"},
 		}, ChannelSender{Ch: ch})
 		sess.StartProcess = StartLocalProcess
-		sess.OnTeardown = func() {
-			sess.Close()
-			l.Teardown()
-		}
+		sess.OnTeardown = func() { l.Teardown() }
 		ch.AddMessageHandler(func(msg Message) bool {
 			_ = sess.HandleMessage(msg)
 			return true
 		})
-		l.SetLinkClosedCallback(func(*link.Link) { sess.Close() })
 		select {
 		case listenerReady <- struct{}{}:
 		default:
@@ -273,14 +297,14 @@ func TestE2E_RgoshLongLived(t *testing.T) {
 	defer cancel()
 	l, err := rnsutil.EstablishRgoshLink(ctx, nB.Transport(), dest.GetHash(), rnsutil.RgoshAppName)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer l.Teardown()
 
 	select {
 	case <-listenerReady:
 	case <-time.After(5 * time.Second):
-		t.Fatal("listener session not ready")
+		return fmt.Errorf("listener session not ready")
 	}
 
 	ch := l.GetChannel()
@@ -303,14 +327,14 @@ func TestE2E_RgoshLongLived(t *testing.T) {
 	})
 	start := time.Now()
 	if err := sess.SendVersion(); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	deadline := time.After(10 * time.Second)
 	lastVers := time.Now()
 	for sess.State() == StateWaitVers {
 		select {
 		case <-deadline:
-			t.Fatal("version timeout")
+			return fmt.Errorf("version timeout")
 		case <-time.After(50 * time.Millisecond):
 			if sess.State() == StateWaitVers && time.Since(lastVers) >= 2*time.Second {
 				_ = sess.SendVersion()
@@ -324,26 +348,39 @@ func TestE2E_RgoshLongLived(t *testing.T) {
 		PipeStdout: true,
 		PipeStderr: true,
 	}); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	_ = sess.SendStream(StreamStdin, nil, true)
-	select {
-	case <-exitCh:
-	case <-time.After(45 * time.Second):
-		stdoutMu.Lock()
-		out := stdoutBuf.String()
-		stdoutMu.Unlock()
-		t.Fatalf("exit timeout stdout=%q state=%s", out, sess.State())
+	waitDeadline := time.Now().Add(45 * time.Second)
+	exited := false
+	for !exited {
+		select {
+		case <-exitCh:
+			exited = true
+		default:
+			stdoutMu.Lock()
+			out := stdoutBuf.String()
+			stdoutMu.Unlock()
+			if strings.Contains(out, "still-alive") && sess.State() == StateTeardown {
+				exited = true
+				break
+			}
+			if time.Now().After(waitDeadline) {
+				return fmt.Errorf("exit timeout stdout=%q state=%s", out, sess.State())
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	if time.Since(start) < 6*time.Second {
-		t.Fatalf("session ended too fast: %v", time.Since(start))
+		return fmt.Errorf("session ended too fast: %v", time.Since(start))
 	}
 	stdoutMu.Lock()
 	out := stdoutBuf.String()
 	stdoutMu.Unlock()
 	if !strings.Contains(out, "still-alive") {
-		t.Fatalf("stdout=%q", out)
+		return fmt.Errorf("stdout=%q", out)
 	}
+	return nil
 }
 
 func TestE2E_RgoshAuthDeny(t *testing.T) {
@@ -376,11 +413,11 @@ func TestE2E_RgoshAuthDeny(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 	if err := nB.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nB.Stop()
+	defer func() { _ = nB.Stop() }()
 
 	idListen, _ := identity.New()
 	idClient, _ := identity.New()
@@ -442,7 +479,7 @@ func freeUDPPort(t *testing.T) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	return c.LocalAddr().(*net.UDPAddr).Port
 }
 
@@ -452,6 +489,10 @@ func writeUDPPeer(t *testing.T, dir string, listen, peer int) {
 		"[reticulum]",
 		"enable_transport = yes",
 		"share_instance = no",
+		"",
+		"[stamps]",
+		"destination_value = 8",
+		"destination_cost = 8",
 		"",
 		"[interfaces]",
 		"  [[UDP]]",

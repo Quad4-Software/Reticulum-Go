@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live path/file utility interop: Go RPC, Python rnsd, Go/Go over UDP.
@@ -19,13 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	rlink "quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/resource"
-	"quad4/reticulum-go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	rlink "git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
 )
 
 func TestLiveRgopathRPCAgainstGoDaemon(t *testing.T) {
@@ -54,6 +54,7 @@ func TestLiveRgopathRPCAgainstGoDaemon(t *testing.T) {
 		InstanceControlPort: ctrlPort,
 		SharedInstanceType:  common.SharedInstanceTCP,
 		ConfigPath:          cfgPath,
+		Stamps:              common.StampsConfig{DestinationValue: 8, DestinationValueSet: true, DestinationCost: 8, DestinationCostSet: true, LRCost: 8, LRCostSet: true},
 	}
 	n, err := node.New(goCfg)
 	if err != nil {
@@ -62,7 +63,7 @@ func TestLiveRgopathRPCAgainstGoDaemon(t *testing.T) {
 	if err := n.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer n.Stop()
+	defer func() { _ = n.Stop() }()
 
 	cfg, err := rnsutil.LoadConfigDir(cfgDir)
 	if err != nil {
@@ -176,14 +177,11 @@ func TestLiveRgopathAgainstPythonRNSD(t *testing.T) {
 		}
 		paths, err := client.GetPathTable(nil)
 		if err != nil {
-			// Some Python builds answer interface_stats but stall on path_table
-			// during early startup. Retry a few times, then accept RPC as up.
-			lastErr = err
 			time.Sleep(500 * time.Millisecond)
 			paths, err = client.GetPathTable(nil)
 			if err != nil {
-				t.Logf("path_table still unavailable after stats ok: %v", err)
-				return
+				lastErr = err
+				continue
 			}
 		}
 		var buf bytes.Buffer
@@ -195,8 +193,12 @@ func TestLiveRgopathAgainstPythonRNSD(t *testing.T) {
 		}
 		if _, err := exec.LookPath("rnpath"); err == nil {
 			py := exec.Command("rnpath", "--config", cfgDir, "-t", "--json")
-			if out, err := py.CombinedOutput(); err == nil && len(out) > 0 && out[0] == '[' {
-				return
+			out, err := py.CombinedOutput()
+			if err != nil {
+				t.Fatalf("rnpath: %v\n%s", err, out)
+			}
+			if len(out) == 0 || out[0] != '[' {
+				t.Fatalf("rnpath json: %s", out)
 			}
 		}
 		return
@@ -303,8 +305,8 @@ func TestLiveRgocpCLIAgainstGoListenerUDP(t *testing.T) {
 			"    enabled = yes",
 			"    listen_ip = 127.0.0.1",
 			"    listen_port = " + strconv.Itoa(listen),
-			"    target_host = 127.0.0.1",
-			"    target_port = " + strconv.Itoa(peerPort),
+			"    forward_ip = 127.0.0.1",
+			"    forward_port = " + strconv.Itoa(peerPort),
 			"",
 		}, "\n")
 		if err := os.WriteFile(filepath.Join(dir, "config"), []byte(cfg), 0o600); err != nil {
@@ -325,7 +327,7 @@ func TestLiveRgocpCLIAgainstGoListenerUDP(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
@@ -369,7 +371,7 @@ func TestLiveRgocpCLIAgainstGoListenerUDP(t *testing.T) {
 	destHex := hex.EncodeToString(dest.GetHash())
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, rgocp, "-config", cfgDirB, "-s", src, destHex)
+	cmd := exec.CommandContext(ctx, rgocp, "-config", cfgDirB, "-S", src, destHex)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("rgocp send: %v\n%s", err, out)

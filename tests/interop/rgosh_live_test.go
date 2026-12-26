@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-// Live rgosh interop: Go↔Go native and Go↔Python rnsh (--compat).
+// Live rgosh interop: Go< to Go native and Go< to Python rnsh (--compat).
 // Set RUN_LIVE_INTEROP=1 to enable. Python tests need RETICULUM_PATH.
 
 package interop
@@ -10,20 +10,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/rgosh"
-	"quad4/reticulum-go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rgosh"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/tests/interop/harness"
 )
 
 func ensureRgosh(t *testing.T) string {
@@ -58,7 +62,7 @@ func TestLiveGoToGoRgoshPipe(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
@@ -92,9 +96,9 @@ func TestLiveGoToGoRgoshPipe(t *testing.T) {
 
 	rgoshBin := ensureRgosh(t)
 	destHex := hex.EncodeToString(dest.GetHash())
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "-N", "-m", destHex, "/bin/echo", "live-rgosh-ok")
+	cmd := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "-N", "-m", "-w", "20", destHex, "/bin/echo", "live-rgosh-ok")
 	cmd.Stdin = bytes.NewReader(nil)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -119,7 +123,7 @@ func TestLiveGoToGoRgoshPTY(t *testing.T) {
 	writeUDPPeerConfig(t, cfgDirB, portB, portA)
 
 	rgoshBin := ensureRgosh(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	listen := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirA, "-l", "-n", "/bin/sh", "-c", "sleep 6; echo pty-alive")
@@ -130,14 +134,7 @@ func TestLiveGoToGoRgoshPTY(t *testing.T) {
 	time.Sleep(800 * time.Millisecond)
 
 	idPath := filepath.Join(cfgDirA, "storage", "identities", rnsutil.RgoshAppName)
-	id, err := identity.FromFile(idPath)
-	if err != nil {
-		time.Sleep(500 * time.Millisecond)
-		id, err = identity.FromFile(idPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	id := waitIdentityFile(t, idPath)
 	destHash := destination.Hash(id, rnsutil.RgoshAppName)
 	start := time.Now()
 	client := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "-N", "-m", "-w", "20", hex.EncodeToString(destHash), "/bin/sh", "-c", "sleep 6; echo pty-alive")
@@ -170,7 +167,7 @@ func TestLiveGoAuthDeny(t *testing.T) {
 	}
 	rgoshBin := ensureRgosh(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
 	listen := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirA, "-l", "-a", hex.EncodeToString(idAllowed.Hash()), "/bin/echo", "should-not-run")
@@ -182,14 +179,7 @@ func TestLiveGoAuthDeny(t *testing.T) {
 	time.Sleep(800 * time.Millisecond)
 
 	idPath := filepath.Join(cfgDirA, "storage", "identities", rnsutil.RgoshAppName)
-	id, err := identity.FromFile(idPath)
-	if err != nil {
-		time.Sleep(500 * time.Millisecond)
-		id, err = identity.FromFile(idPath)
-		if err != nil {
-			t.Fatalf("listener identity: %v", err)
-		}
-	}
+	id := waitIdentityFile(t, idPath)
 	destHash := destination.Hash(id, rnsutil.RgoshAppName)
 
 	client := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "-m", hex.EncodeToString(destHash), "/bin/echo", "attacker")
@@ -210,7 +200,7 @@ func TestLiveGoForcedCommand(t *testing.T) {
 	writeUDPPeerConfig(t, cfgDirB, portB, portA)
 
 	rgoshBin := ensureRgosh(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 
 	listen := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirA, "-l", "-n", "-C", "/bin/echo", "forced-only")
@@ -221,18 +211,26 @@ func TestLiveGoForcedCommand(t *testing.T) {
 	time.Sleep(800 * time.Millisecond)
 
 	idPath := filepath.Join(cfgDirA, "storage", "identities", rnsutil.RgoshAppName)
-	id, err := identity.FromFile(idPath)
-	if err != nil {
-		time.Sleep(500 * time.Millisecond)
-		id, err = identity.FromFile(idPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	id := waitIdentityFile(t, idPath)
 	destHash := destination.Hash(id, rnsutil.RgoshAppName)
-	client := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "-N", "-m", "-w", "20", hex.EncodeToString(destHash), "/bin/echo", "client-cmd")
-	client.Stdin = bytes.NewReader(nil)
-	out, _ := client.CombinedOutput()
+
+	// Leg 1 asserts the deny actually reached the client, which doubles as a
+	// listener-readiness probe: an unreachable listener produced empty output
+	// and silently passed the old assertions while burning the shared ctx
+	// budget that leg 2 needed. Retrying absorbs startup jitter. Each attempt
+	// waits at most 10s for the path so a slow announce propagating under CI
+	// load cannot consume the whole context in two attempts.
+	var out []byte
+	denied := false
+	for i := 0; i < 6 && !denied; i++ {
+		client := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "-N", "-m", "-w", "10", hex.EncodeToString(destHash), "/bin/echo", "client-cmd")
+		client.Stdin = bytes.NewReader(nil)
+		out, _ = client.CombinedOutput()
+		denied = bytes.Contains(out, []byte("auth denied"))
+	}
+	if !denied {
+		t.Fatalf("deny never reached client: %s", out)
+	}
 	if bytes.Contains(out, []byte("client-cmd")) {
 		t.Fatalf("remote cmdline ran under -C: %s", out)
 	}
@@ -240,22 +238,37 @@ func TestLiveGoForcedCommand(t *testing.T) {
 		t.Fatalf("forced command ran despite remote argv: %s", out)
 	}
 
-	clientOK := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "-N", "-m", "-w", "20", hex.EncodeToString(destHash))
-	clientOK.Stdin = bytes.NewReader(nil)
-	out, err = clientOK.CombinedOutput()
-	if !bytes.Contains(out, []byte("forced-only")) {
-		t.Fatalf("expected default command output, err=%v out=%s", err, out)
+	// Leg 2 gets the same retry budget as leg 1: a single dropped link
+	// handshake packet stalls the client for its whole -w window otherwise.
+	forced := false
+	for i := 0; i < 3 && !forced; i++ {
+		clientOK := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "-N", "-m", "-w", "20", hex.EncodeToString(destHash))
+		clientOK.Stdin = bytes.NewReader(nil)
+		out, _ = clientOK.CombinedOutput()
+		forced = bytes.Contains(out, []byte("forced-only"))
+	}
+	if !forced {
+		t.Fatalf("expected default command output, out=%s", out)
 	}
 }
 
 func TestLiveGoCompatToPythonRnsh(t *testing.T) {
+	runGoCompatToPythonRnsh(t, false)
+}
+
+func TestLiveGoCompatToPythonRnshNullStdin(t *testing.T) {
+	runGoCompatToPythonRnsh(t, true)
+}
+
+func runGoCompatToPythonRnsh(t *testing.T, nullStdin bool) {
 	liveOrSkip(t)
 	script := filepath.Join(repoRoot(t), "tests", "interop", "py", "rnsh_listen.py")
 	if _, err := os.Stat(script); err != nil {
 		t.Skip("rnsh_listen.py missing")
 	}
-	if os.Getenv("RETICULUM_PATH") == "" {
-		t.Skip("RETICULUM_PATH required for Python rnsh")
+	rpath := harness.ReticulumPath()
+	if rpath == "" {
+		t.Skip("no Python RNS found (set RETICULUM_PATH or PYTHON_INTEROP)")
 	}
 
 	portA := freeUDPPort(t)
@@ -269,6 +282,7 @@ func TestLiveGoCompatToPythonRnsh(t *testing.T) {
 	defer cancel()
 	py := exec.CommandContext(ctx, pythonExe(), script)
 	py.Env = append(os.Environ(),
+		"RETICULUM_PATH="+rpath,
 		"INTEROP_CONFIG_DIR="+cfgDirA,
 		"INTEROP_LISTEN_PORT="+strconv.Itoa(portA),
 		"INTEROP_FORWARD_PORT="+strconv.Itoa(portB),
@@ -291,11 +305,30 @@ func TestLiveGoCompatToPythonRnsh(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
+	// Keep draining the listener stdout so RNS logging or prints can never
+	// fill the pipe and block the Python session pump.
+	go func() { _, _ = io.Copy(io.Discard, stdout) }()
 
 	rgoshBin := ensureRgosh(t)
-	cmd := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "--compat", "-N", "-m", destHex, "/bin/echo", "py-rnsh-ok")
+	cmd := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirB, "--compat", "-N", "-m", "-v", "-w", "20", destHex, "/bin/echo", "py-rnsh-ok")
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdinR.Close(); _ = stdinW.Close() }()
+	// An immediate stdin EOF makes Python's listener close the child stdin and
+	// race its own reaper, so it never emits CommandExitedMessage. rgosh now
+	// delays that EOF in compat mode. The null stdin case covers it.
+	if nullStdin {
+		cmd.Stdin = bytes.NewReader(nil)
+	} else {
+		cmd.Stdin = stdinR
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if logBytes, rerr := os.ReadFile(filepath.Join(cfgDirA, "logfile")); rerr == nil && len(logBytes) > 0 {
+			t.Logf("python rns log tail:\n%s", tailLines(string(logBytes), 60))
+		}
 		t.Fatalf("rgosh --compat: %v\n%s", err, out)
 	}
 	if !bytes.Contains(out, []byte("py-rnsh-ok")) {
@@ -309,8 +342,9 @@ func TestLivePythonRnshToGoCompat(t *testing.T) {
 	if _, err := os.Stat(script); err != nil {
 		t.Skip("rnsh_client.py missing")
 	}
-	if os.Getenv("RETICULUM_PATH") == "" {
-		t.Skip("RETICULUM_PATH required for Python rnsh")
+	rpath := harness.ReticulumPath()
+	if rpath == "" {
+		t.Skip("no Python RNS found (set RETICULUM_PATH or PYTHON_INTEROP)")
 	}
 
 	portA := freeUDPPort(t)
@@ -324,26 +358,31 @@ func TestLivePythonRnshToGoCompat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	listen := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirA, "-l", "-n", "--compat", "/bin/echo", "go-compat-ok")
+	listen := exec.CommandContext(ctx, rgoshBin, "-config", cfgDirA, "-l", "-n", "-v", "--compat", "/bin/echo", "go-compat-ok")
+	listenLog, lerr := os.Create(filepath.Join(os.TempDir(), fmt.Sprintf("rgosh-listen-%d.log", time.Now().UnixNano())))
+	if lerr == nil {
+		listen.Stdout = listenLog
+		listen.Stderr = listenLog
+		t.Logf("listener log: %s", listenLog.Name())
+	}
 	if err := listen.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = listen.Process.Kill() }()
+	defer func() {
+		_ = listen.Process.Kill()
+		if listenLog != nil {
+			_ = listenLog.Close()
+		}
+	}()
 	time.Sleep(800 * time.Millisecond)
 
 	idPath := filepath.Join(cfgDirA, "storage", "identities", rnsutil.RnshAppName)
-	id, err := identity.FromFile(idPath)
-	if err != nil {
-		time.Sleep(500 * time.Millisecond)
-		id, err = identity.FromFile(idPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	id := waitIdentityFile(t, idPath)
 	destHex := hex.EncodeToString(destination.Hash(id, rnsutil.RnshAppName))
 
 	py := exec.CommandContext(ctx, pythonExe(), script)
 	py.Env = append(os.Environ(),
+		"RETICULUM_PATH="+rpath,
 		"INTEROP_CONFIG_DIR="+cfgDirB,
 		"INTEROP_LISTEN_PORT="+strconv.Itoa(portB),
 		"INTEROP_FORWARD_PORT="+strconv.Itoa(portA),
@@ -351,13 +390,32 @@ func TestLivePythonRnshToGoCompat(t *testing.T) {
 		"INTEROP_COMMAND=/bin/echo go-compat-ok",
 	)
 	out, err := py.CombinedOutput()
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 77 {
-			t.Skip("python rnsh unavailable")
+	dumpPyLog := func() {
+		if logBytes, rerr := os.ReadFile(filepath.Join(cfgDirB, "logfile")); rerr == nil && len(logBytes) > 0 {
+			t.Logf("python rns log tail:\n%s", tailLines(string(logBytes), 60))
 		}
-		t.Fatalf("python rnsh client: %v\n%s", err, out)
+	}
+	// rnsh returns 255 on teardown if the channel closes before the local
+	// session reaps the exit status, even when the command already ran and
+	// its output arrived. The interop assertion is the echoed marker, so
+	// check it before the exit code.
+	if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 77 {
+		t.Skip("python rnsh unavailable")
 	}
 	if !bytes.Contains(out, []byte("go-compat-ok")) {
-		t.Fatalf("missing output: %s", out)
+		dumpPyLog()
+		t.Fatalf("missing output (err=%v): %s", err, out)
 	}
+	if err != nil {
+		dumpPyLog()
+		t.Fatalf("python rnsh client: %v\n%s", err, out)
+	}
+}
+
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }

@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-// Live rnx / rgox interop: Go↔Go and Go↔Python over UDP.
+// Live rnx / rgox interop: Go< to Go and Go< to Python over UDP.
 // Set RUN_LIVE_INTEROP=1 to enable. Python tests also need rnx on PATH
 // (or RETICULUM_PATH pointing at a Reticulum checkout with RNS.Utilities.rnx).
 
@@ -22,11 +22,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	rlink "quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	rlink "git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
 )
 
 func writeUDPPeerConfig(t *testing.T, dir string, listen, peerPort int) {
@@ -42,8 +42,16 @@ func writeUDPPeerConfig(t *testing.T, dir string, listen, peerPort int) {
 		"    enabled = yes",
 		"    listen_ip = 127.0.0.1",
 		"    listen_port = " + strconv.Itoa(listen),
-		"    target_host = 127.0.0.1",
-		"    target_port = " + strconv.Itoa(peerPort),
+		"    forward_ip = 127.0.0.1",
+		"    forward_port = " + strconv.Itoa(peerPort),
+		"",
+		// Keep the stamped wire shape but cheap to mine. The default
+		// destination cost of 25 can exceed the path-wait deadlines when
+		// the runner is under load.
+		"[stamps]",
+		"destination_value = 8",
+		"destination_cost = 8",
+		"lr_cost = 8",
 		"",
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(cfg), 0o600); err != nil {
@@ -83,7 +91,7 @@ func TestLiveGoToGoRNXCommand(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
@@ -119,7 +127,7 @@ func TestLiveGoToGoRNXCommand(t *testing.T) {
 	if err := nB.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nB.Stop()
+	defer func() { _ = nB.Stop() }()
 
 	destHash := dest.GetHash()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -178,7 +186,7 @@ func TestLiveRgoxCLIAgainstGoListenerUDP(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
@@ -262,7 +270,7 @@ func TestLiveGoRNXListenerPythonRNXClient(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
@@ -372,7 +380,7 @@ func TestLiveRNXAllowListRejects(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
@@ -420,7 +428,7 @@ func TestLiveRNXAllowListRejects(t *testing.T) {
 	if err := nB.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nB.Stop()
+	defer func() { _ = nB.Stop() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -464,7 +472,7 @@ func TestLiveRNXLargeOutput(t *testing.T) {
 	if err := nA.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nA.Stop()
+	defer func() { _ = nA.Stop() }()
 
 	idListen, err := identity.New()
 	if err != nil {
@@ -495,7 +503,7 @@ func TestLiveRNXLargeOutput(t *testing.T) {
 	if err := nB.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer nB.Stop()
+	defer func() { _ = nB.Stop() }()
 
 	idClient, err := identity.New()
 	if err != nil {

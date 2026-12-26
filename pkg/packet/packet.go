@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package packet
@@ -10,9 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unsafe"
 
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 // Packet represents a Reticulum packet with header, destination, context and payload.
@@ -38,6 +39,7 @@ type Packet struct {
 
 	SentAt     time.Time
 	PacketHash []byte
+	hashBuf    [32]byte
 	RatchetID  []byte
 
 	RSSI *float64
@@ -92,6 +94,18 @@ func nextRawWireCap(need int) int {
 	return rounded
 }
 
+// byteRangesOverlap reports whether two byte slices share any backing memory.
+func byteRangesOverlap(a, b []byte) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	ap := uintptr(unsafe.Pointer(unsafe.SliceData(a))) // #nosec G103 -- backing-array overlap check only
+	bp := uintptr(unsafe.Pointer(unsafe.SliceData(b))) // #nosec G103 -- backing-array overlap check only
+	ae := ap + uintptr(len(a))
+	be := bp + uintptr(len(b))
+	return ap < be && bp < ae
+}
+
 // PacketConfig holds the parameters used to create a new packet.
 type PacketConfig struct {
 	DestType      byte
@@ -127,12 +141,24 @@ func NewPacket(destType byte, data []byte, packetType byte, context byte,
 	}
 }
 
+func (p *Packet) headerFlags() byte {
+	flags := byte(0)
+	flags |= (p.HeaderType << 6) & HeaderMaskHeaderType
+	flags |= (p.ContextFlag << 5) & HeaderMaskContextFlag
+	flags |= (p.TransportType << 4) & HeaderMaskTransportType
+	flags |= (p.DestinationType << 2) & HeaderMaskDestinationType
+	flags |= p.PacketType & HeaderMaskPacketType
+	return flags
+}
+
 func (p *Packet) Pack() error {
 	if p.Packed {
 		return nil
 	}
 
-	debug.Log(debug.DebugPackets, "Packing packet", "type", p.PacketType, "header", p.HeaderType)
+	if debug.Enabled(debug.DebugPackets) {
+		debug.Log(debug.DebugPackets, "Packing packet", "type", p.PacketType, "header", p.HeaderType)
+	}
 
 	if n := len(p.DestinationHash); n != 0 && n != TruncatedHashLength {
 		return fmt.Errorf("destination hash must be %d bytes, got %d", TruncatedHashLength, n)
@@ -146,21 +172,16 @@ func (p *Packet) Pack() error {
 		}
 	}
 
-	flags := byte(0)
-	flags |= (p.HeaderType << 6) & HeaderMaskHeaderType
-	flags |= (p.ContextFlag << 5) & HeaderMaskContextFlag
-	flags |= (p.TransportType << 4) & HeaderMaskTransportType
-	flags |= (p.DestinationType << 2) & HeaderMaskDestinationType
-	flags |= p.PacketType & HeaderMaskPacketType
+	flags := p.headerFlags()
 
-	if debug.GetDebugLevel() >= debug.DebugTrace {
+	if debug.Enabled(debug.DebugTrace) {
 		debug.Log(debug.DebugTrace, "Created packet header", "flags", fmt.Sprintf("%08b", flags), "hops", p.Hops)
 	}
 
 	need := 2 + len(p.DestinationHash) + 1 + len(p.Data)
 	if p.HeaderType == HeaderType2 {
 		need += len(p.TransportID)
-		if debug.GetDebugLevel() >= debug.DebugAll {
+		if debug.Enabled(debug.DebugAll) {
 			debug.Log(debug.DebugAll, "Added transport ID to header", "transport_id", fmt.Sprintf("%x", p.TransportID))
 		}
 	}
@@ -170,18 +191,17 @@ func (p *Packet) Pack() error {
 	payload := p.Data
 
 	var raw []byte
-	if cap(p.Raw) >= need {
-		// Unpack leaves DestinationHash, TransportID, and Data as views into Raw.
-		// Reusing that buffer would clobber those views while packing (especially
-		// HT1 to HT2 upgrades used by multi-hop SendPacket rewrap).
-		destHash = append([]byte(nil), destHash...)
-		if len(transportID) > 0 {
-			transportID = append([]byte(nil), transportID...)
-		}
-		payload = append([]byte(nil), payload...)
-		p.DestinationHash = destHash
-		p.TransportID = transportID
-		p.Data = payload
+	// Raw can only be reused when none of the input fields are views into it.
+	// Unpack leaves DestinationHash, TransportID, and Data inside Raw. Copying
+	// them before every rewrap costs two or three allocations per relayed
+	// packet. Writing into a fresh backing array preserves those views without
+	// the copies, while independent caller-owned fields still reuse Raw with
+	// zero allocations on warm paths.
+	reuse := cap(p.Raw) >= need &&
+		!byteRangesOverlap(p.Raw[:cap(p.Raw)], destHash) &&
+		!byteRangesOverlap(p.Raw[:cap(p.Raw)], transportID) &&
+		!byteRangesOverlap(p.Raw[:cap(p.Raw)], payload)
+	if reuse {
 		raw = p.Raw[:0]
 	} else {
 		newCap := need
@@ -199,13 +219,22 @@ func (p *Packet) Pack() error {
 	raw = append(raw, payload...)
 	p.Raw = raw
 
-	hdrLen := 2 + len(destHash) + 1
-	if p.HeaderType == HeaderType2 {
-		hdrLen += len(transportID)
+	if debug.Enabled(debug.DebugPackets) {
+		hdrLen := 2 + len(destHash) + 1
+		if p.HeaderType == HeaderType2 {
+			hdrLen += len(transportID)
+		}
+		debug.Log(debug.DebugPackets, "Final header length", "bytes", hdrLen)
 	}
-	debug.Log(debug.DebugPackets, "Final header length", "bytes", hdrLen)
-	debug.Log(debug.DebugTrace, "Final packet size", "bytes", len(p.Raw))
+	if debug.Enabled(debug.DebugTrace) {
+		debug.Log(debug.DebugTrace, "Final packet size", "bytes", len(p.Raw))
+	}
 
+	if p.PacketType == PacketTypeAnnounce && p.HeaderType == HeaderType1 {
+		if len(p.Raw)+TruncatedHashLength > MTU {
+			return fmt.Errorf("transport-inserted announce packet size of %d exceeds MTU of %d bytes", len(p.Raw)+TruncatedHashLength, MTU)
+		}
+	}
 	if len(p.Raw) > MTU {
 		return errors.New("packet size exceeds MTU")
 	}
@@ -216,6 +245,49 @@ func (p *Packet) Pack() error {
 	if debug.Enabled(debug.DebugAll) {
 		debug.Log(debug.DebugAll, "Packet hash", "hash", fmt.Sprintf("%x", p.PacketHash))
 	}
+	return nil
+}
+
+// PrepareHT1Buffer writes the header type 1 prefix into Raw and returns the
+// payload region for in-place encryption or a copy. destHash must be
+// TruncatedHashLength bytes and must not alias Raw.
+func (p *Packet) PrepareHT1Buffer(destHash []byte, payloadLen int) ([]byte, error) {
+	if len(destHash) != TruncatedHashLength {
+		return nil, fmt.Errorf("destination hash must be %d bytes, got %d", TruncatedHashLength, len(destHash))
+	}
+	if p.HeaderType != HeaderType1 {
+		return nil, errors.New("PrepareHT1Buffer requires header type 1")
+	}
+	need := HeaderType1Overhead + payloadLen
+	if need > MTU {
+		return nil, errors.New("packet size exceeds MTU")
+	}
+	raw := p.Raw
+	if cap(raw) < need {
+		raw = make([]byte, need, nextRawWireCap(need))
+	} else {
+		raw = raw[:need]
+	}
+	raw[0] = p.headerFlags()
+	raw[1] = p.Hops
+	copy(raw[2:2+TruncatedHashLength], destHash)
+	raw[2+TruncatedHashLength] = p.Context
+	p.Raw = raw
+	p.DestinationHash = destHash
+	p.Data = raw[HeaderType1Overhead:]
+	p.Packed = false
+	p.hashValid = false
+	return p.Data, nil
+}
+
+// CommitPacked hashes a Raw buffer previously filled by PrepareHT1Buffer.
+func (p *Packet) CommitPacked() error {
+	if len(p.Raw) > MTU {
+		return errors.New("packet size exceeds MTU")
+	}
+	p.Packed = true
+	p.hashValid = false
+	p.updateHash()
 	return nil
 }
 
@@ -262,7 +334,8 @@ func (p *Packet) Unpack() error {
 
 	p.Packed = false
 	p.hashValid = false
-	p.updateHash()
+	// Hash lazily on first GetHash: packets dropped before the dedup filter
+	// (foreign transport id, bad hops, malformed) never pay the SHA-256.
 	return nil
 }
 
@@ -285,11 +358,9 @@ func (p *Packet) updateHash() {
 		hb := p.hashableInto(scratch[:0])
 		sum = sha256.Sum256(hb)
 	}
-	if cap(p.PacketHash) < sha256.Size {
-		p.PacketHash = make([]byte, sha256.Size)
-	} else {
-		p.PacketHash = p.PacketHash[:sha256.Size]
-	}
+	// Always bind PacketHash to this packet's hashBuf so a value-copied
+	// Packet cannot keep writing into another packet's buffer.
+	p.PacketHash = p.hashBuf[:]
 	copy(p.PacketHash, sum[:])
 	p.hashValid = true
 }
@@ -368,7 +439,7 @@ func NewAnnouncePacket(destHash []byte, identity *identity.Identity, appData []b
 	nameHash10 := nameHash[:10]
 	debug.Log(debug.DebugPackets, "Using name hash", "name", appName, "hash", fmt.Sprintf("%x", nameHash10))
 
-	// Create random hash (10 bytes) - 5 bytes random + 5 bytes time
+	// Create random hash (10 bytes): 5 bytes random + 5 bytes time
 	randomHash := make([]byte, 10)
 	_, err := rand.Read(randomHash[:5]) // #nosec G104
 	if err != nil {

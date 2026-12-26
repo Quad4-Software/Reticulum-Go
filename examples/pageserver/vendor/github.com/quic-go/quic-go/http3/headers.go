@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -25,7 +24,48 @@ type qpackError struct{ err error }
 func (e *qpackError) Error() string { return fmt.Sprintf("qpack: %v", e.err) }
 func (e *qpackError) Unwrap() error { return e.err }
 
-var errHeaderTooLarge = errors.New("http3: headers too large")
+// A fieldSectionReadError means that a field section was not read, so it wasn't decoded either.
+type fieldSectionReadError struct{ err error }
+
+func (e *fieldSectionReadError) Error() string { return e.err.Error() }
+func (e *fieldSectionReadError) Unwrap() error { return e.err }
+
+type headerFieldError struct {
+	error
+	InvalidName  bool
+	InvalidValue bool
+}
+
+var (
+	errHeaderTooLarge       = errors.New("http3: headers too large")
+	errHeadersFrameTooLarge = errors.New("http3: HEADERS frame too large")
+)
+
+// decodeErrorCode is the stream error code for a header section that failed to decode.
+func decodeErrorCode(err error) quic.StreamErrorCode {
+	if _, ok := errors.AsType[*qpackError](err); ok {
+		return quic.StreamErrorCode(ErrCodeQPACKDecompressionFailed)
+	}
+	return quic.StreamErrorCode(ErrCodeMessageError)
+}
+
+// readHeaderBlock preallocates up to 8 KiB, growing larger buffers as data arrives.
+// The caller must check length against the configured header size limit first.
+func readHeaderBlock(r io.Reader, length uint64) ([]byte, error) {
+	const maxInitialBufferSize = 8 << 10
+
+	b := make([]byte, min(length, maxInitialBufferSize))
+	if length <= maxInitialBufferSize {
+		_, err := io.ReadFull(r, b)
+		return b, err
+	}
+	buf := bytes.NewBuffer(b[:0])
+	n, err := io.CopyN(buf, r, int64(length))
+	if errors.Is(err, io.EOF) && n > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	return buf.Bytes(), err
+}
 
 type header struct {
 	// Pseudo header fields defined in RFC 9114
@@ -38,22 +78,14 @@ type header struct {
 	Protocol string
 	// parsed and deduplicated. -1 if no Content-Length header is sent
 	ContentLength int64
-	// all non-pseudo headers
+	// all non-pseudo headers.
+	// Some pseudo-header keys with nil values are temporarily added to track presence.
 	Headers http.Header
-}
-
-// connection-specific header fields must not be sent on HTTP/3
-var invalidHeaderFields = [...]string{
-	"connection",
-	"keep-alive",
-	"proxy-connection",
-	"transfer-encoding",
-	"upgrade",
 }
 
 func parseHeaders(decodeFn qpack.DecodeFunc, isRequest bool, sizeLimit int, headerFields *[]qpack.HeaderField) (header, error) {
 	hdr := header{Headers: make(http.Header)}
-	var readFirstRegularHeader, readContentLength bool
+	var readFirstRegularHeader, readContentLength, hasMethod, hasStatus bool
 	var contentLengthStr string
 	for {
 		h, err := decodeFn()
@@ -85,22 +117,29 @@ func parseHeaders(decodeFn qpack.DecodeFunc, isRequest bool, sizeLimit int, head
 			var isDuplicatePseudoHeader bool // pseudo headers are allowed to appear exactly once
 			switch h.Name {
 			case ":path":
-				isDuplicatePseudoHeader = hdr.Path != ""
+				_, isDuplicatePseudoHeader = hdr.Headers[h.Name]
+				hdr.Headers[h.Name] = nil
 				hdr.Path = h.Value
 			case ":method":
-				isDuplicatePseudoHeader = hdr.Method != ""
+				isDuplicatePseudoHeader = hasMethod
+				hasMethod = true
 				hdr.Method = h.Value
 			case ":authority":
-				isDuplicatePseudoHeader = hdr.Authority != ""
+				_, isDuplicatePseudoHeader = hdr.Headers[h.Name]
+				hdr.Headers[h.Name] = nil
 				hdr.Authority = h.Value
 			case ":protocol": // RFC 9220
-				isDuplicatePseudoHeader = hdr.Protocol != ""
+				_, isDuplicatePseudoHeader = hdr.Headers[h.Name]
+				hdr.Headers[h.Name] = nil
 				hdr.Protocol = h.Value
 			case ":scheme":
-				isDuplicatePseudoHeader = hdr.Scheme != ""
-				hdr.Scheme = h.Value
+				_, isDuplicatePseudoHeader = hdr.Headers[h.Name]
+				hdr.Headers[h.Name] = nil
+				// URI schemes are case-insensitive and canonically lowercase, see section 3.1 of RFC 3986
+				hdr.Scheme = strings.ToLower(h.Value)
 			case ":status":
-				isDuplicatePseudoHeader = hdr.Status != ""
+				isDuplicatePseudoHeader = hasStatus
+				hasStatus = true
 				hdr.Status = h.Value
 				isResponsePseudoHeader = true
 			default:
@@ -116,7 +155,7 @@ func parseHeaders(decodeFn qpack.DecodeFunc, isRequest bool, sizeLimit int, head
 				return header{}, fmt.Errorf("invalid response pseudo header: %s", h.Name)
 			}
 		} else {
-			if err := validateRegularHeaderField(h); err != nil {
+			if err := validateRegularHeaderField(h, isRequest); err != nil {
 				return header{}, err
 			}
 			readFirstRegularHeader = true
@@ -150,30 +189,61 @@ func parseHeaders(decodeFn qpack.DecodeFunc, isRequest bool, sizeLimit int, head
 
 func validateHeaderFieldNameAndValue(h qpack.HeaderField) error {
 	// field names need to be lowercase, see section 4.2 of RFC 9114
-	if strings.ToLower(h.Name) != h.Name {
-		return fmt.Errorf("header field is not lower-case: %s", h.Name)
+	lowercase := strings.ToLower(h.Name) == h.Name
+	invalidName := !httpguts.ValidHeaderFieldName(strings.TrimPrefix(h.Name, ":")) || !lowercase
+	invalidValue := !httpguts.ValidHeaderFieldValue(h.Value)
+	if !lowercase {
+		return &headerFieldError{
+			error:        fmt.Errorf("header field is not lower-case: %s", h.Name),
+			InvalidName:  invalidName,
+			InvalidValue: invalidValue,
+		}
 	}
-	if !httpguts.ValidHeaderFieldValue(h.Value) {
-		return fmt.Errorf("invalid header field value for %s: %q", h.Name, h.Value)
+	if invalidValue {
+		return &headerFieldError{
+			error:        fmt.Errorf("invalid header field value for %s: %q", h.Name, h.Value),
+			InvalidName:  invalidName,
+			InvalidValue: invalidValue,
+		}
+	}
+	if invalidName {
+		return &headerFieldError{
+			error:        fmt.Errorf("invalid header field name: %q", h.Name),
+			InvalidName:  invalidName,
+			InvalidValue: invalidValue,
+		}
 	}
 	return nil
 }
 
-func validateRegularHeaderField(h qpack.HeaderField) error {
-	if !httpguts.ValidHeaderFieldName(h.Name) {
-		return fmt.Errorf("invalid header field name: %q", h.Name)
+// isForbiddenField reports whether HTTP/3 forbids a field with a lower-case name.
+// Connection-specific fields are forbidden. The only exception is TE in a request header,
+// which must not contain any value other than "trailers".
+func isForbiddenField(name, value string, isRequestHeader bool) bool {
+	switch name {
+	case "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade":
+		return true
+	case "te":
+		return !isRequestHeader || value != "trailers"
 	}
-	if slices.Contains(invalidHeaderFields[:], h.Name) {
-		return fmt.Errorf("invalid header field name: %q", h.Name)
-	}
-	if h.Name == "te" && h.Value != "trailers" {
-		return fmt.Errorf("invalid TE header field value: %q", h.Value)
+	return false
+}
+
+func validateRegularHeaderField(h qpack.HeaderField, isRequestHeader bool) error {
+	if isForbiddenField(h.Name, h.Value, isRequestHeader) {
+		return fmt.Errorf("invalid connection-specific header field %s: %q", h.Name, h.Value)
 	}
 	return nil
+}
+
+// canSendField reports whether a field with a lower-case name is valid
+// and allowed in a response header or a trailer section.
+func canSendField(name, value string) bool {
+	return httpguts.ValidHeaderFieldName(name) && httpguts.ValidHeaderFieldValue(value) && !isForbiddenField(name, value, false)
 }
 
 func validateTrailerHeaderField(h qpack.HeaderField) error {
-	if err := validateRegularHeaderField(h); err != nil {
+	if err := validateRegularHeaderField(h, false); err != nil {
 		return err
 	}
 	if !httpguts.ValidTrailerHeader(h.Name) {
@@ -221,12 +291,47 @@ func requestFromHeaders(decodeFn qpack.DecodeFunc, sizeLimit int, headerFields *
 	if err != nil {
 		return nil, err
 	}
+	_, hasPath := hdr.Headers[":path"]
+	_, hasAuthority := hdr.Headers[":authority"]
+	_, hasScheme := hdr.Headers[":scheme"]
+	_, hasProtocol := hdr.Headers[":protocol"]
+	delete(hdr.Headers, ":path")
+	delete(hdr.Headers, ":authority")
+	delete(hdr.Headers, ":scheme")
+	delete(hdr.Headers, ":protocol")
+
+	if hdr.Method == "" {
+		return nil, errors.New(":method must not be empty")
+	}
+	if !validMethod(hdr.Method) {
+		return nil, fmt.Errorf("invalid :method: %q", hdr.Method)
+	}
+
+	// RFC 9114, Section 4.3.1 allows Host as an alternative to :authority.
+	hosts := hdr.Headers["Host"]
+	if len(hosts) > 1 {
+		return nil, errors.New("too many Host headers")
+	}
+	host := hdr.Headers.Get("Host")
+	// If both are present, they must contain the same value.
+	if hasAuthority && len(hosts) > 0 && hdr.Authority != host {
+		return nil, errors.New(":authority and Host header field values do not match")
+	}
+	isConnect := hdr.Method == http.MethodConnect
+	// If :authority is missing, use Host as a fallback for HTTP(S) requests.
+	// CONNECT requests are excluded since they must provide :authority (RFC 9114, Section 4.4).
+	if !isConnect && !hasAuthority && (hdr.Scheme == "http" || hdr.Scheme == "https") {
+		hdr.Authority = host
+	}
+	if strings.Contains(hdr.Authority, "@") && (hdr.Scheme == "http" || hdr.Scheme == "https") {
+		return nil, errors.New("userinfo is not allowed in :authority")
+	}
+
 	// concatenate cookie headers, see https://tools.ietf.org/html/rfc6265#section-5.4
 	if len(hdr.Headers["Cookie"]) > 0 {
 		hdr.Headers.Set("Cookie", strings.Join(hdr.Headers["Cookie"], "; "))
 	}
 
-	isConnect := hdr.Method == http.MethodConnect
 	// Extended CONNECT, see https://datatracker.ietf.org/doc/html/rfc8441#section-4
 	isExtendedConnected := isConnect && hdr.Protocol != ""
 	if isExtendedConnected {
@@ -237,15 +342,30 @@ func requestFromHeaders(decodeFn qpack.DecodeFunc, sizeLimit int, headerFields *
 			return nil, errors.New("extended CONNECT: :scheme, :path and :authority must not be empty")
 		}
 	} else if isConnect {
-		if hdr.Path != "" || hdr.Authority == "" { // normal CONNECT
-			return nil, errors.New(":path must be empty and :authority must not be empty")
+		if hasScheme || hasPath || hdr.Authority == "" { // normal CONNECT
+			return nil, errors.New(":scheme and :path must be omitted and :authority must not be empty")
 		}
-	} else if len(hdr.Path) == 0 || len(hdr.Authority) == 0 || len(hdr.Method) == 0 {
-		return nil, errors.New(":path, :authority and :method must not be empty")
+	} else if len(hdr.Path) == 0 || len(hdr.Authority) == 0 {
+		return nil, errors.New(":path and :authority must not be empty")
 	}
 
-	if !isExtendedConnected && len(hdr.Protocol) > 0 {
-		return nil, errors.New(":protocol must be empty")
+	if !isExtendedConnected && hasProtocol {
+		return nil, errors.New(":protocol must be omitted")
+	}
+	// url.ParseRequestURI accepts absolute URIs and "*", so validate :path before parsing.
+	validPath := strings.HasPrefix(hdr.Path, "/") || (hdr.Method == http.MethodOptions && hdr.Path == "*")
+	if (!isConnect || isExtendedConnected) && !validPath {
+		return nil, fmt.Errorf("invalid :path: %q", hdr.Path)
+	}
+	// Like net/http's HTTP/2 server, only accept http and https for regular requests.
+	// This also rejects a missing :scheme, see section 4.3.1 of RFC 9114.
+	if !isConnect && hdr.Scheme != "http" && hdr.Scheme != "https" {
+		return nil, fmt.Errorf("invalid :scheme: %q", hdr.Scheme)
+	}
+	// Reject bytes that can't appear in a host and port, see section 4.3.1 of RFC 9114.
+	// Like net/http, we don't validate the host and port syntax, see https://github.com/golang/go/issues/78172.
+	if !httpguts.ValidHostHeader(hdr.Authority) {
+		return nil, fmt.Errorf("invalid :authority: %q", hdr.Authority)
 	}
 
 	var u *url.URL
@@ -253,17 +373,15 @@ func requestFromHeaders(decodeFn qpack.DecodeFunc, sizeLimit int, headerFields *
 
 	protocol := "HTTP/3.0"
 
-	if isConnect {
-		u = &url.URL{}
-		if isExtendedConnected {
-			u, err = url.ParseRequestURI(hdr.Path)
-			if err != nil {
-				return nil, err
-			}
-			protocol = hdr.Protocol
-		} else {
-			u.Path = hdr.Path
+	if isExtendedConnected {
+		u, err = url.ParseRequestURI(hdr.Path)
+		if err != nil {
+			return nil, err
 		}
+		requestURI = hdr.Path
+		protocol = hdr.Protocol
+	} else if isConnect {
+		u = &url.URL{Host: hdr.Authority}
 		requestURI = hdr.Authority
 	} else {
 		u, err = url.ParseRequestURI(hdr.Path)
@@ -272,8 +390,6 @@ func requestFromHeaders(decodeFn qpack.DecodeFunc, sizeLimit int, headerFields *
 		}
 		requestURI = hdr.Path
 	}
-	u.Scheme = hdr.Scheme
-	u.Host = hdr.Authority
 
 	req := &http.Request{
 		Method:        hdr.Method,
@@ -302,7 +418,6 @@ func validExtendedConnectProtocol(protocol string) bool {
 // updateResponseFromHeaders sets up http.Response as an HTTP/3 response,
 // using the decoded qpack header filed.
 // It is only called for the HTTP header (and not the HTTP trailer).
-// It takes an http.Response as an argument to allow the caller to set the trailer later on.
 func updateResponseFromHeaders(rsp *http.Response, decodeFn qpack.DecodeFunc, sizeLimit int, headerFields *[]qpack.HeaderField) error {
 	hdr, err := parseHeaders(decodeFn, false, sizeLimit, headerFields)
 	if err != nil {
@@ -317,9 +432,10 @@ func updateResponseFromHeaders(rsp *http.Response, decodeFn qpack.DecodeFunc, si
 	rsp.Trailer = extractAnnouncedTrailers(rsp.Header)
 	rsp.ContentLength = hdr.ContentLength
 
+	// Status codes have three digits and range from 100 to 599, see section 15 of RFC 9110.
 	status, err := strconv.Atoi(hdr.Status)
-	if err != nil {
-		return fmt.Errorf("invalid status code: %w", err)
+	if err != nil || len(hdr.Status) != 3 || status < 100 || status > 599 {
+		return fmt.Errorf("invalid status code: %q", hdr.Status)
 	}
 	rsp.StatusCode = status
 	rsp.Status = hdr.Status + " " + http.StatusText(status)
@@ -354,17 +470,6 @@ func extractAnnouncedTrailers(header http.Header) http.Header {
 // writeTrailers encodes and writes HTTP trailers as a HEADERS frame.
 // It returns true if trailers were written, false if there were no trailers to write.
 func writeTrailers(wr io.Writer, trailers http.Header, streamID quic.StreamID, qlogger qlogwriter.Recorder) (bool, error) {
-	var hasValues bool
-	for k, vals := range trailers {
-		if httpguts.ValidTrailerHeader(k) && len(vals) > 0 {
-			hasValues = true
-			break
-		}
-	}
-	if !hasValues {
-		return false, nil
-	}
-
 	var buf bytes.Buffer
 	enc := qpack.NewEncoder(&buf)
 	var headerFields []qlog.HeaderField
@@ -381,6 +486,9 @@ func writeTrailers(wr io.Writer, trailers http.Header, streamID quic.StreamID, q
 		}
 		lowercaseKey := strings.ToLower(k)
 		for _, v := range vals {
+			if !canSendField(lowercaseKey, v) {
+				continue
+			}
 			if err := enc.WriteField(qpack.HeaderField{Name: lowercaseKey, Value: v}); err != nil {
 				return false, err
 			}
@@ -388,6 +496,9 @@ func writeTrailers(wr io.Writer, trailers http.Header, streamID quic.StreamID, q
 				headerFields = append(headerFields, qlog.HeaderField{Name: lowercaseKey, Value: v})
 			}
 		}
+	}
+	if buf.Len() == 0 {
+		return false, nil
 	}
 
 	b := make([]byte, 0, frameHeaderLen+buf.Len())
@@ -398,32 +509,4 @@ func writeTrailers(wr io.Writer, trailers http.Header, streamID quic.StreamID, q
 	}
 	_, err := wr.Write(b)
 	return true, err
-}
-
-func decodeTrailers(r io.Reader, hf *headersFrame, maxHeaderBytes int, decoder *qpack.Decoder, qlogger qlogwriter.Recorder, streamID quic.StreamID) (http.Header, error) {
-	if hf.Length > uint64(maxHeaderBytes) {
-		maybeQlogInvalidHeadersFrame(qlogger, streamID, hf.Length)
-		return nil, fmt.Errorf("http3: HEADERS frame too large: %d bytes (max: %d)", hf.Length, maxHeaderBytes)
-	}
-
-	b := make([]byte, hf.Length)
-	if _, err := io.ReadFull(r, b); err != nil {
-		return nil, err
-	}
-	decodeFn := decoder.Decode(b)
-	var fields []qpack.HeaderField
-	var headerFields *[]qpack.HeaderField
-	if qlogger != nil {
-		fields = make([]qpack.HeaderField, 0, 16)
-		headerFields = &fields
-	}
-	trailers, err := parseTrailers(decodeFn, maxHeaderBytes, headerFields)
-	if err != nil {
-		maybeQlogInvalidHeadersFrame(qlogger, streamID, hf.Length)
-		return nil, err
-	}
-	if qlogger != nil {
-		qlogParsedHeadersFrame(qlogger, streamID, hf, fields)
-	}
-	return trailers, nil
 }

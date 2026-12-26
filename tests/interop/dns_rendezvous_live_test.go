@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live Go-Go DNS rendezvous: in-process DNS TXT server plus UDP peer.
@@ -18,8 +18,8 @@ import (
 
 	"github.com/miekg/dns"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
 )
 
 func TestLiveInteropDNSRendezvousGoGo(t *testing.T) {
@@ -29,7 +29,7 @@ func TestLiveInteropDNSRendezvousGoGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer peer.Close()
+	defer func() { _ = peer.Close() }()
 	peerPort := peer.LocalAddr().(*net.UDPAddr).Port
 	go func() {
 		buf := make([]byte, 2048)
@@ -46,7 +46,7 @@ func TestLiveInteropDNSRendezvousGoGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dnsUDP.Close()
+	defer func() { _ = dnsUDP.Close() }()
 	dnsPort := dnsUDP.LocalAddr().(*net.UDPAddr).Port
 
 	mux := dns.NewServeMux()
@@ -88,7 +88,7 @@ func TestLiveInteropDNSRendezvousGoGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer di.Stop()
+	defer func() { _ = di.Stop() }()
 
 	var got atomic.Pointer[[]byte]
 	di.SetPacketCallback(func(data []byte, _ common.NetworkInterface) {

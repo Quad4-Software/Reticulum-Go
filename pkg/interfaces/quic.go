@@ -1,7 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
-
-//go:build !js && !tinygo
+//go:build !js && !rns_slim && !tinygo
 
 package interfaces
 
@@ -12,13 +11,14 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
 )
 
 const (
@@ -26,6 +26,40 @@ const (
 	quicHandshakeTimeout = 10 * time.Second
 	quicIdleTimeout      = 60 * time.Second
 )
+
+func init() {
+	registerBuiltinFromConfig("QUICClientInterface", newQUICClientFromConfig)
+	registerBuiltinFromConfig("QUICServerInterface", newQUICServerFromConfig)
+}
+
+func newQUICClientFromConfig(name string, cfg *common.InterfaceConfig, _ *FromConfigContext) (Interface, error) {
+	return NewQUICClientInterfaceWithRetries(
+		name,
+		cfg.TargetHost,
+		cfg.TargetPort,
+		cfg.Enabled,
+		MaxReconnectTriesFromConfig(cfg),
+		QUICClientOptions{
+			CertFile: cfg.CertFile,
+			KeyFile:  cfg.KeyFile,
+			PeerKey:  cfg.PeerKey,
+			SNI:      cfg.SNI,
+		},
+	)
+}
+
+func newQUICServerFromConfig(name string, cfg *common.InterfaceConfig, _ *FromConfigContext) (Interface, error) {
+	return NewQUICServerInterface(
+		name,
+		cfg.Address,
+		cfg.Port,
+		QUICServerOptions{
+			CertFile: cfg.CertFile,
+			KeyFile:  cfg.KeyFile,
+			PeerKey:  cfg.PeerKey,
+		},
+	)
+}
 
 // quicSessionConn wraps a bidirectional QUIC stream and its parent connection as net.Conn.
 type quicSessionConn struct {
@@ -76,6 +110,7 @@ type QUICClientInterface struct {
 	maxReconnectTries int
 	done              chan struct{}
 	stopOnce          sync.Once
+	readerActive      atomic.Bool
 	reconnect         *reconnectDriver
 	txFrame           []byte
 	txMu              sync.Mutex
@@ -120,6 +155,7 @@ func NewQUICClientInterfaceWithRetries(name, targetHost string, targetPort int, 
 		txFrame:           make([]byte, 0, DefaultMTU*2+4),
 	}
 	qc.MTU = DefaultMTU
+	qc.Bitrate = BitrateGuess
 	qc.initReconnectDriver()
 	if enabled {
 		qc.startReconnect()
@@ -137,6 +173,9 @@ func (qc *QUICClientInterface) initReconnectDriver() {
 
 func (qc *QUICClientInterface) dialSession() (net.Conn, error) {
 	addr := net.JoinHostPort(qc.targetAddr, fmt.Sprintf("%d", qc.targetPort))
+	if len(qc.peerPin) == 0 && qc.GetIFAC() == nil {
+		debug.Log(debug.DebugWarning, "QUIC interface has neither peer_key nor IFAC. Transport is unauthenticated", "name", qc.Name)
+	}
 	tlsConf := buildQUICClientTLS(qc.sni, qc.peerPin, qc.clientCert)
 	ctx, cancel := context.WithTimeout(context.Background(), quicDialTimeout)
 	defer cancel()
@@ -163,7 +202,9 @@ func (qc *QUICClientInterface) onConnected(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	go qc.readLoop()
+	if qc.readerActive.CompareAndSwap(false, true) {
+		go qc.readLoop()
+	}
 }
 
 func (qc *QUICClientInterface) adoptConn(conn net.Conn) bool {
@@ -210,7 +251,9 @@ func (qc *QUICClientInterface) Start() error {
 	}
 	if qc.conn != nil {
 		qc.Online = true
-		go qc.readLoop()
+		if qc.readerActive.CompareAndSwap(false, true) {
+			go qc.readLoop()
+		}
 		qc.Mutex.Unlock()
 		return nil
 	}
@@ -298,6 +341,7 @@ func (qc *QUICClientInterface) Send(data []byte, address string) error {
 }
 
 func (qc *QUICClientInterface) readLoop() {
+	defer qc.readerActive.Store(false)
 	decoder := newHDLCToggleStreamDecoder(qc.MTU, func(payload []byte) {
 		if len(payload) == 0 {
 			return
@@ -415,6 +459,7 @@ func NewQUICServerInterface(name, bindAddr string, bindPort int, opts QUICServer
 		txFrame:       make([]byte, 0, DefaultMTU*2+4),
 	}
 	qs.MTU = DefaultMTU
+	qs.Bitrate = BitrateGuess
 	return qs, nil
 }
 
@@ -448,6 +493,9 @@ func (qs *QUICServerInterface) Start() error {
 	qs.Mutex.Unlock()
 
 	addr := net.JoinHostPort(qs.bindAddr, fmt.Sprintf("%d", qs.bindPort))
+	if len(qs.peerPin) == 0 && qs.GetIFAC() == nil {
+		debug.Log(debug.DebugWarning, "QUIC server has neither peer_key nor IFAC. Transport is unauthenticated", "name", qs.Name)
+	}
 	tlsConf := buildQUICServerTLS(qs.serverCert, qs.peerPin)
 	ln, err := quic.ListenAddr(addr, tlsConf, quicConfig())
 	if err != nil {
@@ -496,6 +544,11 @@ func (qs *QUICServerInterface) acceptLoop(ctx context.Context, ln *quic.Listener
 			default:
 			}
 			debug.Log(debug.DebugVerbose, "QUIC accept error", "name", qs.Name, "error", err)
+			select {
+			case <-time.After(50 * time.Millisecond):
+			case <-ctx.Done():
+				return
+			}
 			continue
 		}
 		d, release := protect.AdmitConn(qs.Name)
@@ -517,13 +570,16 @@ func (qs *QUICServerInterface) handleConn(ctx context.Context, conn *quic.Conn) 
 		return
 	}
 	sess := &quicSessionConn{stream: stream, conn: conn}
-	addr := conn.RemoteAddr().String()
+	// Key on the session pointer, not the remote address: multiple QUIC
+	// connections can share one 4-tuple, and an addr-keyed delete can evict
+	// a newer session when an older one exits.
+	key := fmt.Sprintf("%p", sess)
 	qs.Mutex.Lock()
-	qs.connections[addr] = sess
+	qs.connections[key] = sess
 	qs.Mutex.Unlock()
 	defer func() {
 		qs.Mutex.Lock()
-		delete(qs.connections, addr)
+		delete(qs.connections, key)
 		qs.Mutex.Unlock()
 		_ = sess.Close()
 	}()
@@ -616,9 +672,9 @@ func (qs *QUICServerInterface) ProcessOutgoing(data []byte) error {
 		conns = append(conns, c)
 	}
 	qs.Mutex.Unlock()
-	if len(conns) == 0 {
-		return fmt.Errorf("no QUIC sessions")
-	}
+	// Fan-out to zero sessions is a no-op, matching TCPServerInterface and
+	// Python process_outgoing. A listening server with no connected peers is
+	// a normal state, not a send error.
 	var lastErr error
 	for _, c := range conns {
 		if _, err := c.Write(out); err != nil {
@@ -654,4 +710,10 @@ func (qs *QUICServerInterface) ListenAddr() net.Addr {
 		return nil
 	}
 	return qs.listener.Addr()
+}
+
+// EndpointStatus reports dial-health for this interface's remote endpoint:
+// dial failures, flaps, and active quarantine remaining.
+func (qc *QUICClientInterface) EndpointStatus() EndpointStatus {
+	return qc.reconnect.endpointStatus()
 }

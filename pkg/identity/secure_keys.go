@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package identity
@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/securemem"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/securemem"
 )
 
 func newSecBuf(n int) (*securemem.Buf, error) {
@@ -94,8 +94,23 @@ func (i *Identity) hasExportablePrivate() bool {
 		i.signingSeed != nil && i.signingSeed.Len() == ed25519.SeedSize
 }
 
+// hasPrivateMaterial reports whether the identity carries any private
+// key material (local keys or an external signer).
+func (i *Identity) hasPrivateMaterial() bool {
+	return i != nil &&
+		(i.externalSigner != nil ||
+			(i.privateKey != nil && i.privateKey.Len() > 0) ||
+			(i.signingSeed != nil && i.signingSeed.Len() > 0))
+}
+
 func (i *Identity) hasDecryptPrivate() bool {
 	return i != nil && i.privateKey != nil && i.privateKey.Len() == 32
+}
+
+// HasPrivateKey reports whether this identity holds a usable X25519 private
+// key (Python Identity.prv != None).
+func (i *Identity) HasPrivateKey() bool {
+	return i.hasDecryptPrivate()
 }
 
 // Close wipes locked private key material. Safe to call multiple times.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package librns
@@ -6,8 +6,8 @@ package librns
 import (
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // pipeTestBitrate models an in-process lossless pipe, matching the guess
@@ -25,16 +25,14 @@ type pipeInterface struct {
 
 func newPipeInterface(name string) *pipeInterface {
 	return &pipeInterface{
-		BaseInterface: common.BaseInterface{
-			Name:    name,
-			Type:    common.IFTypeUDP,
-			Mode:    common.IFModeFull,
-			Enabled: true,
-			Online:  true,
-			MTU:     common.DefaultMTU,
-			Bitrate: pipeTestBitrate,
-		},
-		online: true,
+		Name:    name,
+		Type:    common.IFTypeUDP,
+		Mode:    common.IFModeFull,
+		Enabled: true,
+		Online:  true,
+		MTU:     common.DefaultMTU,
+		Bitrate: pipeTestBitrate,
+		online:  true,
 	}
 }
 
@@ -62,6 +60,18 @@ func mustCreateNode(t *testing.T) uint64 {
 		t.Fatalf("NodeCreate: code=%d err=%q", code, LastError())
 	}
 	t.Cleanup(func() { _ = NodeDestroy(id) })
+	rec, err := nodeByHandle(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the stamped wire behavior but cheap to mine. NodeCreate uses the
+	// default config, whose destination stamp cost of 25 dominates the test
+	// deadlines under -race on loaded CI runners.
+	cfg := rec.node.Transport().GetConfig()
+	cfg.Stamps.DestinationValue = 8
+	cfg.Stamps.DestinationValueSet = true
+	cfg.Stamps.DestinationCost = 8
+	cfg.Stamps.DestinationCostSet = true
 	return id
 }
 

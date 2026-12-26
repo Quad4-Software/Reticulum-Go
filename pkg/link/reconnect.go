@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 var globalPaused atomic.Bool

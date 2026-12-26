@@ -1,0 +1,16 @@
+# ./ is deliberate: the Forgejo runner on git.quad4.io cannot resolve the
+# GitHub-only $/ self-repository syntax, so local actions and reusable
+# workflows use ./ for cross-forge portability. Both forms resolve to the
+# same repository contents because every job checks out the running commit
+# first.
+rules:
+  self-repository:
+    ignore:
+      - ci.yml
+      - preview-release.yml
+      - publish.yml
+      - release-assets.yml
+      - security.yml
+      - sim-heavy.yml
+      - stress.yml
+      - tinygo.yml

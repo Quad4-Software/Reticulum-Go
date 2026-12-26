@@ -12,8 +12,8 @@ type Rule interface {
 	//
 	// It establishes that:
 	//
-	//   - rule.accessFS ⊆ handledAccessFS for FSRules
-	//   - rule.accessNet ⊆ handledAccessNet for NetRules
+	//   - rule.accessFS ⊆ HandledAccessFS for FSRules
+	//   - rule.accessNet ⊆ HandledAccessNet for NetRules
 	//
 	// If the rule is unsupportable under the given Config at
 	// all, ok is false. This happens when c represents a Landlock
@@ -27,9 +27,9 @@ type Rule interface {
 
 	// addToRuleset applies the rule to the given rulesetFD.
 	//
-	// This operation may be a no-op if the given rule requires
-	// not access rights for the object that it refers to,
-	// which can happen during downgrade().
+	// This operation may be a no-op if the given rule requires no
+	// access rights for the object that it refers to, which can
+	// happen during downgrade().
 	//
 	// This may return errors such as "file not found" depending
 	// on the rule type.

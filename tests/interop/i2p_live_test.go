@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
+
+//go:build !rns_slim
 
 // Live I2P Go and Python interop. Requires RUN_LIVE_INTEROP=1 and a local SAM
 // bridge (also checked via RUN_LIVE_I2P-style SAM reachability).
@@ -18,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/i2p"
-	"quad4/reticulum-go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/i2p"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
 )
 
 func liveI2PInteropOrSkip(t *testing.T) {
@@ -56,10 +58,10 @@ func liveI2PInteropOrSkip(t *testing.T) {
 	}
 }
 
-// skipI2PFlake skips when the local router failed to publish or accept peers.
-func skipI2PFlake(t *testing.T, format string, args ...any) {
+// failI2P fails when SAM is up but the live I2P path did not complete.
+func failI2P(t *testing.T, format string, args ...any) {
 	t.Helper()
-	t.Skipf("I2P/SAM flaky: "+format, args...)
+	t.Fatalf("I2P/SAM: "+format, args...)
 }
 
 // waitStdoutToken reads lines until one equals token or has the prefix (when
@@ -135,16 +137,16 @@ func TestLiveInteropI2PGoServerPythonClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := iface.Start(); err != nil {
-		skipI2PFlake(t, "Go I2P Start: %v", err)
+		failI2P(t, "Go I2P Start: %v", err)
 	}
-	defer iface.Stop()
+	defer func() { _ = iface.Stop() }()
 
 	deadline := time.Now().Add(3 * time.Minute)
 	for iface.Base32() == "" && time.Now().Before(deadline) {
 		time.Sleep(500 * time.Millisecond)
 	}
 	if iface.Base32() == "" {
-		skipI2PFlake(t, "Go connectable interface never published b32")
+		failI2P(t, "Go connectable interface never published b32")
 	}
 	peerDest := iface.Base32() + ".b32.i2p"
 	t.Logf("Go published %s", peerDest)
@@ -176,10 +178,10 @@ func TestLiveInteropI2PGoServerPythonClient(t *testing.T) {
 	br := bufio.NewReader(out)
 	line, err := waitStdoutToken(ctx, br, "ONLINE", 3*time.Minute)
 	if err != nil {
-		skipI2PFlake(t, "waiting for Python ONLINE: %v", err)
+		failI2P(t, "waiting for Python ONLINE: %v", err)
 	}
 	if line != "ONLINE" {
-		skipI2PFlake(t, "expected ONLINE got %q", line)
+		failI2P(t, "expected ONLINE got %q", line)
 	}
 
 	peerDeadline := time.Now().Add(90 * time.Second)
@@ -187,7 +189,7 @@ func TestLiveInteropI2PGoServerPythonClient(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 	}
 	if iface.Clients() < 1 {
-		skipI2PFlake(t, "Go server never saw inbound I2P peer from Python")
+		failI2P(t, "Go server never saw inbound I2P peer from Python")
 	}
 }
 
@@ -221,10 +223,10 @@ func TestLiveInteropI2PPythonServerGoClient(t *testing.T) {
 	br := bufio.NewReader(out)
 	line, err := waitStdoutToken(ctx, br, "B32=", 3*time.Minute)
 	if err != nil {
-		skipI2PFlake(t, "waiting for Python B32: %v", err)
+		failI2P(t, "waiting for Python B32: %v", err)
 	}
 	if !strings.HasPrefix(line, "B32=") {
-		skipI2PFlake(t, "expected B32= got %q", line)
+		failI2P(t, "expected B32= got %q", line)
 	}
 	b32 := strings.TrimPrefix(line, "B32=")
 	if len(b32) != 52 {
@@ -245,12 +247,12 @@ func TestLiveInteropI2PPythonServerGoClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := parent.Start(); err != nil {
-		skipI2PFlake(t, "Go I2P client Start: %v", err)
+		failI2P(t, "Go I2P client Start: %v", err)
 	}
-	defer parent.Stop()
+	defer func() { _ = parent.Stop() }()
 
 	peer := interfaces.NewI2PInterfacePeer(parent, "go_i2p_client to "+peerDest, peerDest, 3, parent.InterfaceConfig())
-	defer peer.Stop()
+	defer func() { _ = peer.Stop() }()
 
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
@@ -260,5 +262,5 @@ func TestLiveInteropI2PPythonServerGoClient(t *testing.T) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	skipI2PFlake(t, "Go client never online last_error=%q", peer.LastError())
+	failI2P(t, "Go client never online last_error=%q", peer.LastError())
 }

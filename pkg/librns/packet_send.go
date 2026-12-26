@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package librns
@@ -6,9 +6,9 @@ package librns
 import (
 	"fmt"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // DestinationEncrypt encrypts plaintext for a recalled destination hash.
@@ -39,7 +39,7 @@ func PacketSend(nodeHandle uint64, destHash, plaintext []byte) int {
 	if err != nil {
 		return setLastError(err)
 	}
-	if !nodeRec.started {
+	if !nodeRec.started.Load() {
 		return setLastError(errState)
 	}
 	if len(destHash) != identity.TruncatedHashLength/8 {

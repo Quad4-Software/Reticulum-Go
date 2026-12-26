@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rnsutil
@@ -8,10 +8,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/reticulumconfig"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/reticulumconfig"
 )
 
 // LoadConfigDir loads {dir}/config, or the default ~/.reticulum-go/config when
@@ -21,6 +21,9 @@ func LoadConfigDir(dir string) (*common.ReticulumConfig, error) {
 		return reticulumconfig.InitConfig()
 	}
 	path := filepath.Join(dir, reticulumconfig.DefaultConfigFileName)
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		path = dir
+	}
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil, fmt.Errorf("config not found: %s", path)
 	}

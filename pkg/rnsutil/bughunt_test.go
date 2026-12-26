@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rnsutil
@@ -7,8 +7,8 @@ import (
 	"bytes"
 	"testing"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 // TestBughuntRSGForgedSignerHash ensures meta.signer cannot claim a foreign

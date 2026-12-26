@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rgosh
@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"math"
 
-	"quad4/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
 )
 
 func packCompatVersion(m *VersionMessage) ([]byte, error) {

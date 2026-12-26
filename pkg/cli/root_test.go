@@ -1,10 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
 
 import (
 	"bytes"
+	"io"
+	"os"
 	"strings"
 	"testing"
 )
@@ -57,6 +59,9 @@ func TestMainHelp(t *testing.T) {
 	if !strings.Contains(help, "snapshot") {
 		t.Fatalf("help missing snapshot: %s", help)
 	}
+	if !strings.Contains(help, "completion") {
+		t.Fatalf("help missing completion: %s", help)
+	}
 }
 
 func TestResolveCommandDumpAndSnapshot(t *testing.T) {
@@ -82,6 +87,35 @@ func TestResolveCommandDumpAndSnapshot(t *testing.T) {
 	cmd, _, ok = resolveCommand("rgosnap", nil)
 	if !ok || cmd != CmdSnapshot {
 		t.Fatalf("rgosnap alias ok=%v cmd=%q", ok, cmd)
+	}
+}
+
+func TestGitHelpUsesColorWhenEnabled(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("FORCE_COLOR", "1")
+	f, err := os.CreateTemp("", "git-help-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	defer func() { _ = f.Close() }()
+	code := Main([]string{"git", "-h"}, Options{Stdout: f, Stderr: io.Discard, VersionLine: "test"})
+	if code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\033[1m") {
+		preview := string(b)
+		if len(preview) > 80 {
+			preview = preview[:80]
+		}
+		t.Fatalf("expected bold title in git help, got %q", preview)
+	}
+	if !strings.Contains(string(b), "reticulum-go git create") {
+		t.Fatalf("missing git subcommand in help")
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -14,22 +14,26 @@ import (
 	"net"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/blackhole"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/health"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/pathfinder"
-	"quad4/reticulum-go/pkg/protect"
-	"quad4/reticulum-go/pkg/rate"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/sqlitestore"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/blackhole"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/pathfinder"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rate"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/stamps"
 )
 
 var (
@@ -61,6 +65,7 @@ type destinationLinkRequestHandler interface {
 
 type registeredDestination struct {
 	raw                any
+	dest               *destination.Destination
 	packetReceiver     destinationPacketReceiver
 	linkRequestHandler destinationLinkRequestHandler
 }
@@ -127,32 +132,79 @@ func putPacketCopy(pc packetCopy) {
 	packetCopyPool.Put(pc.bp)
 }
 
+// inboundPacketPool recycles parsed packet.Packet structs. Each inbound
+// packet allocates a ~300-byte struct. Under load that dominates GC pressure.
+// The struct carries no retained state after dispatch: all wire fields alias
+// the pooled pc.buf, and no consumer stores the Packet itself.
+var inboundPacketPool = sync.Pool{
+	New: func() any { return &packet.Packet{} },
+}
+
+func getInboundPacket() *packet.Packet {
+	return inboundPacketPool.Get().(*packet.Packet)
+}
+
+// putInboundPacket resets and recycles a packet. Call only when the packet is
+// no longer referenced: after a preprocess drop or once runPacketJob's
+// dispatch has returned.
+func putInboundPacket(p *packet.Packet) {
+	if p == nil {
+		return
+	}
+	*p = packet.Packet{}
+	inboundPacketPool.Put(p)
+}
+
 type pendingDiscoveryPR struct {
 	destHash []byte
+	tag      []byte
+	ext      []byte
 	exclude  common.NetworkInterface
 }
 
 type Transport struct {
-	mutex                 sync.RWMutex
-	config                *common.ReticulumConfig
-	interfaces            map[string]common.NetworkInterface
-	ifaceSnap             []registeredIface
-	links                 map[hash16]LinkInterface
-	incomingHandshakes    int
-	destinations          map[hash16]registeredDestination
+	mutex      sync.RWMutex
+	config     *common.ReticulumConfig
+	interfaces map[string]common.NetworkInterface
+	ifaceSnap  []registeredIface
+	links      map[hash16]LinkInterface
+	// linkPathKeys marks path-table rows installed by registerLinkPath so
+	// UnregisterLink can remove them without touching a real path that
+	// happens to collide on the same 16-byte key.
+	linkPathKeys       map[hash16]struct{}
+	incomingHandshakes int
+	destinations       map[hash16]registeredDestination
+	// unusedPathLinger* and pathPool* snapshot the matching package knobs
+	// at construction so maintenance goroutines never read mutable globals.
+	unusedPathLinger      time.Duration
+	unusedPathLingerLeaf  time.Duration
+	pathSlowBitrate       int64
+	pathSlowLingerFactor  int
+	pathPoolUnusedMax     int
+	pathPoolUnusedMin     int
+	pathPoolUsedTarget    int
 	announceRate          *rate.Limiter
 	seenAnnounces         map[[32]byte]time.Time
 	packetQ               chan packetJob
 	handlerN              int
+	handlerCap            int
+	handlerLive           atomic.Int32
+	handlerClosed         atomic.Bool
 	handlerOnce           sync.Once
 	handlerWG             sync.WaitGroup
+	growMu                sync.Mutex
 	pendingAnnounceJobs   []delayedAnnounceJob
 	pendingAnnounceMu     sync.Mutex
+	announceFwdKick       chan struct{}
 	pathfinder            *pathfinder.PathFinder
 	announceHandlers      []announce.Handler
+	destFilters           *destinationFilters
+	filterRequiredOnly    bool
+	filterHopLimiter      int
 	announceHandlerSnap   []announce.Handler
 	paths                 map[[PathMapKeySize]byte]*common.Path
 	receipts              []*packet.PacketReceipt
+	receiptsByHash        map[[32]byte]*packet.PacketReceipt
 	receiptsMutex         sync.RWMutex
 	pathStates            map[[PathMapKeySize]byte]byte
 	discoveryPathRequests map[hash16]*DiscoveryPathRequest
@@ -160,14 +212,35 @@ type Transport struct {
 	announceTable         map[hash16]*PathAnnounceEntry
 	heldAnnounces         map[hash16]*PathAnnounceEntry
 	announcePacketCache   map[hash16]*cachedAnnounce
+	announceCacheDB       *sqlitestore.AnnounceCache
 	pendingLocalPathReqs  map[hash16]common.NetworkInterface
-	transportIdentity     *identity.Identity
+	// backupPaths and pendingAltAnnounces retain bounded alternate-path
+	// state for failover. See path_failover.go.
+	backupPaths         map[[PathMapKeySize]byte][]backupPath
+	pendingAltAnnounces map[[PathMapKeySize]byte][]pendingAltAnnounce
+	// pathsPeak, seenAnnouncesPeak and announceCachePeak are the high-water
+	// marks feeding shrinkSparseMap: Go maps keep bucket memory after
+	// deletes, so a table that peaked large is rebuilt once it drops below
+	// half its peak.
+	pathsPeak         int
+	seenAnnouncesPeak int
+	announceCachePeak int
+
+	// pathPoolLastChecked gates the RNS 1.6.0 unused-path pool cull
+	// (Python pool_size_last_checked). Guarded by t.mutex.
+	pathPoolLastChecked time.Time
+	transportIdentity   *identity.Identity
 	// transportIDCache is the truncated hash of transportIdentity, kept so
 	// relay hot paths can compare TransportID without rehashing every packet.
 	transportIDCache []byte
+	// rateTableSeed holds the announce rate table loaded from storage until
+	// interfaces register their egress controls (RNS 1.6.1).
+	rateTableSeed map[[16]byte]rateTableEntry
+
 	// rpcIdentity is the persisted transport identity used for shared-instance
 	// RPC auth when an ephemeral wire identity is active.
 	rpcIdentity              *identity.Identity
+	identityLoadErr          error
 	networkIdentity          *identity.Identity
 	networkDestination       *destination.Destination
 	networkInstanceDest      *destination.Destination
@@ -176,6 +249,7 @@ type Transport struct {
 	localHopsDelta           int
 	probeDestination         *destination.Destination
 	remoteManagementDest     *destination.Destination
+	blackholeDest            *destination.Destination
 	mgmtDestinations         []*destination.Destination
 	lastMgmtAnnounce         time.Time
 	linkTable                *linkRelayTable
@@ -184,6 +258,7 @@ type Transport struct {
 	lastPathRequest          map[[PathMapKeySize]byte]time.Time
 	lastPathRequestWarn      map[[PathMapKeySize]byte]time.Time
 	pendingOutboundEstablish map[[PathMapKeySize]byte]struct{}
+	establishBusyWarn        map[[PathMapKeySize]byte]time.Time
 	ifaceStates              *ifaceStateTable
 	pendingDiscoveryPRs      []pendingDiscoveryPR
 	pendingDiscoveryPRMu     sync.Mutex
@@ -194,12 +269,32 @@ type Transport struct {
 	pathPersistDirty         atomic.Bool
 	pathPersistGen           atomic.Uint64
 	pathPersistSaving        sync.Mutex
+	pathPersistLast          atomic.Int64
+	announceCacheLastFlush   time.Time
+	announceCacheLastClean   time.Time
 	pendingPathEntries       []pendingPathEntry
 	done                     chan struct{}
 	stopOnce                 sync.Once
 	startTime                time.Time
+	ppsMu                    sync.Mutex
+	ppsSampleAt              time.Time
+	ppsLastRxPackets         uint64
+	ppsLastTxPackets         uint64
+	rxPPS                    float64
+	txPPS                    float64
 	destinationsLastCleaned  atomic.Int64
 	knownDestCleaning        atomic.Bool
+
+	// RNS 1.6.1 transport-wide filtered/link traffic counters.
+	linkRxB           atomic.Uint64
+	linkTxB           atomic.Uint64
+	filteredRxB       atomic.Uint64
+	filteredTxB       atomic.Uint64
+	filteredARXC      atomic.Uint64
+	ppsLastLinkRx     uint64
+	ppsLastLinkTx     uint64
+	ppsLastFilteredRx uint64
+	ppsLastFilteredTx uint64
 
 	rebalanceMu     sync.Mutex
 	rebalanceByDest map[[PathMapKeySize]byte]*rebalanceEntry
@@ -208,6 +303,25 @@ type Transport struct {
 	tunnelMu           sync.Mutex
 	tunnels            map[[32]byte]*tunnelEntry
 	tunnelSynthOutHash []byte
+
+	inboundQueues       *inboundQueues
+	linkLanes           []chan packetJob
+	announceLanes       []chan packetJob
+	inboundWG           sync.WaitGroup
+	inboundQueueSizes   [inboundQueueCount]int
+	pathRequestDestHash []byte
+	prStamps            prStampCache
+	prStampMu           sync.Mutex
+	prStampJobs         chan prStampJob
+	prStampPending      map[string]struct{}
+	// PRRxCount/PRTxCount count accepted inbound and emitted outbound path
+	// requests for later RPC/stats exposure (RNS 1.6.0 prxpkts/prtxpkts).
+	PRRxCount atomic.Uint64
+	PRTxCount atomic.Uint64
+
+	// ifacRelayDrops counts relay and origination decisions refused by
+	// ifac_policy or ifac_only. It is not exported on the Python stats map.
+	ifacRelayDrops atomic.Uint64
 }
 
 // SetBlackholeTable sets the blackhole table. handleAnnouncePacket drops
@@ -246,9 +360,42 @@ type PathAnnounceEntry struct {
 	AttachedInterface common.NetworkInterface
 }
 
+// delayedAnnounceJob carries a pending announce forward as data rather than
+// a closure so the hot path allocates once and the packet buffer is pooled.
+// pktHash is the received-wire packet hash and dedup the interfaces that
+// delivered an identical copy while the forward was pending, matching
+// Python announce_table IDX_AT_DEDUP_IFS / Packet.blocked_interfaces.
+// retries and localRebroadcasts mirror IDX_AT_RETRIES/IDX_AT_LCL_RBRD: the
+// job retransmits while retries <= PathfinderR and is dropped early when
+// heard rebroadcasts show propagation already happened.
 type delayedAnnounceJob struct {
-	due time.Time
-	job func()
+	due               time.Time
+	data              []byte // pooled via announceForwardPool. Released when the job completes
+	dest              hash16
+	dst               [16]byte
+	from              common.NetworkInterface
+	pktHash           [32]byte
+	dedup             map[string]struct{}
+	retries           int
+	localRebroadcasts int
+}
+
+// announceForwardPool recycles the announce forward-copy buffer. Entries are
+// retained only between schedule and execution.
+var announceForwardPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 2*common.DefaultMTU)
+		return &b
+	},
+}
+
+// signDataPool recycles the signature-verification scratch buffer used while
+// validating announces.
+var signDataPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 256)
+		return &b
+	},
 }
 
 type Path struct {
@@ -263,6 +410,8 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 		cfg.NormalizeInMemoryFlags()
 		if cfg.SoftMemoryLimitBytes > 0 {
 			common.ApplySoftMemoryLimit(cfg.SoftMemoryLimitBytes)
+		} else {
+			common.ApplyDefaultSoftMemoryLimit()
 		}
 		if err := identity.ApplyIdentityBackendFromConfig(cfg.IdentityBackend); err != nil {
 			debug.Log(debug.DebugError, "identity_backend unavailable", "backend", cfg.IdentityBackend, "error", err)
@@ -272,14 +421,23 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 	t := &Transport{
 		interfaces:               make(map[string]common.NetworkInterface),
 		paths:                    make(map[[PathMapKeySize]byte]*common.Path),
+		unusedPathLinger:         UnusedPathLinger,
+		unusedPathLingerLeaf:     UnusedPathLingerLeaf,
+		pathSlowBitrate:          int64(PathSlowBitrate),
+		pathSlowLingerFactor:     PathSlowLingerFactor,
+		pathPoolUnusedMax:        PathPoolUnusedMax,
+		pathPoolUnusedMin:        PathPoolUnusedMin,
+		pathPoolUsedTarget:       PathPoolUsedTarget,
 		seenAnnounces:            make(map[[32]byte]time.Time),
 		announceRate:             rate.NewLimiter(rate.DefaultBurstFreq, AnnounceRateKbps),
 		mutex:                    sync.RWMutex{},
 		config:                   cfg,
 		links:                    make(map[hash16]LinkInterface),
+		linkPathKeys:             make(map[hash16]struct{}),
 		destinations:             make(map[hash16]registeredDestination),
 		pathfinder:               pathfinder.NewPathFinder(),
 		receipts:                 make([]*packet.PacketReceipt, 0),
+		receiptsByHash:           make(map[[32]byte]*packet.PacketReceipt),
 		receiptsMutex:            sync.RWMutex{},
 		pathStates:               make(map[[PathMapKeySize]byte]byte),
 		discoveryPathRequests:    make(map[hash16]*DiscoveryPathRequest),
@@ -287,18 +445,28 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 		announceTable:            make(map[hash16]*PathAnnounceEntry),
 		heldAnnounces:            make(map[hash16]*PathAnnounceEntry),
 		announcePacketCache:      make(map[hash16]*cachedAnnounce),
+		destFilters:              newDestinationFilters(),
 		pendingLocalPathReqs:     make(map[hash16]common.NetworkInterface),
+		backupPaths:              make(map[[PathMapKeySize]byte][]backupPath),
+		pendingAltAnnounces:      make(map[[PathMapKeySize]byte][]pendingAltAnnounce),
 		linkTable:                newLinkRelayTable(),
-		reverseTable:             newReverseTable(),
+		reverseTable:             newReverseTable(reverseEntriesLimit(cfg)),
 		packetHashes:             newPacketHashList(effectivePacketHashlistMax(cfg)),
 		lastPathRequest:          make(map[[PathMapKeySize]byte]time.Time),
 		lastPathRequestWarn:      make(map[[PathMapKeySize]byte]time.Time),
 		pendingOutboundEstablish: make(map[[PathMapKeySize]byte]struct{}),
+		establishBusyWarn:        make(map[[PathMapKeySize]byte]time.Time),
 		ifaceStates:              newIfaceStateTable(),
 		pendingDiscoveryPRs:      make([]pendingDiscoveryPR, 0, maxQueuedDiscoveryPRs),
 		done:                     make(chan struct{}),
+		announceFwdKick:          make(chan struct{}, 1),
 		startTime:                time.Now(),
+		pathPoolLastChecked:      time.Now(),
 		lastMgmtAnnounce:         time.Now().Add(-MgmtAnnounceInterval + MgmtAnnounceFirstDelay),
+	}
+
+	if cfg != nil {
+		stamps.SetMaxWorkers(cfg.StampsSettings().MaxWorkers)
 	}
 
 	inMemory := cfg == nil || cfg.UseInMemoryStorage()
@@ -306,7 +474,11 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 	if !inMemory {
 		storagePath = transportStoragePath(cfg)
 	}
-	if cfg != nil {
+	// Only touch the protect engine when the operator actually configured
+	// dos_protection (or a caller set the field programmatically). A bare
+	// NewTransport must not silently downgrade a previously installed
+	// engine back to ModeOff.
+	if cfg != nil && (cfg.DoSProtectionSet || cfg.DoSProtection != "") {
 		protectStore := ""
 		if storagePath != "" {
 			protectStore = filepath.Join(storagePath, protect.StoreFileName)
@@ -315,6 +487,12 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 	}
 
 	transportIdent, err := identity.LoadOrCreateTransportIdentity(storagePath)
+	if err != nil {
+		// Kept so InitializePathRequestHandler reports the real cause
+		// (for example a failed RNE1 unlock) instead of a bare
+		// "not initialized" later.
+		t.identityLoadErr = err
+	}
 	if err == nil {
 		t.rpcIdentity = transportIdent
 		t.setTransportIdentityLocked(transportIdent)
@@ -324,7 +502,7 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 				t.setTransportIdentityLocked(ephemeral)
 				if debug.Enabled(debug.DebugVerbose) {
 					debug.Log(debug.DebugVerbose, "Initialized ephemeral transport identity",
-						"hash", fmt.Sprintf("%x", ephemeral.Hash()))
+						"hash", debug.Hex(ephemeral.Hash()))
 				}
 			}
 		}
@@ -335,6 +513,9 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 	bhDir := ""
 	if storagePath != "" {
 		bhDir = filepath.Join(storagePath, "blackhole")
+	}
+	if cfg != nil {
+		blackhole.SetEnabledSources(cfg.BlackholeSources)
 	}
 	tab := blackhole.New(bhDir)
 	if bhDir != "" {
@@ -352,6 +533,7 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 	t.ensureRebalanceState()
 	t.initLocalHopsDelta()
 	t.initPathPersistence(cfg)
+	t.loadAnnounceRateTable()
 	inMemoryKnown := false
 	if cfg != nil {
 		inMemoryKnown = cfg.InMemoryKnownDestinations || cfg.ConnectedToSharedInstance || cfg.UseInMemoryStorage()
@@ -359,13 +541,49 @@ func NewTransport(cfg *common.ReticulumConfig) *Transport {
 		inMemoryKnown = true
 	}
 	identity.InitKnownDestinationsPersistence(configPath(cfg), inMemoryKnown)
+	if storagePath != "" && !inMemoryKnown {
+		t.announceCacheDB = openAnnounceCacheDB(storagePath)
+	}
 
 	handlers := common.DefaultMaxPacketHandlers
+	handlerCap := handlers
 	if cfg != nil {
 		handlers = cfg.EffectiveMaxPacketHandlers()
+		if !cfg.MaxPacketHandlersSet {
+			// Packet handling is crypto-bound. Workers beyond a few times
+			// GOMAXPROCS mostly add goroutine and lock-convoy overhead. The
+			// queue keeps the full configured depth for burst absorption.
+			// An explicit MaxPacketHandlers still lifts the cap.
+			handlerCap = min(handlers, max(32, runtime.GOMAXPROCS(0)*8))
+		}
 	}
 	t.handlerN = handlers
+	t.handlerCap = handlerCap
 	t.packetQ = make(chan packetJob, handlers)
+
+	sizes := inboundQueueSizesFromConfig(cfg)
+	t.inboundQueueSizes = sizes
+	t.inboundQueues = newInboundQueues(sizes)
+	laneCount := linkDataLaneCount()
+	laneBuf := sizes[TCData]
+	if laneBuf <= 0 {
+		laneBuf = defaultInboundDataQueueLen
+	}
+	t.linkLanes = make([]chan packetJob, laneCount)
+	for i := range t.linkLanes {
+		t.linkLanes[i] = make(chan packetJob, laneBuf)
+	}
+	annCount := announceLaneCount()
+	annBuf := sizes[TCAnnounce]
+	if annBuf <= 0 {
+		annBuf = defaultInboundAnnounceQueueLen
+	}
+	t.announceLanes = make([]chan packetJob, annCount)
+	for i := range t.announceLanes {
+		t.announceLanes[i] = make(chan packetJob, annBuf)
+	}
+	t.pathRequestDestHash = pathRequestDestinationHash()
+	t.startInboundDrainer()
 
 	return t
 }
@@ -380,51 +598,130 @@ func transportStoragePath(cfg *common.ReticulumConfig) string {
 	return filepath.Join(filepath.Dir(cfg.ConfigPath), "storage")
 }
 
+// runMaintenanceTick isolates each tick behind a recover so one bad
+// interface callback cannot permanently kill the maintenance goroutine.
+func (t *Transport) runMaintenanceTick(fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			debug.Log(debug.DebugError, "Panic in transport maintenance job. Job skipped",
+				"panic", fmt.Sprint(r))
+			health.Inc("", health.KindJobPanic)
+		}
+	}()
+	fn()
+}
+
 func (t *Transport) startMaintenanceJobs() {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	announceTicker := time.NewTicker(announceTableCheckInterval)
 	defer announceTicker.Stop()
-	announceFwdTicker := time.NewTicker(announceForwardCheckInterval)
-	defer announceFwdTicker.Stop()
+	// Armed only while a delayed forward or an interface announce queue is
+	// pending. An idle node must not wake every announceForwardCheckInterval.
+	announceFwd := time.NewTimer(announceForwardCheckInterval)
+	if !announceFwd.Stop() {
+		select {
+		case <-announceFwd.C:
+		default:
+		}
+	}
+	defer announceFwd.Stop()
+	announceFwdArmed := false
+	armAnnounceFwd := func() {
+		if announceFwdArmed {
+			return
+		}
+		announceFwd.Reset(announceForwardCheckInterval)
+		announceFwdArmed = true
+	}
+	runAnnounceFwd := func() {
+		t.runMaintenanceTick(func() {
+			t.processDelayedAnnounceJobs()
+			t.processInterfaceAnnounceQueues()
+		})
+		if t.announceForwardDue() {
+			armAnnounceFwd()
+		}
+	}
 
 	for {
 		select {
 		case <-ticker.C:
-			t.cleanupExpiredPaths()
-			t.cleanupAnnouncePacketCache()
-			t.cleanupExpiredTunnels()
-			t.cleanupExpiredDiscoveryRequests()
-			t.cleanupExpiredAnnounces()
-			t.cleanupExpiredReceipts()
-			t.cleanupSeenAnnounces()
-			t.persistPathTableIfDirty()
-			identity.PersistKnownDestinationsIfDirty()
-			t.maybeCleanKnownDestinations()
-			if tab := t.BlackholeTable(); tab != nil {
-				tab.SweepExpired()
-			}
-			if t.linkTable != nil {
-				expired, _ := t.linkTable.sweep(LinkTimeout)
-				for _, e := range expired {
-					t.handleUnvalidatedLinkExpiry(e)
+			t.runMaintenanceTick(func() {
+				t.cleanupExpiredPaths()
+				t.cleanupAnnouncePacketCache()
+				t.cleanupExpiredTunnels()
+				t.cleanupExpiredDiscoveryRequests()
+				t.cleanupExpiredAnnounces()
+				t.cleanupExpiredReceipts()
+				t.cleanupSeenAnnounces()
+				t.persistPathTableIfDirty()
+				t.maintainAnnounceCacheDB()
+				identity.PersistKnownDestinationsIfDirty()
+				t.maybeCleanKnownDestinations()
+				if tab := t.BlackholeTable(); tab != nil {
+					tab.SweepExpired()
 				}
-			}
-			if t.reverseTable != nil {
-				t.reverseTable.sweep(ReverseTimeout)
-			}
-			t.cleanupExpiredPathRequestThrottle()
-			t.releaseHeldAnnounces()
-			t.sampleInterfaceTraffic()
-			t.maybeAnnounceMgmtDestinations()
+				if t.linkTable != nil {
+					expired, _ := t.linkTable.sweep(LinkTimeout)
+					for _, e := range expired {
+						t.handleUnvalidatedLinkExpiry(e)
+					}
+				}
+				if t.reverseTable != nil {
+					t.reverseTable.sweep(ReverseTimeout)
+				}
+				t.cleanupExpiredPathRequestThrottle()
+				t.cleanupAnnounceRateHistory()
+				t.releaseHeldAnnounces()
+				t.sampleInterfaceTraffic()
+				t.maybeAnnounceMgmtDestinations()
+				t.maybeTrimMemory()
+			})
 		case <-announceTicker.C:
-			t.processAnnounceTable()
-		case <-announceFwdTicker.C:
-			t.processDelayedAnnounceJobs()
+			t.runMaintenanceTick(t.processAnnounceTable)
+		case <-announceFwd.C:
+			announceFwdArmed = false
+			runAnnounceFwd()
+		case <-t.announceFwdKick:
+			if announceFwdArmed {
+				// The armed timer will observe the job that raised the kick.
+				break
+			}
+			runAnnounceFwd()
 		case <-t.done:
 			return
 		}
 	}
+}
+
+func (t *Transport) kickAnnounceForward() {
+	if t == nil || t.announceFwdKick == nil {
+		return
+	}
+	select {
+	case t.announceFwdKick <- struct{}{}:
+	default:
+	}
+}
+
+func (t *Transport) announceForwardDue() bool {
+	if t == nil {
+		return false
+	}
+	t.pendingAnnounceMu.Lock()
+	pending := len(t.pendingAnnounceJobs) > 0
+	t.pendingAnnounceMu.Unlock()
+	if pending {
+		return true
+	}
+	for _, e := range t.snapshotRegisteredInterfaces() {
+		q, ok := e.iface.(interfaces.OutgoingAnnounceQueue)
+		if ok && q.AnnounceQueueLen() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *Transport) sampleInterfaceTraffic() {
@@ -473,6 +770,7 @@ func (t *Transport) cleanupSeenAnnounces() {
 		}
 	}
 	t.evictSeenAnnouncesUnlocked(now)
+	t.seenAnnounces = shrinkSparseMap(t.seenAnnounces, &t.seenAnnouncesPeak)
 }
 
 func (t *Transport) rememberSeenAnnounceUnlocked(h [32]byte, now time.Time) {
@@ -481,61 +779,185 @@ func (t *Transport) rememberSeenAnnounceUnlocked(h [32]byte, now time.Time) {
 }
 
 func (t *Transport) evictSeenAnnouncesUnlocked(now time.Time) {
-	max := common.DefaultMaxSeenAnnounces
-	if max <= 0 || len(t.seenAnnounces) <= max {
+	limit := common.DefaultMaxSeenAnnounces
+	if t.config != nil && t.config.MaxSeenAnnounces != 0 {
+		limit = t.config.MaxSeenAnnounces
+	}
+	if limit <= 0 || len(t.seenAnnounces) <= limit {
 		return
 	}
-	over := len(t.seenAnnounces) - max
-	batch := over
-	if batch < 64 {
-		batch = 64
-	}
-	if batch > len(t.seenAnnounces) {
-		batch = over
-	}
-	if batch < 1 {
-		return
-	}
-	keys := make([][32]byte, 0, batch)
-	times := make([]time.Time, 0, batch)
-	for k, v := range t.seenAnnounces {
-		if len(keys) < batch {
-			keys = append(keys, k)
-			times = append(times, v)
-			continue
-		}
-		idx := 0
-		newest := times[0]
-		for i := 1; i < batch; i++ {
-			if times[i].After(newest) {
-				newest = times[i]
-				idx = i
-			}
-		}
-		if v.Before(newest) {
-			keys[idx] = k
-			times[idx] = v
-		}
-	}
-	for _, k := range keys {
-		delete(t.seenAnnounces, k)
-	}
+	// Evict down to 90% of the cap in one sorted pass. The previous
+	// selection scan ran O(n) on every remember once over the cap. Batching
+	// amortizes it over thousands of inserts.
+	need := max(len(t.seenAnnounces)-limit*9/10, 1)
+	evictOldestMapKeys(t.seenAnnounces,
+		func(v time.Time) time.Time { return v },
+		nil, need)
 }
 
 func (t *Transport) cleanupExpiredPaths() {
+	linger := t.unusedPathLinger
+	if !t.transportEnabled() {
+		linger = t.unusedPathLingerLeaf
+	}
 	t.mutex.Lock()
-	defer t.mutex.Unlock()
 
 	now := time.Now()
-	for destHash, path := range t.paths {
-		if pathExpired(path, now) {
-			t.dropPathEntryUnlocked(destHash)
+	var failover [][PathMapKeySize]byte
+	// RNS 1.6.0 path table sharding: track never-used paths so the pool
+	// can be culled down to the RNS 1.6.1 unused pool target when it
+	// overflows. Local destinations (hops == 0) are exempt from expiry,
+	// linger and hop-limit culling (RNS 1.6.1 local-path fix).
+	poolCheckDue := now.Sub(t.pathPoolLastChecked) >= pathPoolCheckInterval
+	var unusedPaths []unusedPathInfo
+	usedCount := 0
+	for key, path := range t.paths {
+		localDest := path.HopCount == 0
+		if path.EverUsed() {
+			usedCount++
+		}
+		if pathExpired(path, now) && !localDest {
+			t.dropPathEntryUnlocked(key)
+			if len(t.backupPaths[key]) > 0 || len(t.pendingAltAnnounces[key]) > 0 {
+				failover = append(failover, key)
+			}
 			if debug.Enabled(debug.DebugVerbose) {
-				debug.Log(debug.DebugVerbose, "Expired path", "dest_hash", fmt.Sprintf("%x", destHash[:8]))
+				debug.Log(debug.DebugVerbose, "Expired path", "dest_hash", debug.Hex(key[:8]))
+			}
+			continue
+		}
+		// RNS 1.6.0: a path whose attached interface no longer exists is
+		// removed immediately.
+		if path.Interface != nil {
+			iface := t.interfaces[path.Interface.GetName()]
+			if iface == nil || iface != path.Interface {
+				t.dropPathEntryUnlocked(key)
+				if len(t.backupPaths[key]) > 0 || len(t.pendingAltAnnounces[key]) > 0 {
+					failover = append(failover, key)
+				}
+				if debug.Enabled(debug.DebugVerbose) {
+					debug.Log(debug.DebugVerbose, "Path removed, attached interface no longer exists", "dest_hash", debug.Hex(key[:8]))
+				}
+				continue
 			}
 		}
+		if !path.EverUsed() && !localDest {
+			slow := interfaceIsSlowForPath(path.Interface, t.pathSlowBitrate)
+			lingerLimit := linger
+			if slow {
+				lingerLimit *= time.Duration(t.pathSlowLingerFactor)
+			}
+			if now.Sub(path.LastUpdated) > lingerLimit {
+				t.dropPathEntryUnlocked(key)
+				if len(t.backupPaths[key]) > 0 || len(t.pendingAltAnnounces[key]) > 0 {
+					failover = append(failover, key)
+				}
+				if debug.Enabled(debug.DebugVerbose) {
+					debug.Log(debug.DebugVerbose, "Removing never used path", "dest_hash", debug.Hex(key[:8]))
+				}
+				continue
+			}
+			if poolCheckDue {
+				unusedPaths = append(unusedPaths, unusedPathInfo{
+					slow:   slow,
+					expiry: path.Expires.UnixNano(),
+					key:    key,
+				})
+			}
+		}
+		// RNS 1.6.1: paths beyond the hop limiter are culled.
+		if int(path.HopCount) > t.effectiveHopLimiter() {
+			t.dropPathEntryUnlocked(key)
+			if len(t.backupPaths[key]) > 0 || len(t.pendingAltAnnounces[key]) > 0 {
+				failover = append(failover, key)
+			}
+			if debug.Enabled(debug.DebugVerbose) {
+				debug.Log(debug.DebugVerbose, "Removing excessive hops path", "dest_hash", debug.Hex(key[:8]), "hops", path.HopCount)
+			}
+			continue
+		}
 	}
+	if poolCheckDue {
+		t.pathPoolLastChecked = now
+		t.cullUnusedPathPoolLocked(unusedPaths, usedCount, now)
+	}
+	t.paths = shrinkSparseMap(t.paths, &t.pathsPeak)
+	t.pathStates = shrinkSparseMap(t.pathStates, &t.pathsPeak)
+	t.announcePacketCache = shrinkSparseMap(t.announcePacketCache, &t.announceCachePeak)
 	t.markPathTableDirty()
+	t.mutex.Unlock()
+
+	// Restoring a path can re-verify announces and queue forwards, so it
+	// must run after the table lock is released.
+	for _, key := range failover {
+		t.maybeFailoverPath(key)
+	}
+}
+
+// unusedPathInfo tracks one never-used path entry for pool-size culling.
+// The sort order matches Python: non-slow interfaces cull first, then
+// earliest expiry, then hash.
+type unusedPathInfo struct {
+	slow   bool
+	expiry int64
+	key    [PathMapKeySize]byte
+}
+
+func (a unusedPathInfo) less(b unusedPathInfo) bool {
+	if a.slow != b.slow {
+		return !a.slow && b.slow
+	}
+	if a.expiry != b.expiry {
+		return a.expiry < b.expiry
+	}
+	return bytes.Compare(a.key[:], b.key[:]) < 0
+}
+
+// effectiveHopLimiter returns the active inbound hop limit (Python
+// Transport.HOP_LIMITER): the [filter] hop_limiter override or PATHFINDER_M.
+func (t *Transport) effectiveHopLimiter() int {
+	if t.filterHopLimiter > 0 {
+		return t.filterHopLimiter
+	}
+	return PathfinderM
+}
+
+// cullUnusedPathPoolLocked drops the oldest never-used paths down to the
+// RNS 1.6.2 unused pool target: PATH_POOL_UNUSED_MAX reduced by however far
+// used paths exceed PATH_POOL_USED_TARGET, floored at PATH_POOL_UNUSED_MIN.
+// Caller must hold t.mutex.
+func (t *Transport) cullUnusedPathPoolLocked(unused []unusedPathInfo, usedCount int, now time.Time) {
+	unusedTrim := max(0, usedCount-t.pathPoolUsedTarget)
+	target := max(t.pathPoolUnusedMin, t.pathPoolUnusedMax-unusedTrim)
+	if len(unused) <= target {
+		return
+	}
+	cullCount := len(unused) - target
+	sort.Slice(unused, func(i, j int) bool { return unused[i].less(unused[j]) })
+	for _, info := range unused[:cullCount] {
+		if _, ok := t.paths[info.key]; !ok {
+			continue
+		}
+		t.dropPathEntryUnlocked(info.key)
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Culling never used path to reach pool size target",
+				"dest_hash", debug.Hex(info.key[:8]),
+				"target", target)
+		}
+	}
+}
+
+// interfaceIsSlowForPath reports whether the path's interface counts as
+// slow for never-used linger purposes (Python PATH_SLOW_BITRATE check).
+func interfaceIsSlowForPath(iface common.NetworkInterface, slowBitrate int64) bool {
+	if iface == nil {
+		return false
+	}
+	bitrate := int64(0)
+	if b, ok := iface.(interface{ GetBitrate() int64 }); ok {
+		bitrate = b.GetBitrate()
+	}
+	return bitrate > 0 && bitrate < slowBitrate
 }
 
 func (t *Transport) cleanupExpiredDiscoveryRequests() {
@@ -548,7 +970,7 @@ func (t *Transport) cleanupExpiredDiscoveryRequests() {
 			delete(t.discoveryPathRequests, destHash)
 			if debug.Enabled(debug.DebugVerbose) {
 				debug.Log(debug.DebugVerbose, "Expired discovery path request",
-					"dest_hash", fmt.Sprintf("%x", destHash.bytes[:8]))
+					"dest_hash", debug.Hex(destHash.bytes[:8]))
 			}
 		}
 	}
@@ -565,7 +987,7 @@ func (t *Transport) cleanupExpiredAnnounces() {
 			delete(t.announceTable, destHash)
 			if debug.Enabled(debug.DebugVerbose) {
 				debug.Log(debug.DebugVerbose, "Expired announce entry",
-					"dest_hash", fmt.Sprintf("%x", destHash.bytes[:8]))
+					"dest_hash", debug.Hex(destHash.bytes[:8]))
 			}
 		}
 	}
@@ -616,11 +1038,22 @@ func (t *Transport) MemoryStats() MemoryStats {
 }
 
 // releaseHeldAnnounces replays announces held by per-interface ingress control
-// through handleAnnouncePacket after burst-clear timing allows.
+// through handleAnnouncePacket after burst-clear timing allows. Entries that
+// can no longer win against the known path are culled first (Python 1.6.1
+// process_held_announces). Announces answering destinations with pending local
+// path requests are released first: path latency is user-visible while
+// announce redundancy is not.
 func (t *Transport) releaseHeldAnnounces() {
 	if t.ifaceStates == nil {
 		return
 	}
+	t.mutex.RLock()
+	pendingDests := make([][16]byte, 0, len(t.pendingLocalPathReqs))
+	for k := range t.pendingLocalPathReqs {
+		pendingDests = append(pendingDests, k.bytes)
+	}
+	t.mutex.RUnlock()
+
 	for _, entry := range t.ifaceStates.snapshot() {
 		st := entry.state
 		if st == nil || st.ingress == nil {
@@ -632,16 +1065,45 @@ func (t *Transport) releaseHeldAnnounces() {
 		if !ok || iface == nil {
 			continue
 		}
+		st.ingress.CullHeldAnnounce(func(dest [16]byte, data []byte) bool {
+			return t.heldAnnounceUseless(destKey(dest[:]), data, iface)
+		})
+		for _, dest := range pendingDests {
+			for {
+				_, data, ok := st.ingress.ReleaseHeldAnnounceFor(dest)
+				if !ok {
+					break
+				}
+				if err := t.handleAnnouncePacketHeld(data, iface); err != nil {
+					debug.Log(debug.DebugVerbose,
+						"Priority released held announce failed reprocessing",
+						"iface", entry.name, "error", err)
+				}
+			}
+		}
 		for {
 			_, data, ok := st.ingress.ReleaseHeldAnnounce()
 			if !ok {
 				break
 			}
-			if err := t.handleAnnouncePacket(data, iface); err != nil {
+			if err := t.handleAnnouncePacketHeld(data, iface); err != nil {
 				debug.Log(debug.DebugVerbose,
 					"Released held announce failed reprocessing",
 					"iface", entry.name, "error", err)
 			}
+		}
+	}
+}
+
+// cleanupAnnounceRateHistory drops expired per-destination egress rate
+// history on every interface so the tables cannot grow without bound.
+func (t *Transport) cleanupAnnounceRateHistory() {
+	if t.ifaceStates == nil {
+		return
+	}
+	for _, entry := range t.ifaceStates.snapshot() {
+		if entry.state != nil && entry.state.egress != nil {
+			entry.state.egress.CleanupExpired()
 		}
 	}
 }
@@ -656,6 +1118,7 @@ func (t *Transport) cleanupExpiredPathRequestThrottle() {
 		if ts.Before(cutoff) {
 			delete(t.lastPathRequest, k)
 			delete(t.lastPathRequestWarn, k)
+			delete(t.establishBusyWarn, k)
 		}
 	}
 }
@@ -686,9 +1149,20 @@ func (t *Transport) cleanupExpiredReceipts() {
 }
 
 func (t *Transport) MarkPathUnresponsive(destHash []byte) {
+	key := pathMapKey(destHash)
 	t.mutex.Lock()
-	defer t.mutex.Unlock()
-	t.pathStates[pathMapKey(destHash)] = StateUnresponsive
+	t.pathStates[key] = StateUnresponsive
+	var failedIface common.NetworkInterface
+	if p := t.paths[key]; p != nil {
+		failedIface = p.Interface
+	}
+	t.mutex.Unlock()
+	// Feed the measured-failure penalty so later announce contests prefer
+	// healthier interfaces over the one that just failed.
+	if failedIface != nil {
+		t.noteIfacePathFailure(failedIface)
+	}
+	t.maybeFailoverPath(key)
 }
 
 func (t *Transport) MarkPathResponsive(destHash []byte) {
@@ -715,19 +1189,24 @@ func (t *Transport) RegisterDestination(hash []byte, dest any) {
 		return
 	}
 	key := hash16FromSlice(hash)
-	registered := registeredDestination{raw: dest}
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
+	registered := t.destinations[key]
+	registered.raw = dest
+	registered.packetReceiver = nil
+	registered.linkRequestHandler = nil
+	if d, ok := dest.(*destination.Destination); ok {
+		registered.dest = d
+	}
 	if recv, ok := dest.(destinationPacketReceiver); ok {
 		registered.packetReceiver = recv
 	}
 	if handler, ok := dest.(destinationLinkRequestHandler); ok {
 		registered.linkRequestHandler = handler
 	}
-
-	t.mutex.Lock()
-	defer t.mutex.Unlock()
 	t.destinations[key] = registered
 	if debug.Enabled(debug.DebugTrace) {
-		debug.Log(debug.DebugTrace, "Registered destination with transport", "hash", fmt.Sprintf("%x", hash))
+		debug.Log(debug.DebugTrace, "Registered destination with transport", "hash", debug.Hex(hash))
 	}
 }
 
@@ -790,6 +1269,9 @@ func (t *Transport) RegisterInterface(name string, iface common.NetworkInterface
 
 // registerInterfaceLocked registers iface under name. Transport mutex must be held.
 func (t *Transport) registerInterfaceLocked(name string, iface common.NetworkInterface) {
+	if deferrable, ok := iface.(interface{ SetDeferInboundIFAC(bool) }); ok {
+		deferrable.SetDeferInboundIFAC(true)
+	}
 	iface.SetPacketCallback(func(data []byte, _ common.NetworkInterface) {
 		t.HandlePacket(data, iface)
 	})
@@ -801,7 +1283,8 @@ func (t *Transport) registerInterfaceLocked(name string, iface common.NetworkInt
 			cfg = pc
 		}
 	}
-	t.ifaceStates.put(name, buildIfaceState(cfg))
+	t.ifaceStates.put(name, buildIfaceState(cfg, t.transportEnabled()))
+	t.seedEgressRateHistory(t.ifaceStates.get(name))
 	applyIfacePRConfig(iface, cfg)
 }
 
@@ -874,6 +1357,7 @@ func (t *Transport) UnregisterInterface(name string) {
 	t.ifaceSnap = nil
 	t.ifaceStates.delete(name)
 	t.markPathTableDirty()
+	health.RemoveIface(name)
 }
 
 // ReplaceInterface swaps the registered implementation for name, scrubbing
@@ -891,6 +1375,7 @@ func (t *Transport) ReplaceInterface(name string, iface common.NetworkInterface)
 		delete(t.interfaces, name)
 		t.ifaceSnap = nil
 		t.ifaceStates.delete(name)
+		health.RemoveIface(name)
 	}
 	t.registerInterfaceLocked(name, iface)
 	t.activatePendingPathsForInterface(name, iface)
@@ -903,6 +1388,12 @@ func (t *Transport) SetReticulumConfig(cfg *common.ReticulumConfig) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 	t.config = cfg
+	if cfg != nil {
+		t.applyFilterConfig(cfg.Filter)
+		stamps.SetMaxWorkers(cfg.StampsSettings().MaxWorkers)
+	} else {
+		stamps.SetMaxWorkers(0)
+	}
 }
 
 // interfaceConfig returns config for name by map key or by InterfaceConfig.Name, or nil.
@@ -970,8 +1461,16 @@ func (t *Transport) snapshotRegisteredInterfaces() []registeredIface {
 func (t *Transport) Close() error {
 	t.stopOnce.Do(func() {
 		close(t.done)
+		if t.inboundQueues != nil {
+			t.inboundQueues.wakeAll()
+		}
 	})
+	destination.StopStamper()
+	t.inboundWG.Wait()
+	t.handlerClosed.Store(true)
 	t.handlerOnce.Do(func() {})
+	t.growMu.Lock()
+	t.growMu.Unlock() //nolint:staticcheck // intentional quiesce: drains in-flight growOneHandler before handlerWG.Wait
 	t.handlerWG.Wait()
 
 	if e := protect.Default(); e != nil {
@@ -992,6 +1491,8 @@ func (t *Transport) Close() error {
 	t.savePathTableSync()
 	identity.SaveKnownDestinationsSync()
 
+	t.closeAnnounceCacheDB()
+	identity.CloseKnownDestinationsStore()
 	return nil
 }
 
@@ -1127,10 +1628,6 @@ func (t *Transport) UnregisterAnnounceHandler(handler announce.Handler) {
 	t.announceHandlerSnap = nil
 }
 
-func (t *Transport) notifyAnnounceHandlers(destHash []byte, identity any, appData []byte, hops uint8) {
-	t.notifyAnnounceHandlersFiltered(destHash, identity, appData, hops, false)
-}
-
 func (t *Transport) notifyAnnounceHandlersFiltered(destHash []byte, identity any, appData []byte, hops uint8, isPathResponse bool) {
 	handlers := t.snapshotAnnounceHandlers()
 
@@ -1245,11 +1742,19 @@ func (t *Transport) NextHopInterface(destinationHash []byte) string {
 }
 
 func (t *Transport) RequestPath(destinationHash []byte, onInterface string, tag []byte, recursive bool) error {
+	return t.requestPath(destinationHash, onInterface, tag, nil, recursive)
+}
+
+func (t *Transport) requestPath(destinationHash []byte, onInterface string, tag, ext []byte, recursive bool) error {
 	if t == nil {
 		return common.ErrNoPathToDestination
 	}
 	if len(destinationHash) != 0 && len(destinationHash) != 16 {
 		return common.ErrTransportEmptyDestinationHash
+	}
+	// RNS 1.6.0 tags are truncated to 16 bytes.
+	if len(tag) > identity.TruncatedHashLength/8 {
+		tag = tag[:identity.TruncatedHashLength/8]
 	}
 	if tag == nil {
 		t.mutex.Lock()
@@ -1257,11 +1762,11 @@ func (t *Transport) RequestPath(destinationHash []byte, onInterface string, tag 
 		if last, ok := t.lastPathRequest[key]; ok && time.Since(last) < PathRequestMI {
 			wait := PathRequestMI - time.Since(last)
 			lastWarn := t.lastPathRequestWarn[key]
-			if lastWarn.IsZero() || time.Since(lastWarn) >= 5*time.Second {
+			if lastWarn.IsZero() || time.Since(lastWarn) >= time.Minute {
 				t.lastPathRequestWarn[key] = time.Now()
 				t.mutex.Unlock()
-				debug.Log(debug.DebugInfo, "Path request throttled",
-					"dest_hash", fmt.Sprintf("%x", destinationHash),
+				debug.Log(debug.DebugWarning, "Path request throttled",
+					"dest_hash", debug.Hex(destinationHash),
 					"retry_s", wait.Seconds(),
 					"hint", "use Transport.AwaitPath, do not loop RequestPath")
 			} else {
@@ -1277,18 +1782,27 @@ func (t *Transport) RequestPath(destinationHash []byte, onInterface string, tag 
 		}
 	}
 
-	var pathRequestData []byte
-	if t.transportIdentity != nil {
-		tid := t.transportIdentity.Hash()
-		pathRequestData = make([]byte, 0, len(destinationHash)+len(tid)+len(tag))
-		pathRequestData = append(pathRequestData, destinationHash...)
-		pathRequestData = append(pathRequestData, tid...)
-		pathRequestData = append(pathRequestData, tag...)
-	} else {
-		pathRequestData = make([]byte, 0, len(destinationHash)+len(tag))
-		pathRequestData = append(pathRequestData, destinationHash...)
-		pathRequestData = append(pathRequestData, tag...)
+	// RNS 1.6.0 stamped path requests: serve from the stamp cache, else
+	// defer emission to the background stamper (Transport.enqueue_stamped_pr).
+	if ext == nil && t.StampPRs() {
+		material := append(append([]byte{}, destinationHash...), tag...)
+		if stamp, ok := t.prStamps.get(material); ok {
+			ext = append([]byte{stamps.ExtPayloadMarker, 0x00}, stamp...)
+		} else {
+			if t.enqueueStampedPR(prStampJob{destHash: destinationHash, tag: tag, ifaceName: onInterface, recursive: recursive}) {
+				return nil
+			}
+		}
 	}
+
+	// From 1.6.0 path requests always carry the transport identity:
+	// dst_hash | transport_id | tag, 48 bytes before any ext payload.
+	tid := t.prTransportID()
+	pathRequestData := make([]byte, 0, len(destinationHash)+len(tid)+len(tag)+prExtPayloadLen)
+	pathRequestData = append(pathRequestData, destinationHash...)
+	pathRequestData = append(pathRequestData, tid...)
+	pathRequestData = append(pathRequestData, tag...)
+	pathRequestData = append(pathRequestData, ext...)
 
 	pathRequestName := "rnstransport.path.request"
 	nameHashFull := sha256.Sum256([]byte(pathRequestName))
@@ -1313,7 +1827,8 @@ func (t *Transport) RequestPath(destinationHash []byte, onInterface string, tag 
 		return fmt.Errorf("failed to pack path request: %w", err)
 	}
 
-	debug.Log(debug.DebugInfo, "Sending path request", "dest_hash", fmt.Sprintf("%x", destinationHash), "data_len", len(pathRequestData), "packet_len", len(pkt.Raw))
+	t.PRTxCount.Add(1)
+	debug.Log(debug.DebugVerbose, "Sending path request", "dest_hash", debug.Hex(destinationHash), "data_len", len(pathRequestData), "packet_len", len(pkt.Raw))
 
 	if onInterface != "" {
 		t.mutex.RLock()
@@ -1325,16 +1840,26 @@ func (t *Transport) RequestPath(destinationHash []byte, onInterface string, tag 
 		if !ifaceReadyForPathRequest(iface) {
 			return common.ErrTransportIfaceNotReadyForPRf(onInterface)
 		}
+		if !t.AllowLocalIFACEgress(iface) {
+			t.noteIFACRelayDrop(nil, iface)
+			return ErrIFACOnlyClear
+		}
 		if err := sendOnInterface(iface, pkt.Raw, ""); err != nil {
 			return err
 		}
-		iface.SentPathRequest()
+		pathRequestSent(iface, len(pkt.Raw))
 		return nil
 	}
 
 	var sent int
+	var blockedClear int
 	for _, e := range t.snapshotRegisteredInterfaces() {
 		if !ifaceReadyForPathRequest(e.iface) {
+			continue
+		}
+		if !t.AllowLocalIFACEgress(e.iface) {
+			blockedClear++
+			t.noteIFACRelayDrop(nil, e.iface)
 			continue
 		}
 		if err := sendOnInterface(e.iface, pkt.Raw, ""); err != nil {
@@ -1343,13 +1868,16 @@ func (t *Transport) RequestPath(destinationHash []byte, onInterface string, tag 
 			}
 			debug.Log(debug.DebugError, "Failed to send path request on interface", "interface", e.iface.GetName(), "error", err)
 		} else {
-			e.iface.SentPathRequest()
+			pathRequestSent(e.iface, len(pkt.Raw))
 			sent++
 		}
 	}
 	if sent == 0 {
-		debug.Log(debug.DebugInfo, common.MsgTransportNoOutgoingForPR,
-			"dest_hash", fmt.Sprintf("%x", destinationHash),
+		if blockedClear > 0 {
+			return ErrIFACOnlyClear
+		}
+		debug.Log(debug.DebugWarning, common.MsgTransportNoOutgoingForPR,
+			"dest_hash", debug.Hex(destinationHash),
 			"hint", "enable an online outgoing interface with positive bitrate")
 		return common.ErrTransportNoOutgoingForPR
 	}
@@ -1360,7 +1888,7 @@ func (t *Transport) RequestPath(destinationHash []byte, onInterface string, tag 
 func (t *Transport) updatePathUnlocked(destinationHash []byte, nextHop []byte, interfaceName string, hops uint8, randomBlob []byte, packetHash []byte, now time.Time) {
 	iface, exists := t.interfaces[interfaceName]
 	if !exists {
-		debug.Log(debug.DebugInfo, "Interface not found", "name", interfaceName)
+		debug.Log(debug.DebugVerbose, "Interface not found", "name", interfaceName)
 		return
 	}
 
@@ -1372,6 +1900,15 @@ func (t *Transport) updatePathUnlocked(destinationHash []byte, nextHop []byte, i
 		blobs = appendRandomBlob(nil, randomBlob)
 	}
 	expires := now.Add(pathLifetimeFor(iface))
+	// Demote the displaced path into the bounded backup list so a later
+	// failure can fail over without waiting for a path request. A refresh
+	// through the same interface is not an alternate path: promotion
+	// skips the current interface anyway, so keeping it would only waste
+	// a backup slot.
+	if existing, ok := t.paths[key]; ok && existing.Interface != nil &&
+		existing.Interface.GetName() != interfaceName {
+		t.demotePathToBackupUnlocked(key, existing)
+	}
 	// Own NextHop bytes: HT1 announce parsing aliases destinationHash into the
 	// inbound buffer, and sync HandlePacket can reuse that buffer under load.
 	t.paths[key] = &common.Path{
@@ -1419,6 +1956,7 @@ func (t *Transport) evictPathsIfNeededUnlocked(now time.Time) {
 	}
 	keys := make([][PathMapKeySize]byte, 0, batch)
 	times := make([]time.Time, 0, batch)
+	maxIdx := -1
 	for k, p := range t.paths {
 		when := now
 		if p != nil && !p.LastUpdated.IsZero() {
@@ -1427,19 +1965,20 @@ func (t *Transport) evictPathsIfNeededUnlocked(now time.Time) {
 		if len(keys) < batch {
 			keys = append(keys, k)
 			times = append(times, when)
+			if maxIdx < 0 || when.After(times[maxIdx]) {
+				maxIdx = len(times) - 1
+			}
 			continue
 		}
-		idx := 0
-		newest := times[0]
-		for i := 1; i < batch; i++ {
-			if times[i].After(newest) {
-				newest = times[i]
-				idx = i
+		if when.Before(times[maxIdx]) {
+			keys[maxIdx] = k
+			times[maxIdx] = when
+			maxIdx = 0
+			for i := 1; i < batch; i++ {
+				if times[i].After(times[maxIdx]) {
+					maxIdx = i
+				}
 			}
-		}
-		if when.Before(newest) {
-			keys[idx] = k
-			times[idx] = when
 		}
 	}
 	for _, k := range keys {
@@ -1515,49 +2054,12 @@ func (p *LinkPacket) send() error {
 	if !ok || iface == nil {
 		return errors.New("interface not found")
 	}
+	if !t.AllowLocalIFACEgress(iface) {
+		t.noteIFACRelayDrop(nil, iface)
+		return ErrIFACOnlyClear
+	}
 
 	return sendOnInterface(iface, packet, "")
-}
-
-func (t *Transport) sendPathRequest(req *PathRequest, interfaceName string) error {
-	if req.TTL < 0 || req.TTL > PathRequestTTLMax {
-		return fmt.Errorf("path request TTL out of range: %d", req.TTL)
-	}
-	packet := &PathRequestPacket{
-		Type:            PacketTypeAnnounce,
-		DestinationHash: req.DestinationHash,
-		Tag:             req.Tag,
-		TTL:             byte(req.TTL),
-		Recursive:       req.Recursive,
-	}
-
-	buf := make([]byte, 0, 128)
-	buf = append(buf, packet.Type)
-	buf = append(buf, packet.DestinationHash...)
-	buf = append(buf, packet.Tag...)
-	buf = append(buf, packet.TTL)
-	if packet.Recursive {
-		buf = append(buf, wireFlagTrue)
-	} else {
-		buf = append(buf, wireFlagFalse)
-	}
-
-	t.mutex.RLock()
-	iface, ok := t.interfaces[interfaceName]
-	t.mutex.RUnlock()
-	if !ok || iface == nil {
-		return errors.New("interface not found")
-	}
-
-	return sendOnInterface(iface, buf, "")
-}
-
-type PathRequestPacket struct {
-	Type            byte
-	DestinationHash []byte
-	Tag             []byte
-	TTL             byte
-	Recursive       bool
 }
 
 type NetworkInterface struct {
@@ -1580,11 +2082,18 @@ func SendAnnounce(packet []byte) error {
 	}
 
 	var lastErr error
+	sent := 0
+	blockedClear := 0
 	for _, e := range t.snapshotRegisteredInterfaces() {
 		if !e.iface.IsEnabled() || !e.iface.IsOnline() {
 			continue
 		}
 		if !common.InterfaceAllowsOutgoing(e.iface) {
+			continue
+		}
+		if !t.AllowLocalIFACEgress(e.iface) {
+			blockedClear++
+			t.noteIFACRelayDrop(nil, e.iface)
 			continue
 		}
 		if len(destHash) > 0 && !t.shouldForwardAnnounceOn(destHash, e.iface, nil) {
@@ -1595,15 +2104,43 @@ func SendAnnounce(packet []byte) error {
 				continue
 			}
 			lastErr = err
+			continue
 		}
+		sent++
+	}
+	if sent == 0 && blockedClear > 0 && lastErr == nil {
+		return ErrIFACOnlyClear
 	}
 
 	return lastErr
 }
 
 func (t *Transport) HandlePacket(data []byte, iface common.NetworkInterface) {
+	t.handleInboundPacket(data, iface, false)
+}
+
+// HandlePacketBlocking queues an inbound packet and waits when the handler
+// pool is full. In-process pipes use this so a faster sender does not drop.
+func (t *Transport) HandlePacketBlocking(data []byte, iface common.NetworkInterface) {
+	t.handleInboundPacket(data, iface, true)
+}
+
+func (t *Transport) handleInboundPacket(data []byte, iface common.NetworkInterface, block bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			ifaceName := ""
+			if iface != nil {
+				ifaceName = iface.GetName()
+			}
+			debug.Log(debug.DebugError, "Panic in inbound packet preprocessing. Packet dropped",
+				"panic", fmt.Sprint(r), "packet_size", len(data), "source", ifaceName)
+			health.Inc(ifaceName, health.KindUnpackFail)
+		}
+	}()
 	if len(data) < 2 {
-		debug.Log(debug.DebugVerbose, "Dropping packet: insufficient length", "bytes", len(data))
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Dropping packet: insufficient length", "bytes", len(data))
+		}
 		return
 	}
 
@@ -1625,52 +2162,73 @@ func (t *Transport) HandlePacket(data []byte, iface common.NetworkInterface) {
 			"name", iface.GetName(), "header", fmt.Sprintf("0x%02x", headerByte))
 	}
 
-	if len(data) == SuspiciousLinkPacketSize && packetType == PacketTypeLink {
-		debug.Log(debug.DebugError, "67-byte link packet detected",
+	if len(data) == SuspiciousLinkPacketSize && packetType == PacketTypeLink && debug.Enabled(debug.DebugPackets) {
+		debug.Log(debug.DebugPackets, "67-byte link packet detected",
 			"header", fmt.Sprintf("0x%02x", headerByte),
 			"packet_type_bits", fmt.Sprintf("0x%02x", packetType),
-			"first_32_bytes", fmt.Sprintf("%x", data[:32]))
+			"first_32_bytes", debug.Hex(data[:32]))
 	}
 
-	// Match Python Transport.packet_filter: PLAIN/GROUP payloads must not
-	// travel more than one hop after inbound hop accounting.
-	if packetType != PacketTypeAnnounce && (destType == DestTypePlain || destType == DestTypeGroup) {
-		accounted := AccountInboundHops(data[1], iface)
-		if accounted > 1 {
-			if debug.Enabled(debug.DebugInfo) {
-				debug.Log(debug.DebugInfo, "Dropped multi-hop PLAIN/GROUP packet",
-					"dest_type", destType, "wire_hops", data[1], "accounted_hops", accounted)
-			}
-			return
-		}
-	}
-
-	pc := getPacketCopy(len(data))
-	copy(pc.buf, data)
-	job := packetJob{
-		pc:         pc,
-		iface:      iface,
-		packetType: packetType,
-		destType:   destType,
-		headerType: headerType,
-	}
-	if t.enqueuePacket(job) {
+	// The PLAIN/GROUP multi-hop filter runs in preprocessInboundPacket
+	// after IFAC unmasking. On deferred-IFAC interfaces the header byte here
+	// still carries the IFAC flag, so parsing it would read the IFAC bytes
+	// as hops and drop valid traffic.
+	job, tc, ok := t.preprocessInboundPacket(data, iface)
+	if !ok {
 		return
 	}
-	putPacketCopy(pc)
-	t.shedHandlerOverflow(iface)
+	t.submitInboundJob(job, tc, block)
 }
 
 func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterface) error {
+	return t.handleAnnouncePacketEx(data, iface, false, len(data))
+}
+
+// handleAnnouncePacketHeld replays an announce released from ingress
+// control. The announce already won the path contest when it was first
+// received, so propagation is forced even though the replayed copy loses
+// the re-run contest against the path it installed.
+func (t *Transport) handleAnnouncePacketHeld(data []byte, iface common.NetworkInterface) error {
+	return t.handleAnnouncePacketEx(data, iface, true, len(data))
+}
+
+func (t *Transport) handleAnnouncePacketEx(data []byte, iface common.NetworkInterface, forcePropagate bool, wireLen int) error {
 	if debug.Enabled(debug.DebugVerbose) {
 		debug.Log(debug.DebugVerbose, "Processing announce packet", "length", len(data))
 	}
 	if len(data) < 2 {
+		t.filteredInbound(iface, wireLen)
+		ifaceProtocolViolation(iface)
+		announceReject(iface, health.KindAnnounceMalformed)
 		return fmt.Errorf("packet too small for header")
 	}
 
 	headerByte1 := data[0]
 	hopCount := data[1]
+
+	// RNS 1.6.0 [filter] hop_limiter: Python drops any packet with
+	// hops >= HOP_LIMITER before processing (interface.hop_limiter_hit()).
+	// Default limiter is PATHFINDER_M. [filter] hop_limiter overrides.
+	limiter := t.filterHopLimiter
+	if limiter <= 0 {
+		// No [filter] hop_limiter configured: the default PATHFINDER_M bound
+		// is enforced later by the existing MaxHops path which also counts
+		// announce_max_hops drops.
+		goto hopLimiterDone
+	}
+	if int(hopCount) >= limiter {
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Dropped announce by hop limiter", "hops", hopCount, "limiter", limiter)
+		}
+		if iface != nil {
+			t.filteredInbound(iface, wireLen)
+			if h, ok := iface.(interface{ HopLimiterHit() }); ok {
+				h.HopLimiterHit()
+			}
+		}
+		return nil
+	}
+hopLimiterDone:
 
 	ifacFlag := (headerByte1 & HeaderIFACMask) >> HeaderIFACShift
 	headerType := (headerByte1 & HeaderTypeMask) >> HeaderTypeShift
@@ -1680,8 +2238,11 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 	packetType := headerByte1 & HeaderPacketTypeMask
 
 	if destType == DestTypePlain || destType == DestTypeGroup {
-		debug.Log(debug.DebugInfo, "Dropped PLAIN/GROUP announce",
+		debug.Log(debug.DebugVerbose, "Dropped PLAIN/GROUP announce",
 			"dest_type", destType, "packet_type", packetType)
+		t.filteredInbound(iface, wireLen)
+		ifaceProtocolViolation(iface)
+		announceReject(iface, health.KindAnnounceDestType)
 		return nil
 	}
 
@@ -1701,8 +2262,25 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 
 	minSize := startIdx + addrSize + ContextByteLen
 	if len(data) < minSize {
+		t.filteredInbound(iface, wireLen)
+		ifaceProtocolViolation(iface)
+		announceReject(iface, health.KindAnnounceMalformed)
 		return fmt.Errorf("packet too small: %d bytes", len(data))
 	}
+
+	// Cheap dedup key, computed before signature verification. The announce
+	// hash covers everything from the destination hash onward, so a replayed
+	// announce is recognised here for the cost of one SHA-256 plus a map
+	// lookup instead of a full Ed25519 verify. Skipping the transport id
+	// keeps dedup stable when each relay rewrites header type 2 with its own
+	// transport identity: without that, every hop produces fresh bytes and
+	// the announce is re-verified and re-forwarded once per upstream
+	// neighbour instead of once per emission.
+	// Rejected announces never enter seenAnnounces (the claim below only
+	// happens after a successful verify), so retries still reach the
+	// verifier. The dedup hit itself is evaluated after parsing, where the
+	// cleartext contest fields are available.
+	announceHash := sha256.Sum256(data[startIdx+addrSize-AddrHashSize:])
 
 	var destinationHash []byte
 	var context byte
@@ -1722,8 +2300,53 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 		payload = data[startIdx+DoubleAddrSize+ContextByteLen:]
 	}
 
+	// Dedup gate. A seen announce is not an automatic drop: the copy may
+	// have arrived via a different interface and carry a better route
+	// (fewer hops, newer emission, better gravity, or a path marked
+	// unresponsive). The contest below reads only cleartext fields, so
+	// losers still cost one SHA-256 plus a map lookup while possible
+	// winners pay for signature verification like the reference
+	// implementation, which verifies every copy. Nothing unverified ever
+	// reaches the path table: winners re-run the full contest after
+	// verification and only then update paths or propagate.
+	dupeWinner := false
+	t.mutex.RLock()
+	lastSeen, wasSeen := t.seenAnnounces[announceHash]
+	t.mutex.RUnlock()
+	if wasSeen && time.Since(lastSeen) < SeenAnnounceTTL {
+		win, curIfaceName := t.duplicateAnnounceContest(hopCount, iface, destinationHash, payload)
+		if !win {
+			// Python evaluates the announce_table heard-rebroadcast rules on
+			// validated copies: a transport-id announce matching a pending
+			// forward's hop pattern must reach verification, not the dedup
+			// drop, so the rules can cancel or count the rebroadcast.
+			if headerType == 1 && t.transportEnabled() &&
+				t.announceHeardMatch(destKey(destinationHash), hopCount) {
+				dupeWinner = true
+			} else {
+				dupIface := ""
+				if iface != nil {
+					dupIface = iface.GetName()
+				}
+				health.Inc(dupIface, health.KindAnnounceDup)
+				t.notePendingAltAnnounce(destinationHash, data, iface, hopCount, curIfaceName)
+				if debug.Enabled(debug.DebugVerbose) {
+					debug.Log(debug.DebugVerbose, "Ignoring duplicate announce (pre-verify)", "hash", debug.Hex(announceHash[:8]))
+				}
+				return nil
+			}
+		} else {
+			dupeWinner = true
+		}
+	}
+	if dupeWinner {
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Duplicate announce passes path contest, verifying", "hash", debug.Hex(announceHash[:8]))
+		}
+	}
+
 	if debug.Enabled(debug.DebugVerbose) {
-		debug.Log(debug.DebugVerbose, "Destination hash", "hash", fmt.Sprintf("%x", destinationHash))
+		debug.Log(debug.DebugVerbose, "Destination hash", "hash", debug.Hex(destinationHash))
 		debug.Log(debug.DebugVerbose, "Context and payload", "context", fmt.Sprintf("%02x", context), "payload_len", len(payload))
 		debug.Log(debug.DebugVerbose, "Packet total length", "length", len(data))
 	}
@@ -1734,9 +2357,12 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 
 	minAnnounceSize := 64 + 10 + 10 + 64
 	if len(payload) < minAnnounceSize {
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Payload too small for announce", "bytes", len(payload), "minimum", minAnnounceSize)
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Payload too small for announce", "bytes", len(payload), "minimum", minAnnounceSize)
 		}
+		t.filteredInbound(iface, wireLen)
+		ifaceProtocolViolation(iface)
+		announceReject(iface, health.KindAnnounceMalformed)
 		return fmt.Errorf("payload too small for announce")
 	}
 
@@ -1751,9 +2377,12 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 	var ratchetData []byte
 	if contextFlag == 1 {
 		if len(payload) < pos+32+64 {
-			if debug.Enabled(debug.DebugInfo) {
-				debug.Log(debug.DebugInfo, "Payload too small for announce with ratchet")
+			if debug.Enabled(debug.DebugVerbose) {
+				debug.Log(debug.DebugVerbose, "Payload too small for announce with ratchet")
 			}
+			t.filteredInbound(iface, wireLen)
+			ifaceProtocolViolation(iface)
+			announceReject(iface, health.KindAnnounceMalformed)
 			return fmt.Errorf("payload too small for announce with ratchet")
 		}
 		ratchetData = payload[pos : pos+32]
@@ -1764,12 +2393,68 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 	pos += 64
 	appData = payload[pos:]
 
-	if debug.Enabled(debug.DebugVerbose) {
-		ratchetHex := "(none)"
-		if len(ratchetData) > 0 {
-			ratchetHex = fmt.Sprintf("%x", ratchetData[:8])
+	// RNS 1.6.0 announce stamps: the trailing 18-byte ext payload is
+	// validated against the receiving interface's destination_cost. The
+	// signature below still covers the full unstripped app_data. Only a
+	// valid stamp strips the trailer for storage and handler delivery.
+	// RNS 1.6.0 [filter]: drop blocked destination types and (when
+	// required_only is set) announces for types no local client needs.
+	// Mirrors Python Transport.inbound ordering: filter runs before the
+	// stamp/signature path.
+	if t.destFilters != nil {
+		if !t.destFilters.announceAllowed(nameHash, int(hopCount), t.filterRequiredOnly, iface != nil && isLocalClientInterface(iface)) {
+			if debug.Enabled(debug.DebugVerbose) {
+				t.filteredInboundAnnounce(iface)
+				t.filteredInbound(iface, wireLen)
+				debug.Log(debug.DebugVerbose, "Dropped announce by destination filter", "name_hash", debug.Hex(nameHash))
+			}
+			return nil
 		}
-		debug.Log(debug.DebugVerbose, "Parsed announce", "pubKey", fmt.Sprintf("%x", pubKey[:8]), "nameHash", fmt.Sprintf("%x", nameHash), "randomHash", fmt.Sprintf("%x", randomHash), "ratchet", ratchetHex, "appData_len", len(appData))
+	}
+
+	settings := t.StampsSettings()
+	var stampInfo *identity.StampInfo
+	storedAppData := appData
+	stamped, stampOk := false, false
+	if settings.Enabled && len(appData) > 0 {
+		requiredCost := t.interfaceDestinationCost(iface, settings)
+		var stripped []byte
+		var stamp []byte
+		var stampValue, lrCost float64
+		stripped, stamped, stampOk, stamp, stampValue, lrCost = stamps.ParseAnnounceExt(appData, destinationHash, pubKey, nameHash, requiredCost)
+		if stamped {
+			info := &identity.StampInfo{Stamp: stamp, Value: stampValue}
+			if stampOk {
+				c := lrCost
+				info.LRCost = &c
+				storedAppData = stripped
+			}
+			stampInfo = info
+		}
+	}
+	if settings.Enabled && settings.Enforced {
+		if !stamped {
+			debug.Log(debug.DebugVerbose, "Dropping unstamped announce (stamps enforced)", "dest_hash", debug.Hex(destinationHash))
+			t.filteredInboundAnnounce(iface)
+			t.filteredInbound(iface, wireLen)
+			announceReject(iface, health.KindAnnounceNoStamp)
+			return nil
+		}
+		if !stampOk {
+			debug.Log(debug.DebugVerbose, "Dropping announce with invalid stamp (stamps enforced)", "dest_hash", debug.Hex(destinationHash))
+			t.filteredInboundAnnounce(iface)
+			t.filteredInbound(iface, wireLen)
+			announceReject(iface, health.KindAnnounceInvalidStamp)
+			return nil
+		}
+	}
+
+	if debug.Enabled(debug.DebugVerbose) {
+		var ratchetHex any = "(none)"
+		if len(ratchetData) > 0 {
+			ratchetHex = debug.Hex(ratchetData[:8])
+		}
+		debug.Log(debug.DebugVerbose, "Parsed announce", "pubKey", debug.Hex(pubKey[:8]), "nameHash", debug.Hex(nameHash), "randomHash", debug.Hex(randomHash), "ratchet", ratchetHex, "appData_len", len(appData))
 	}
 
 	id = identity.KnownIdentityMatching(destinationHash, pubKey)
@@ -1777,18 +2462,17 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 		id = identity.FromPublicKey(pubKey)
 	}
 	if id == nil {
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Failed to create identity from public key")
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Failed to create identity from public key")
 		}
+		t.filteredInbound(iface, wireLen)
+		ifaceProtocolViolation(iface)
+		announceReject(iface, health.KindAnnounceMalformed)
 		return fmt.Errorf("invalid identity")
 	}
 
-	signCap := len(destinationHash) + len(pubKey) + len(nameHash) + len(randomHash) + len(appData)
-	if len(ratchetData) > 0 {
-		signCap += len(ratchetData)
-	}
-	signData := make([]byte, 0, signCap)
-	signData = append(signData, destinationHash...)
+	signDataP := signDataPool.Get().(*[]byte)
+	signData := append((*signDataP)[:0], destinationHash...)
 	signData = append(signData, pubKey...)
 	signData = append(signData, nameHash...)
 	signData = append(signData, randomHash...)
@@ -1803,30 +2487,35 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 	}
 	d, release := protect.AdmitCrypto(ifaceName)
 	if !d.Allow {
+		signDataPool.Put(signDataP)
+		t.filteredInbound(iface, wireLen)
 		return fmt.Errorf("dos_protection refused crypto")
 	}
 	ok := id.Verify(signData, signature)
 	release()
+	signDataPool.Put(signDataP)
 	if !ok {
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Signature verification failed - announce rejected")
+		if debug.Enabled(debug.DebugWarning) {
+			debug.Log(debug.DebugWarning, "Signature verification failed - announce rejected")
 		}
+		t.filteredInbound(iface, wireLen)
+		ifaceProtocolViolation(iface)
 		health.Inc(ifaceName, health.KindAnnounceSigFail)
 		return fmt.Errorf("invalid announce signature")
 	}
 
 	if tab := t.BlackholeTable(); tab != nil && tab.Has(id.Hash()) {
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Ignoring announce from blackholed identity",
-				"identity", fmt.Sprintf("%x", id.Hash()))
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Ignoring announce from blackholed identity",
+				"identity", debug.Hex(id.Hash()))
 		}
+		t.filteredInboundAnnounce(iface)
+		t.filteredInbound(iface, wireLen)
+		announceReject(iface, health.KindAnnounceBlackholed)
 		return nil
 	}
 
 	if iface != nil {
-		if ra, ok := iface.(interface{ ReceivedAnnounce() }); ok {
-			ra.ReceivedAnnounce()
-		}
 		health.Inc(iface.GetName(), health.KindAnnounceOK)
 	}
 
@@ -1837,52 +2526,56 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 	expectedHash := expectedHashFull[:16]
 
 	if !bytes.Equal(destinationHash, expectedHash) {
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Destination hash mismatch - announce rejected")
+		if debug.Enabled(debug.DebugWarning) {
+			debug.Log(debug.DebugWarning, "Destination hash mismatch - announce rejected")
 		}
+		announceReceived(iface, wireLen)
+		t.acceptedInbound(iface, wireLen)
+		announceReject(iface, health.KindAnnounceMalformed)
 		return fmt.Errorf("destination hash mismatch")
 	}
 
-	announceHash := sha256.Sum256(data[2:])
-
+	// Claim the dedup slot atomically with the check: concurrent inbound
+	// workers must not both pass before either records the announce. The
+	// claim is released on the early returns below so a dropped copy does
+	// not block a valid re-arrival (for example a shorter path). A copy
+	// that already won the pre-verify contest skips the fresh-duplicate
+	// return: the entry it saw is the same emission it is allowed to
+	// challenge, and the post-verification contest below decides whether
+	// it actually improves the path.
 	t.mutex.Lock()
 	if last, ok := t.seenAnnounces[announceHash]; ok {
-		if time.Since(last) < SeenAnnounceTTL {
+		if time.Since(last) < SeenAnnounceTTL && !dupeWinner {
 			t.mutex.Unlock()
 			if debug.Enabled(debug.DebugVerbose) {
-				debug.Log(debug.DebugVerbose, "Ignoring duplicate announce", "hash", fmt.Sprintf("%x", announceHash[:8]))
+				debug.Log(debug.DebugVerbose, "Ignoring duplicate announce", "hash", debug.Hex(announceHash[:8]))
 			}
 			dupIface := ""
 			if iface != nil {
 				dupIface = iface.GetName()
 			}
+			announceReceived(iface, wireLen)
+			t.acceptedInbound(iface, wireLen)
 			health.Inc(dupIface, health.KindAnnounceDup)
 			return nil
 		}
 	}
+	t.rememberSeenAnnounceUnlocked(announceHash, time.Now())
 	t.mutex.Unlock()
 
-	if !identity.RememberIdentity(data, destinationHash, pubKey, appData, id) {
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Rejected announce: destination hash already known with a different public key")
+	if !identity.RememberStamped(data, destinationHash, pubKey, storedAppData, id, stampInfo) {
+		if debug.Enabled(debug.DebugWarning) {
+			debug.Log(debug.DebugWarning, "Rejected announce: destination hash already known with a different public key")
 		}
+		announceReceived(iface, wireLen)
+		t.acceptedInbound(iface, wireLen)
+		announceReject(iface, health.KindAnnounceKeyMismatch)
+		t.unclaimAnnounce(announceHash)
 		return fmt.Errorf("announce public key mismatch")
 	}
 	if len(ratchetData) == 32 {
 		identity.RememberRatchet(destinationHash, ratchetData)
 	}
-
-	t.cacheAnnouncePacket(destinationHash, &packet.Packet{
-		HeaderType:      headerType,
-		PacketType:      packetType,
-		TransportType:   propType,
-		Context:         context,
-		ContextFlag:     contextFlag,
-		Hops:            hopCount,
-		DestinationType: destType,
-		DestinationHash: destinationHash,
-		Data:            payload,
-	})
 
 	isNewDest := iface != nil && !t.HasPath(destinationHash)
 
@@ -1891,14 +2584,40 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 		announceHops = int(hopCount)
 	}
 	if announceHops > MaxHops {
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Announce exceeded max hops", "wire_hops", hopCount, "announce_hops", announceHops)
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Announce exceeded max hops", "wire_hops", hopCount, "announce_hops", announceHops)
 		}
+		announceReceived(iface, wireLen)
+		t.acceptedInbound(iface, wireLen)
+		announceReject(iface, health.KindAnnounceMaxHops)
+		t.unclaimAnnounce(announceHash)
 		return nil
 	}
 
 	isPathResponse := context == packet.ContextPathResponse
 
+	// Python announce_table heard-rebroadcast rules: for non-local
+	// destinations announced via a transport id, an in-flight pending
+	// forward for the same destination counts or cancels on heard
+	// rebroadcasts before the path contest runs.
+	if headerType == 1 && t.transportEnabled() {
+		t.mutex.RLock()
+		_, isLocalDest := t.destinations[destKey(destinationHash)]
+		t.mutex.RUnlock()
+		if !isLocalDest {
+			t.heardAnnounceRebroadcast(destKey(destinationHash), hopCount)
+		}
+	}
+
+	// shouldAdd mirrors the reference path contest: only announces that
+	// improve the path table propagate to the mesh, local clients, and
+	// handlers. Verified copies that lose the contest update nothing and
+	// forward nothing, matching Python Transport behaviour. iface == nil
+	// keeps unconditional delivery for internal callers, and
+	// forcePropagate (held-announce replay) restores an announce that
+	// already won the contest when it was first received.
+	shouldAdd := true
+	insertionOnly := false
 	if iface != nil {
 		nextHop := receivedFrom
 		if len(nextHop) == 0 {
@@ -1916,6 +2635,9 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 		t.mutex.RUnlock()
 		curAff := t.pathingAffinity(curIface)
 		affKnown := existingPeek == nil || curIface != nil
+		if existingPeek != nil && curIface != nil && curIface != iface && isLocalClientInterface(iface) && isLocalClientInterface(curIface) {
+			debug.Log(debug.DebugWarning, "Conflicting announces for one destination from separate shared-instance clients", "dest_hash", debug.Hex(destinationHash), "existing_client", curIface.GetName(), "client", iface.GetName())
+		}
 
 		t.mutex.Lock()
 		existing := t.paths[destKey]
@@ -1924,7 +2646,7 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 		if st, ok := t.pathStates[destKey]; ok && st == StateUnresponsive {
 			pathUnresponsive = true
 		}
-		shouldAdd := shouldUpdateAnnouncePath(existing, announcePathInput{
+		shouldAdd, insertionOnly = announcePathDecision(existing, announcePathInput{
 			destinationKnown: destinationKnown,
 			announceHops:     uint8(announceHops),
 			randomBlob:       randomHash,
@@ -1939,40 +2661,94 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 		t.mutex.Unlock()
 		if shouldAdd {
 			if debug.Enabled(debug.DebugVerbose) {
-				debug.Log(debug.DebugVerbose, "Registered path", "hash", fmt.Sprintf("%x", destinationHash), "interface", iface.GetName(), "hops", announceHops, "nextHop", fmt.Sprintf("%x", nextHop))
+				debug.Log(debug.DebugVerbose, "Registered path", "hash", debug.Hex(destinationHash), "interface", iface.GetName(), "hops", announceHops, "nextHop", debug.Hex(nextHop))
 			}
 			if tun, ok := iface.(TunnelInterface); ok && len(tun.TunnelID()) == 32 {
 				t.associateTunnelPath(tun, destinationHash, receivedFrom, announceHash[:], uint8(announceHops))
 			}
 		}
-		t.answerPendingLocalPathRequest(destinationHash, byte(announceHops))
 	}
 
-	t.notifyAnnounceHandlersFiltered(destinationHash, id, appData, uint8(announceHops), isPathResponse)
+	if !shouldAdd && !forcePropagate {
+		// Python IDX_AT_DEDUP_IFS: when an identical copy of a pending
+		// announce arrives on a non-shared-medium interface, that interface
+		// is excluded from the queued rebroadcast.
+		if iface != nil {
+			shared := false
+			if sm, ok := iface.(interface{ SharedMedium() bool }); ok {
+				shared = sm.SharedMedium()
+			}
+			if !shared {
+				t.noteAnnounceDedupIface(destKey(destinationHash), sha256.Sum256(data), iface.GetName())
+			}
+		}
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Announce lost path contest, not propagating",
+				"dest_hash", debug.Hex(destinationHash))
+		}
+		return nil
+	}
 
-	t.mutex.Lock()
-	t.rememberSeenAnnounceUnlocked(announceHash, time.Now())
-	t.mutex.Unlock()
+	t.cacheAnnouncePacket(destinationHash, &packet.Packet{
+		HeaderType:      headerType,
+		PacketType:      packetType,
+		TransportType:   propType,
+		Context:         context,
+		ContextFlag:     contextFlag,
+		Hops:            hopCount,
+		DestinationType: destType,
+		DestinationHash: destinationHash,
+		Data:            payload,
+	})
+
+	t.answerPendingLocalPathRequest(destinationHash, byte(announceHops))
+
+	t.notifyAnnounceHandlersFiltered(destinationHash, id, storedAppData, uint8(announceHops), isPathResponse)
 
 	if iface != nil {
 		if st := t.ifaceStates.get(iface.GetName()); st != nil && st.ingress != nil {
-			if !st.ingress.ProcessAnnounceHash(announceHash, data, isNewDest) {
+			if !st.ingress.ProcessAnnounceHashDest(announceHash, data, isNewDest, destKey(destinationHash).bytes) {
 				if debug.Enabled(debug.DebugVerbose) {
 					debug.Log(debug.DebugVerbose,
 						"Announce held by ingress control",
 						"iface", iface.GetName(),
-						"dest_hash", fmt.Sprintf("%x", destinationHash),
+						"dest_hash", debug.Hex(destinationHash),
 						"queue_depth", st.ingress.HeldCount())
 				}
+				announceReceived(iface, 0)
+				t.filteredInbound(iface, wireLen)
+				announceReject(iface, health.KindAnnounceHeld)
+				// The hold owns the bytes now. Release the dedup claim or the
+				// replayed announce on release dies as a duplicate and the new
+				// destination never propagates.
+				t.unclaimAnnounce(announceHash)
 				return nil
 			}
 		}
 	}
 
+	// Python received_announce/accepted_inbound: the announce survived
+	// validation and ingress control, so it counts arxc/arxb and rxb on
+	// the receiving interface and spawned parents.
+	announceReceived(iface, wireLen)
+	t.acceptedInbound(iface, wireLen)
+
+	fromLocal := isLocalClientInterface(iface)
+	accountedHops := byte(announceHops)
+
+	// Local clients get a copy even when this instance is not a transport node.
+	if err := t.forwardAnnounceToLocalClients(data, destinationHash, iface, accountedHops); err != nil {
+		debug.Log(debug.DebugVerbose, "Failed to forward announce to local shared-instance clients",
+			"dest_hash", debug.Hex(destinationHash), "error", err)
+	}
+
 	if !t.transportEnabled() {
+		if fromLocal && !isPathResponse && !insertionOnly {
+			t.scheduleAnnounceForward(data, destKey(destinationHash), destinationHash, iface, accountedHops, fromLocal)
+		}
 		if debug.Enabled(debug.DebugVerbose) {
-			debug.Log(debug.DebugVerbose, "Not forwarding announce: transport disabled",
-				"dest_hash", fmt.Sprintf("%x", destinationHash))
+			debug.Log(debug.DebugVerbose, "Not forwarding announce on mesh: transport disabled",
+				"dest_hash", debug.Hex(destinationHash))
 		}
 		return nil
 	}
@@ -1980,46 +2756,196 @@ func (t *Transport) handleAnnouncePacket(data []byte, iface common.NetworkInterf
 	if isPathResponse {
 		if debug.Enabled(debug.DebugVerbose) {
 			debug.Log(debug.DebugVerbose, "Not forwarding PATH_RESPONSE announce",
-				"dest_hash", fmt.Sprintf("%x", destinationHash))
+				"dest_hash", debug.Hex(destinationHash))
 		}
 		return nil
 	}
 
 	if !t.announceRateAllow() {
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Announce rate limit exceeded, not forwarding")
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Announce rate limit exceeded, not forwarding")
 		}
+		announceReject(iface, health.KindAnnounceSuppressed)
 		return nil
 	}
 
-	fwd := append([]byte(nil), data...)
-	fwd[1]++
-	destHashCopy := append([]byte(nil), destinationHash...)
-	fromIface := iface
-	t.scheduleAnnounceForwardJob(func() {
-		_ = t.forwardAnnouncePacket(fwd, destKey(destHashCopy), destHashCopy, fromIface)
-	})
+	// Python table_insertion_only: an announce that only replaced an
+	// unresponsive path on the same emission timebase is not retransmitted.
+	if insertionOnly {
+		return nil
+	}
+
+	t.scheduleAnnounceForward(data, destKey(destinationHash), destinationHash, iface, accountedHops, fromLocal)
 
 	return nil
 }
 
-// scheduleAnnounceForwardJob queues job for the announce-forward ticker after
-// the pathfinder rebroadcast delay. Drops when the pending queue is full.
-func (t *Transport) scheduleAnnounceForwardJob(job func()) {
-	if t == nil || job == nil {
+// unclaimAnnounce releases the dedup slot taken for a dropped announce so a
+// later copy can still be accepted.
+func (t *Transport) unclaimAnnounce(announceHash [32]byte) {
+	t.mutex.Lock()
+	delete(t.seenAnnounces, announceHash)
+	t.mutex.Unlock()
+}
+
+// scheduleAnnounceForward queues an announce rebroadcast for the
+// announce-forward ticker after the pathfinder rebroadcast delay. hops is
+// written to the copy. The packet copy comes from announceForwardPool and
+// returns to it after the job runs. Drops when the pending queue is full.
+func (t *Transport) scheduleAnnounceForward(data []byte, dest hash16, destinationHash []byte, from common.NetworkInterface, hops byte, fromLocalClient bool) {
+	if t == nil || len(data) == 0 {
 		return
 	}
 	due := time.Now().Add(pathfinderRebroadcastDelay())
+	// Python: announces from local clients are emitted immediately and only
+	// once (retries starts at PATHFINDER_R).
+	retries := 0
+	if fromLocalClient {
+		due = time.Now()
+		retries = PathfinderR
+	}
 	t.pendingAnnounceMu.Lock()
 	if len(t.pendingAnnounceJobs) >= MaxPendingAnnounceForwards {
 		t.pendingAnnounceMu.Unlock()
-		if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Announce forward backlog full, dropping rebroadcast")
+		if debug.Enabled(debug.DebugVerbose) {
+			debug.Log(debug.DebugVerbose, "Announce forward backlog full, dropping rebroadcast")
 		}
 		return
 	}
-	t.pendingAnnounceJobs = append(t.pendingAnnounceJobs, delayedAnnounceJob{due: due, job: job})
+	fwdBuf := announceForwardPool.Get().(*[]byte)
+	fwd := append((*fwdBuf)[:0], data...)
+	if len(fwd) >= 2 {
+		fwd[1] = hops
+	}
+	var dst [16]byte
+	copy(dst[:], destinationHash)
+	t.pendingAnnounceJobs = append(t.pendingAnnounceJobs, delayedAnnounceJob{
+		due:     due,
+		data:    fwd,
+		dest:    dest,
+		dst:     dst,
+		from:    from,
+		pktHash: sha256.Sum256(data),
+		retries: retries,
+	})
 	t.pendingAnnounceMu.Unlock()
+	t.kickAnnounceForward()
+}
+
+// hasPendingAnnounceForward reports whether an accepted announce for dest is
+// still queued for rebroadcast. Python's equivalent gate is announce_table
+// membership, which also covers normal announces awaiting retransmission.
+func (t *Transport) hasPendingAnnounceForward(dest hash16) bool {
+	t.pendingAnnounceMu.Lock()
+	defer t.pendingAnnounceMu.Unlock()
+	for i := range t.pendingAnnounceJobs {
+		if t.pendingAnnounceJobs[i].dest == dest {
+			return true
+		}
+	}
+	return false
+}
+
+// noteAnnounceDedupIface records a non-shared-medium interface that delivered
+// an identical copy of a pending announce so the queued rebroadcast skips it
+// (Python announce_table IDX_AT_DEDUP_IFS to Packet.blocked_interfaces).
+func (t *Transport) noteAnnounceDedupIface(dest hash16, pktHash [32]byte, ifaceName string) {
+	t.pendingAnnounceMu.Lock()
+	defer t.pendingAnnounceMu.Unlock()
+	for i := range t.pendingAnnounceJobs {
+		job := &t.pendingAnnounceJobs[i]
+		if job.dest == dest && job.pktHash == pktHash {
+			if job.dedup == nil {
+				job.dedup = make(map[string]struct{})
+			}
+			job.dedup[ifaceName] = struct{}{}
+			return
+		}
+	}
+}
+
+// announceHeardMatch reports whether wireHops matches either heard-rebroadcast
+// pattern against a pending forward or announce-table entry for dest. Used
+// pre-verification so copies that would feed the heard-rebroadcast rule are
+// not dropped as duplicates.
+func (t *Transport) announceHeardMatch(dest hash16, wireHops byte) bool {
+	t.pendingAnnounceMu.Lock()
+	for i := range t.pendingAnnounceJobs {
+		job := &t.pendingAnnounceJobs[i]
+		if job.dest != dest || len(job.data) < 2 {
+			continue
+		}
+		if wireHops == job.data[1] || wireHops == job.data[1]+1 {
+			t.pendingAnnounceMu.Unlock()
+			return true
+		}
+	}
+	t.pendingAnnounceMu.Unlock()
+	t.mutex.RLock()
+	defer t.mutex.RUnlock()
+	if entry, ok := t.announceTable[dest]; ok && entry != nil {
+		return wireHops == entry.AnnounceHops || wireHops == entry.AnnounceHops+1
+	}
+	return false
+}
+
+// heardAnnounceRebroadcast applies the Python announce_table heard-rebroadcast
+// rules for an announce with wireHops on destination dest. A rebroadcast of the
+// same emission counts toward the local rebroadcast limit. A relayed copy of
+// our own rebroadcast cancels the pending retries.
+func (t *Transport) heardAnnounceRebroadcast(dest hash16, wireHops byte) {
+	now := time.Now()
+	t.pendingAnnounceMu.Lock()
+	keep := t.pendingAnnounceJobs[:0]
+	for i := range t.pendingAnnounceJobs {
+		job := &t.pendingAnnounceJobs[i]
+		if job.dest != dest || len(job.data) < 2 {
+			keep = append(keep, *job)
+			continue
+		}
+		jobHops := job.data[1]
+		if wireHops == jobHops {
+			job.localRebroadcasts++
+			if job.retries > 0 && job.localRebroadcasts >= LocalRebroadcastsMax {
+				continue
+			}
+		}
+		if wireHops == jobHops+1 && job.retries > 0 && now.Before(job.due) {
+			if debug.Enabled(debug.DebugVerbose) {
+				debug.Log(debug.DebugVerbose, "Rebroadcasted announce passed on, no further tries needed",
+					"dest_hash", debug.Hex(job.dst[:]))
+			}
+			continue
+		}
+		keep = append(keep, *job)
+	}
+	for i := len(keep); i < len(t.pendingAnnounceJobs); i++ {
+		t.pendingAnnounceJobs[i] = delayedAnnounceJob{}
+	}
+	t.pendingAnnounceJobs = keep
+	t.pendingAnnounceMu.Unlock()
+	// Removed jobs' data buffers are not returned to announceForwardPool:
+	// a shallow copy in processDelayedAnnounceJobs' due list may still be
+	// mid-forward reading the same buffer.
+
+	// The same rules cover announce-table entries (path responses) in
+	// Python's shared announce_table.
+	t.mutex.Lock()
+	for key, entry := range t.announceTable {
+		if key != dest || entry == nil {
+			continue
+		}
+		if wireHops == entry.AnnounceHops {
+			entry.LocalRebroadcasts++
+			if entry.Retries > 0 && entry.LocalRebroadcasts >= LocalRebroadcastsMax {
+				delete(t.announceTable, key)
+			}
+		}
+		if wireHops == entry.AnnounceHops+1 && entry.Retries > 0 && now.Before(entry.RetransmitTimeout) {
+			delete(t.announceTable, key)
+		}
+	}
+	t.mutex.Unlock()
 }
 
 func (t *Transport) processDelayedAnnounceJobs() {
@@ -2032,41 +2958,127 @@ func (t *Transport) processDelayedAnnounceJobs() {
 		t.pendingAnnounceMu.Unlock()
 		return
 	}
-	due := make([]func(), 0, len(t.pendingAnnounceJobs))
+	due := make([]delayedAnnounceJob, 0, len(t.pendingAnnounceJobs))
 	keep := t.pendingAnnounceJobs[:0]
-	for _, e := range t.pendingAnnounceJobs {
-		if e.job == nil {
+	var released [][]byte
+	for i := range t.pendingAnnounceJobs {
+		job := &t.pendingAnnounceJobs[i]
+		if len(job.data) == 0 {
 			continue
 		}
-		if !now.Before(e.due) {
-			due = append(due, e.job)
+		// Python announce_table job order: retry limits are checked before
+		// the retransmit timeout, so a job at retries > PATHFINDER_R (or the
+		// local rebroadcast cap) completes without another emit.
+		if job.retries > 0 && job.retries >= LocalRebroadcastsMax {
+			released = append(released, job.data)
 			continue
 		}
-		keep = append(keep, e)
+		if job.retries > PathfinderR {
+			released = append(released, job.data)
+			continue
+		}
+		if !now.Before(job.due) {
+			job.due = now.Add(time.Duration((PathfinderG+effectivePathfinderRW())*1000.0) * time.Millisecond)
+			job.retries++
+			dueJob := *job
+			// forwardAnnouncePacket reads dedup after pendingAnnounceMu is
+			// released. NoteAnnounceDedupIface may still add to the live
+			// map, so the emit gets a snapshot.
+			if job.dedup != nil {
+				d := make(map[string]struct{}, len(job.dedup))
+				for k := range job.dedup {
+					d[k] = struct{}{}
+				}
+				dueJob.dedup = d
+			}
+			due = append(due, dueJob)
+		}
+		keep = append(keep, *job)
+	}
+	for i := len(keep); i < len(t.pendingAnnounceJobs); i++ {
+		t.pendingAnnounceJobs[i] = delayedAnnounceJob{}
 	}
 	t.pendingAnnounceJobs = keep
 	t.pendingAnnounceMu.Unlock()
 
 	for _, job := range due {
-		job()
+		_ = t.forwardAnnouncePacket(job.data, job.dest, job.dst[:], job.from, job.dedup)
+	}
+	for _, buf := range released {
+		if cap(buf) <= 4*common.DefaultMTU {
+			buf = buf[:0]
+			announceForwardPool.Put(&buf)
+		}
 	}
 }
 
-func (t *Transport) forwardAnnouncePacket(data []byte, dest hash16, destinationHash []byte, fromIface common.NetworkInterface) error {
+// forwardAnnounceToLocalClients sends an accepted announce on each local
+// client interface except fromIface. hops is written to the copy.
+func (t *Transport) forwardAnnounceToLocalClients(data []byte, destinationHash []byte, fromIface common.NetworkInterface, hops byte) error {
+	if len(data) < 2 {
+		return nil
+	}
+	var lastErr error
+	for _, e := range t.snapshotRegisteredInterfaces() {
+		outIface := e.iface
+		if outIface == fromIface || !outIface.IsEnabled() || !isLocalClientInterface(outIface) {
+			continue
+		}
+		if !t.shouldForwardAnnounceOn(destinationHash, outIface, fromIface) {
+			continue
+		}
+		fwd := append([]byte(nil), data...)
+		fwd[1] = hops
+		if err := t.transmitOrQueueAnnounce(outIface, e.name, fwd, destinationHash); err != nil {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+func (t *Transport) forwardAnnouncePacket(data []byte, dest hash16, destinationHash []byte, fromIface common.NetworkInterface, dedup map[string]struct{}) error {
+	// Upstream retransmits announces as header type 2 packets carrying
+	// this node's transport identity, so downstream nodes learn this
+	// node as the next hop for transport addressing. Forwarding the
+	// announce raw would advertise the upstream relay's transport id, or
+	// none at all, and break multi-hop packet forwarding.
+	wrapped := data
+	if tid := t.ourTransportID(); len(tid) == identity.TruncatedHashLength/8 && len(data) > 2 {
+		headerType := (data[0] & HeaderTypeMask) >> HeaderTypeShift
+		var werr error
+		if headerType == packet.HeaderType2 {
+			wrapped, werr = rebuildHeaderType2(append([]byte(nil), data...), data[1], tid)
+		} else {
+			wrapped, werr = insertHeaderType2(data, data[1], tid)
+		}
+		if werr != nil {
+			debug.Log(debug.DebugError, "Failed to wrap announce for forwarding", "error", werr)
+			wrapped = data
+		} else {
+			// Upstream keeps the announce's BROADCAST propagation type on
+			// retransmit. Only the transport id marks the emitter.
+			wrapped[0] &^= HeaderPropTypeMask
+		}
+	}
+
 	var lastErr error
 	for _, e := range t.snapshotRegisteredInterfaces() {
 		name := e.name
 		outIface := e.iface
-		if outIface == fromIface || !outIface.IsEnabled() {
+		// Python announce_table retransmits to every OUT interface, including
+		// the receiving one. Only blocked (dedup) interfaces are excluded.
+		if !outIface.IsEnabled() || isLocalClientInterface(outIface) {
 			continue
 		}
-
-		if !outIface.GetBandwidthAvailable() {
-			debug.Log(debug.DebugVerbose, "Skipping announce forwarding on interface due to bandwidth cap", "name", name)
+		if _, ok := dedup[name]; ok {
 			continue
 		}
 
 		if !t.shouldForwardAnnounceOn(destinationHash, outIface, fromIface) {
+			continue
+		}
+		if !t.ifacRelayAllowed(fromIface, outIface) {
+			t.noteIFACRelayDrop(fromIface, outIface)
 			continue
 		}
 
@@ -2076,41 +3088,103 @@ func (t *Transport) forwardAnnouncePacket(data []byte, dest hash16, destinationH
 					debug.Log(debug.DebugVerbose,
 						"Skipping announce forwarding due to per-destination rate target",
 						"iface", name,
-						"dest_hash", fmt.Sprintf("%x", destinationHash))
+						"dest_hash", debug.Hex(destinationHash))
 				}
 				continue
 			}
 		}
 
 		debug.Log(debug.DebugAll, "Forwarding announce on interface", "name", name)
-		if err := sendOnInterface(outIface, data, ""); err != nil {
+		if err := t.transmitOrQueueAnnounce(outIface, name, wrapped, destinationHash); err != nil {
 			debug.Log(debug.DebugAll, "Failed to forward announce", "name", name, "error", err)
 			lastErr = err
-		} else if sa, ok := outIface.(interface{ SentAnnounce() }); ok {
-			sa.SentAnnounce()
 		}
 	}
 
 	return lastErr
 }
 
-func (t *Transport) handleLinkPacket(data []byte, iface common.NetworkInterface, packetType byte) {
+func announceHops(data []byte) byte {
+	if len(data) < 2 {
+		return 0
+	}
+	return data[1]
+}
+
+func (t *Transport) transmitOrQueueAnnounce(outIface common.NetworkInterface, name string, data []byte, dest []byte) error {
+	// Python Transport._outbound never considers interfaces with OUT false.
+	// Without this gate a receive-only interface (outgoing = no, or a
+	// spawned-mode listener) hoards announces on a queue nothing can drain.
+	if !AllowsOutgoing(outIface) {
+		return nil
+	}
+	hops := announceHops(data)
+	if hops > 0 {
+		if q, ok := outIface.(interfaces.OutgoingAnnounceQueue); ok {
+			if q.ShouldQueueAnnounce() {
+				q.QueueOutgoingAnnounce(data, dest, hops, 0)
+				t.kickAnnounceForward()
+				return nil
+			}
+			q.NoteAnnounceSent(len(data))
+		} else if !outIface.GetBandwidthAvailable() {
+			debug.Log(debug.DebugVerbose, "Skipping announce forwarding on interface due to bandwidth cap", "name", name)
+			return nil
+		}
+	}
+
+	if err := sendOnInterface(outIface, data, ""); err != nil {
+		return err
+	}
+	announceSent(outIface, len(data))
+	return nil
+}
+
+func (t *Transport) processInterfaceAnnounceQueues() {
+	for _, e := range t.snapshotRegisteredInterfaces() {
+		if e.iface == nil {
+			continue
+		}
+		q, ok := e.iface.(interfaces.OutgoingAnnounceQueue)
+		if !ok {
+			continue
+		}
+		// Pop until the cap window blocks further sends. One entry per tick
+		// would drain at most 40 Hz while the cap can allow a much faster
+		// pace on high-bitrate interfaces.
+		for {
+			raw, ready := q.NextOutgoingAnnounce()
+			if !ready {
+				break
+			}
+			if err := sendOnInterface(e.iface, raw, ""); err != nil {
+				debug.Log(debug.DebugAll, "Failed to send queued announce", "name", e.name, "error", err)
+				break
+			}
+			announceSent(e.iface, len(raw))
+		}
+	}
+}
+
+func (t *Transport) handleLinkPacket(data []byte, pkt *packet.Packet, iface common.NetworkInterface, packetType byte) {
 	startTime := time.Now()
 	if debug.Enabled(debug.DebugVerbose) {
 		debug.Log(debug.DebugVerbose, "Handling link packet", "bytes", len(data), "packet_type", fmt.Sprintf("0x%02x", packetType), "interface", iface.GetName())
 	}
 
-	pkt := &packet.Packet{Raw: data}
+	if pkt == nil {
+		pkt = &packet.Packet{Raw: data}
+		if err := pkt.Unpack(); err != nil {
+			debug.Log(debug.DebugError, "Failed to unpack link packet", "error", err, "elapsed", time.Since(startTime).Seconds())
+			health.Inc(iface.GetName(), health.KindUnpackFail)
+			return
+		}
+	}
 
 	if packetType == PacketTypeLink {
 		debug.Log(debug.DebugVerbose, "Processing LINKREQUEST (type=0x02)", "interface", iface.GetName())
 
-		if err := pkt.Unpack(); err != nil {
-			debug.Log(debug.DebugError, "Failed to unpack link request", "error", err, "elapsed", time.Since(startTime).Seconds())
-			health.Inc(iface.GetName(), health.KindUnpackFail)
-			return
-		}
-		if !t.packetFilter(pkt) {
+		if !t.applyPacketFilter(pkt, iface) {
 			return
 		}
 		t.maybeRememberPacketHash(pkt)
@@ -2125,7 +3199,7 @@ func (t *Transport) handleLinkPacket(data []byte, iface common.NetworkInterface,
 		}
 
 		if debug.Enabled(debug.DebugVerbose) {
-			debug.Log(debug.DebugVerbose, "Link request for destination", "hash", fmt.Sprintf("%x", destHash), "interface", iface.GetName())
+			debug.Log(debug.DebugVerbose, "Link request for destination", "hash", debug.Hex(destHash), "interface", iface.GetName())
 		}
 
 		destKey := hash16FromSlice(destHash)
@@ -2139,20 +3213,22 @@ func (t *Transport) handleLinkPacket(data []byte, iface common.NetworkInterface,
 				return
 			}
 			if isLocalClientInterface(iface) {
-				debug.Log(debug.DebugError, common.MsgTransportNoPathForLinkRelay,
-					"hash", fmt.Sprintf("%x", destHash),
-					"iface", iface.GetName(),
-					"hint", "path may have expired, call Transport.AwaitPath again")
-			} else {
+				if allowNoPathLog(destHash, iface.GetName()) {
+					debug.Log(debug.DebugError, common.MsgTransportNoPathForLinkRelay,
+						"hash", debug.Hex(destHash),
+						"iface", iface.GetName(),
+						"hint", "path may have expired, call Transport.AwaitPath again")
+				}
+			} else if allowNoPathLog(destHash, iface.GetName()) {
 				debug.Log(debug.DebugError, common.MsgTransportNoDestForLinkRequest,
-					"hash", fmt.Sprintf("%x", destHash),
+					"hash", debug.Hex(destHash),
 					"elapsed", time.Since(startTime).Seconds())
 			}
 			return
 		}
 
 		if debug.Enabled(debug.DebugVerbose) {
-			debug.Log(debug.DebugVerbose, "Found registered destination", "hash", fmt.Sprintf("%x", destHash), "elapsed", time.Since(startTime).Seconds())
+			debug.Log(debug.DebugVerbose, "Found registered destination", "hash", debug.Hex(destHash), "elapsed", time.Since(startTime).Seconds())
 		}
 
 		reqStartTime := time.Now()
@@ -2163,12 +3239,7 @@ func (t *Transport) handleLinkPacket(data []byte, iface common.NetworkInterface,
 
 	debug.Log(debug.DebugVerbose, "Processing link data packet", "interface", iface.GetName())
 
-	if err := pkt.Unpack(); err != nil {
-		debug.Log(debug.DebugError, "Failed to unpack link data packet", "error", err, "interface", iface.GetName())
-		health.Inc(iface.GetName(), health.KindUnpackFail)
-		return
-	}
-	if !t.packetFilter(pkt) {
+	if !t.applyPacketFilter(pkt, iface) {
 		return
 	}
 	t.maybeRememberPacketHash(pkt)
@@ -2179,7 +3250,7 @@ func (t *Transport) handleLinkPacket(data []byte, iface common.NetworkInterface,
 	}
 
 	if debug.Enabled(debug.DebugVerbose) {
-		debug.Log(debug.DebugVerbose, "Link data for link ID", "link_id", fmt.Sprintf("%x", linkID), "context", fmt.Sprintf("0x%02x", pkt.Context), "packet_type", fmt.Sprintf("0x%02x", pkt.PacketType), "interface", iface.GetName())
+		debug.Log(debug.DebugVerbose, "Link data for link ID", "link_id", debug.Hex(linkID), "context", fmt.Sprintf("0x%02x", pkt.Context), "packet_type", fmt.Sprintf("0x%02x", pkt.PacketType), "interface", iface.GetName())
 	}
 
 	linkKey := hash16FromSlice(linkID)
@@ -2196,12 +3267,12 @@ func (t *Transport) handleLinkPacket(data []byte, iface common.NetworkInterface,
 		return
 	}
 
-	if t.forwardLinkData(data, iface) {
+	if t.forwardLinkData(linkID, data, iface) {
 		return
 	}
 
 	if debug.Enabled(debug.DebugVerbose) {
-		debug.Log(debug.DebugVerbose, "No established link found for link ID", "link_id", fmt.Sprintf("%x", linkID))
+		debug.Log(debug.DebugVerbose, "No established link found for link ID", "link_id", debug.Hex(linkID))
 	}
 }
 
@@ -2216,7 +3287,11 @@ func (t *Transport) handleIncomingLinkRequest(pkt *packet.Packet, destIface regi
 	}
 
 	if debug.Enabled(debug.DebugVerbose) {
-		debug.Log(debug.DebugVerbose, "Link request with ID", "id", fmt.Sprintf("%x", linkID[:8]), "full_id", fmt.Sprintf("%x", linkID), "elapsed", time.Since(startTime).Seconds())
+		idShort := linkID
+		if len(idShort) > 8 {
+			idShort = idShort[:8]
+		}
+		debug.Log(debug.DebugVerbose, "Link request with ID", "id", debug.Hex(idShort), "full_id", debug.Hex(linkID), "elapsed", time.Since(startTime).Seconds())
 	}
 
 	if destIface.linkRequestHandler == nil {
@@ -2237,17 +3312,21 @@ func (t *Transport) handlePathResponse(data []byte, iface common.NetworkInterfac
 	// mutate the path table (path poisoning).
 	_ = data
 	_ = iface
-	debug.Log(debug.DebugInfo, "Ignoring unsigned DATA PATH_RESPONSE (paths come from verified announces only)")
+	debug.Log(debug.DebugVerbose, "Ignoring unsigned DATA PATH_RESPONSE (paths come from verified announces only)")
 }
 
-func (t *Transport) handleTransportPacket(data []byte, iface common.NetworkInterface) {
+func (t *Transport) handleTransportPacket(data []byte, pkt *packet.Packet, iface common.NetworkInterface) {
 	if len(data) < 2 {
 		return
 	}
 
-	pkt := &packet.Packet{Raw: data}
+	if pkt == nil {
+		pkt = &packet.Packet{Raw: data}
+	}
 	if err := pkt.Unpack(); err != nil {
-		debug.Log(debug.DebugInfo, "Failed to unpack transport packet", "error", err)
+		if debug.Enabled(debug.DebugWarning) {
+			debug.Log(debug.DebugWarning, "Failed to unpack transport packet", "error", err)
+		}
 		ifaceName := ""
 		if iface != nil {
 			ifaceName = iface.GetName()
@@ -2255,7 +3334,7 @@ func (t *Transport) handleTransportPacket(data []byte, iface common.NetworkInter
 		health.Inc(ifaceName, health.KindUnpackFail)
 		return
 	}
-	if !t.packetFilter(pkt) {
+	if !t.applyPacketFilter(pkt, iface) {
 		return
 	}
 	t.maybeRememberPacketHash(pkt)
@@ -2282,7 +3361,21 @@ func (t *Transport) handleTransportPacket(data []byte, iface common.NetworkInter
 			return
 		}
 
-		if destType == DestTypeLink && t.forwardLinkData(data, iface) {
+		if destType == DestTypeLink && t.forwardLinkData(pkt.DestinationHash, data, iface) {
+			return
+		}
+
+		// Packets from shared-instance clients addressed to non-local
+		// destinations are originated by this transport on the client's
+		// behalf, mirroring relayBridgedLinkRequest for link requests.
+		if destType == DestTypeSingle && t.forwardLocalClientPacket(pkt, data, iface) {
+			return
+		}
+
+		// Inbound traffic for destinations owned by shared-instance local
+		// clients is forwarded to the client interface per the zero-hop
+		// path entry recorded from the client's announce.
+		if t.forwardInboundToLocalClient(pkt, data, iface) {
 			return
 		}
 
@@ -2292,7 +3385,7 @@ func (t *Transport) handleTransportPacket(data []byte, iface common.NetworkInter
 		}
 
 		if debug.Enabled(debug.DebugVerbose) {
-			debug.Log(debug.DebugVerbose, "Looking up destination for data packet", "hash", fmt.Sprintf("%x", destHash))
+			debug.Log(debug.DebugVerbose, "Looking up destination for data packet", "hash", debug.Hex(destHash))
 		}
 
 		destKey := hash16FromSlice(destHash)
@@ -2303,7 +3396,7 @@ func (t *Transport) handleTransportPacket(data []byte, iface common.NetworkInter
 
 		if exists {
 			if debug.Enabled(debug.DebugVerbose) {
-				debug.Log(debug.DebugVerbose, "Routing data packet to destination", "hash", fmt.Sprintf("%x", destHash))
+				debug.Log(debug.DebugVerbose, "Routing data packet to destination", "hash", debug.Hex(destHash))
 			}
 
 			delivered := false
@@ -2313,17 +3406,20 @@ func (t *Transport) handleTransportPacket(data []byte, iface common.NetworkInter
 				debug.Log(debug.DebugVerbose, "Destination does not have Receive method")
 			}
 			if delivered {
-				if d, ok := destIface.raw.(*destination.Destination); ok {
+				if d := destIface.dest; d != nil {
 					t.maybeProvePacket(pkt, d, iface)
 				}
 			}
 		} else if debug.Enabled(debug.DebugVerbose) {
-			debug.Log(debug.DebugVerbose, common.MsgTransportNoDestForData, "hash", fmt.Sprintf("%x", destHash))
+			debug.Log(debug.DebugVerbose, common.MsgTransportNoDestForData, "hash", debug.Hex(destHash))
 		}
 	}
 }
 
 func (t *Transport) InitializePathRequestHandler() error {
+	if t.identityLoadErr != nil {
+		return t.identityLoadErr
+	}
 	if t.transportIdentity == nil {
 		return errors.New("transport identity not initialized")
 	}
@@ -2350,14 +3446,45 @@ func (t *Transport) InitializePathRequestHandler() error {
 }
 
 func (t *Transport) handlePathRequest(data []byte, iface common.NetworkInterface) {
-	destHash, requestorTransportID, tag, ok := parsePathRequestWire(data)
+	// RNS 1.6.0: stamped path requests are 64 bytes. Larger is a
+	// protocol violation, and tagless requests are rejected below.
+	if len(data) > prStampedPRDataLen {
+		ifaceProtocolViolation(iface)
+		return
+	}
+	destHash, requestorTransportID, tag, ext, ok := parsePathRequestWire(data)
 	if !ok {
 		if len(data) < identity.TruncatedHashLength/8 {
-			debug.Log(debug.DebugInfo, "Path request too short")
-		} else if debug.Enabled(debug.DebugInfo) {
-			debug.Log(debug.DebugInfo, "Ignoring tagless path request", "dest_hash", fmt.Sprintf("%x", destHash))
+			debug.Log(debug.DebugVerbose, "Path request too short")
+		} else {
+			ifaceProtocolViolation(iface)
+			if debug.Enabled(debug.DebugVerbose) {
+				debug.Log(debug.DebugVerbose, "Ignoring tagless path request", "dest_hash", debug.Hex(destHash))
+			}
 		}
 		return
+	}
+	t.PRRxCount.Add(1)
+
+	// RNS 1.6.0: validate the stamp ext (marker 0xC1 + 14-byte stamp over
+	// material dst|tag) against the receiving interface's pr_cost. The 0xFF
+	// flag marks a lenient-relayed unstamped request. It is validated the
+	// same way. Dropped only when stamps are enforced.
+	settings := t.StampsSettings()
+	if settings.Enabled {
+		stampOK := false
+		if ext != nil && ext[0] == stamps.ExtPayloadMarker {
+			required := t.interfacePRCost(iface, settings)
+			stampOK = validatePRStamp(ext[2:], destHash, tag, required)
+		}
+		if !stampOK && settings.Enforced {
+			ifaceName := ""
+			if iface != nil {
+				ifaceName = iface.GetName()
+			}
+			health.Inc(ifaceName, health.KindPathReqDup)
+			return
+		}
 	}
 
 	tagKey := discoveryPRTagKey(destHash, tag)
@@ -2366,7 +3493,7 @@ func (t *Transport) handlePathRequest(data []byte, iface common.NetworkInterface
 	if t.discoveryPRTags[tagKey] {
 		t.mutex.Unlock()
 		if debug.Enabled(debug.DebugVerbose) {
-			debug.Log(debug.DebugVerbose, "Ignoring duplicate path request", "dest_hash", fmt.Sprintf("%x", destHash), "tag", fmt.Sprintf("%x", tag))
+			debug.Log(debug.DebugVerbose, "Ignoring duplicate path request", "dest_hash", debug.Hex(destHash), "tag", debug.Hex(tag))
 		}
 		ifaceName := ""
 		if iface != nil {
@@ -2392,11 +3519,10 @@ func (t *Transport) handlePathRequest(data []byte, iface common.NetworkInterface
 	}
 	t.mutex.Unlock()
 
-	if iface != nil {
-		iface.ReceivedPathRequest()
-	}
-
-	t.processPathRequest(destHash, iface, requestorTransportID, tag)
+	// Path-request byte accounting happens in preprocessInboundPacket so
+	// every wire arrival (including duplicates) counts toward PR burst
+	// frequency once. Counting again here would double-count unique PRs.
+	t.processPathRequest(destHash, iface, requestorTransportID, tag, ext)
 }
 
 func discoveryPRTagKey(destHash, tag []byte) [32]byte {
@@ -2409,36 +3535,42 @@ func discoveryPRTagKey(destHash, tag []byte) [32]byte {
 // parsePathRequestWire extracts dest hash, optional requestor transport ID,
 // and tag from a path-request payload. ok is false when the payload is too
 // short or tagless (matching Python Transport.path_request_handler).
-func parsePathRequestWire(data []byte) (destHash, requestorTransportID, tag []byte, ok bool) {
+// parsePathRequestWire mirrors Transport.parse_path_request (RNS 1.6.0):
+// 64 bytes is stamped (dst|tid|tag|ext), >32 is dst|tid|tag with the tag
+// truncated to 16, >16 is legacy dst|tag, <=16 fails.
+func parsePathRequestWire(data []byte) (destHash, requestorTransportID, tag, ext []byte, ok bool) {
 	hashLen := identity.TruncatedHashLength / 8
 	if len(data) < hashLen {
-		return nil, nil, nil, false
+		return nil, nil, nil, nil, false
 	}
 	destHash = data[:hashLen]
+	if len(data) == prStampedPRDataLen {
+		return destHash, data[hashLen : hashLen*2], data[hashLen*2 : hashLen*3], data[hashLen*3:], true
+	}
 	if len(data) > hashLen*2 {
 		requestorTransportID = data[hashLen : hashLen*2]
 		tag = data[hashLen*2:]
 	} else if len(data) > hashLen {
 		tag = data[hashLen:]
 	} else {
-		return destHash, nil, nil, false
+		return destHash, nil, nil, nil, false
 	}
 	if len(tag) > hashLen {
 		tag = tag[:hashLen]
 	}
 	if len(tag) == 0 {
-		return destHash, requestorTransportID, nil, false
+		return destHash, requestorTransportID, nil, nil, false
 	}
-	return destHash, requestorTransportID, tag, true
+	return destHash, requestorTransportID, tag, nil, true
 }
 
-func (t *Transport) processPathRequest(destHash []byte, attachedIface common.NetworkInterface, requestorTransportID []byte, tag []byte) {
+func (t *Transport) processPathRequest(destHash []byte, attachedIface common.NetworkInterface, requestorTransportID []byte, tag, ext []byte) {
 	destHashKey := destKey(destHash)
 	pathKey := pathMapKey(destHash)
 	isFromLocalClient := isLocalClientInterface(attachedIface)
 	if debug.Enabled(debug.DebugVerbose) {
 		debug.Log(debug.DebugVerbose, "Processing path request",
-			"dest_hash", fmt.Sprintf("%x", destHash),
+			"dest_hash", debug.Hex(destHash),
 			"from_local_client", isFromLocalClient)
 	}
 
@@ -2463,9 +3595,9 @@ func (t *Transport) processPathRequest(destHash []byte, attachedIface common.Net
 	}
 
 	if isLocal {
-		if dest, ok := localDest.raw.(*destination.Destination); ok {
+		if dest := localDest.dest; dest != nil {
 			if debug.Enabled(debug.DebugVerbose) {
-				debug.Log(debug.DebugVerbose, "Answering path request for local destination", "dest_hash", fmt.Sprintf("%x", destHash))
+				debug.Log(debug.DebugVerbose, "Answering path request for local destination", "dest_hash", debug.Hex(destHash))
 			}
 			if err := dest.Announce(true, tag, attachedIface); err != nil {
 				debug.Log(debug.DebugError, "Failed to announce local destination for path request", "error", err)
@@ -2478,13 +3610,13 @@ func (t *Transport) processPathRequest(destHash []byte, attachedIface common.Net
 		if !t.transportEnabled() && !isFromLocalClient {
 			if debug.Enabled(debug.DebugVerbose) {
 				debug.Log(debug.DebugVerbose, "Not answering remote path request: transport disabled",
-					"dest_hash", fmt.Sprintf("%x", destHash))
+					"dest_hash", debug.Hex(destHash))
 			}
 			return
 		}
 		nextHop := path.NextHop
 		if requestorTransportID != nil && bytes.Equal(nextHop, requestorTransportID) {
-			debug.Log(debug.DebugInfo, "Not answering path request, next hop is requestor", "dest_hash", fmt.Sprintf("%x", destHash))
+			debug.Log(debug.DebugVerbose, "Not answering path request, next hop is requestor", "dest_hash", debug.Hex(destHash))
 			ifaceName := ""
 			if attachedIface != nil {
 				ifaceName = attachedIface.GetName()
@@ -2493,7 +3625,7 @@ func (t *Transport) processPathRequest(destHash []byte, attachedIface common.Net
 			return
 		}
 
-		debug.Log(debug.DebugInfo, "Answering path request with known path", "dest_hash", fmt.Sprintf("%x", destHash), "hops", path.HopCount)
+		debug.Log(debug.DebugVerbose, "Answering path request with known path", "dest_hash", debug.Hex(destHash), "hops", path.HopCount)
 
 		if t.queuePathResponseAnnounce(destHash, path, attachedIface, isFromLocalClient) {
 			return
@@ -2502,8 +3634,8 @@ func (t *Transport) processPathRequest(destHash []byte, attachedIface common.Net
 		// instance clients, fall through to discovery forwarding so the
 		// request is not silently dropped.
 		if !isFromLocalClient {
-			debug.Log(debug.DebugInfo, "Not answering path request: no cached announce",
-				"dest_hash", fmt.Sprintf("%x", destHash))
+			debug.Log(debug.DebugVerbose, "Not answering path request: no cached announce",
+				"dest_hash", debug.Hex(destHash))
 			ifaceName := ""
 			if attachedIface != nil {
 				ifaceName = attachedIface.GetName()
@@ -2511,98 +3643,107 @@ func (t *Transport) processPathRequest(destHash []byte, attachedIface common.Net
 			health.Inc(ifaceName, health.KindPathReqNoCache)
 			return
 		}
-		debug.Log(debug.DebugInfo, "Known path without cached announce, forwarding local-client path request",
-			"dest_hash", fmt.Sprintf("%x", destHash))
+		debug.Log(debug.DebugVerbose, "Known path without cached announce, forwarding local-client path request",
+			"dest_hash", debug.Hex(destHash))
 	}
 
 	// Forward path requests from local (shared-instance) clients on all other
 	// interfaces unconditionally, bypassing mode/transport/ingress gates that
-	// apply to normal relayed path requests.
+	// apply to normal relayed path requests. Python reuses the received tag
+	// and ext payload so the path response correlates and loops are avoided.
 	if isFromLocalClient {
-		freshTag := make([]byte, 16)
-		if _, err := rand.Read(freshTag); err != nil {
-			debug.Log(debug.DebugError, "Failed to generate path request tag", "error", err)
-			return
+		forwardTag := tag
+		if len(forwardTag) == 0 {
+			forwardTag = make([]byte, identity.TruncatedHashLength/8)
+			if _, err := rand.Read(forwardTag); err != nil {
+				debug.Log(debug.DebugError, "Failed to generate path request tag", "error", err)
+				return
+			}
 		}
 		t.notePendingLocalPathRequest(destHash, attachedIface)
-		debug.Log(debug.DebugInfo, "Forwarding path request from local client",
-			"dest_hash", fmt.Sprintf("%x", destHash), "iface", attachedIface.GetName())
+		debug.Log(debug.DebugVerbose, "Forwarding path request from local client",
+			"dest_hash", debug.Hex(destHash), "iface", attachedIface.GetName())
 		var forwarded int
 		for _, e := range t.snapshotRegisteredInterfaces() {
 			if e.iface == attachedIface || !e.iface.IsEnabled() {
 				continue
 			}
-			if err := t.RequestPath(destHash, e.iface.GetName(), freshTag, false); err != nil {
-				debug.Log(debug.DebugInfo, "Failed to forward path request from local client",
+			if err := t.requestPath(destHash, e.iface.GetName(), forwardTag, ext, false); err != nil {
+				debug.Log(debug.DebugVerbose, "Failed to forward path request from local client",
 					"iface", e.iface.GetName(), "error", err)
 			} else {
 				forwarded++
 			}
 		}
 		if forwarded == 0 {
-			debug.Log(debug.DebugInfo, common.MsgTransportNoOutgoingForPR,
-				"dest_hash", fmt.Sprintf("%x", destHash),
+			debug.Log(debug.DebugWarning, common.MsgTransportNoOutgoingForPR,
+				"dest_hash", debug.Hex(destHash),
 				"hint", "shared-instance client path request had no egress interface")
 		}
 		return
 	}
 
 	if attachedIface == nil {
-		debug.Log(debug.DebugInfo, "Ignoring path request, no path known", "dest_hash", fmt.Sprintf("%x", destHash))
+		debug.Log(debug.DebugVerbose, "Ignoring path request, no path known", "dest_hash", debug.Hex(destHash))
 		return
 	}
 	if !t.transportEnabled() {
 		if debug.Enabled(debug.DebugVerbose) {
 			debug.Log(debug.DebugVerbose, "Not rebroadcasting path request: transport disabled",
-				"dest_hash", fmt.Sprintf("%x", destHash))
+				"dest_hash", debug.Hex(destHash))
 		}
 		return
 	}
 	if !ifaceDiscoversUnknownPaths(attachedIface) {
 		if debug.Enabled(debug.DebugVerbose) {
 			debug.Log(debug.DebugVerbose, "Not discovering unknown path: interface mode does not discover",
-				"dest_hash", fmt.Sprintf("%x", destHash), "iface", attachedIface.GetName())
+				"dest_hash", debug.Hex(destHash), "iface", attachedIface.GetName())
 		}
 		return
 	}
 	if attachedIface.ShouldIngressLimitPR() {
 		if debug.Enabled(debug.DebugVerbose) {
 			debug.Log(debug.DebugVerbose, "Not rebroadcasting path request: ingress limiting active",
-				"dest_hash", fmt.Sprintf("%x", destHash), "iface", attachedIface.GetName())
+				"dest_hash", debug.Hex(destHash), "iface", attachedIface.GetName())
 		}
 		return
 	}
 
 	discoveryTimeout := t.DiscoveryTimeout(attachedIface)
-	debug.Log(debug.DebugInfo, "Attempting to discover unknown path",
-		"dest_hash", fmt.Sprintf("%x", destHash),
+	debug.Log(debug.DebugVerbose, "Attempting to discover unknown path",
+		"dest_hash", debug.Hex(destHash),
 		"timeout_s", discoveryTimeout.Seconds())
 
 	t.mutex.Lock()
 	if _, exists := t.discoveryPathRequests[destHashKey]; exists {
 		t.mutex.Unlock()
-		debug.Log(debug.DebugInfo, "Path request already pending", "dest_hash", fmt.Sprintf("%x", destHash))
+		debug.Log(debug.DebugVerbose, "Path request already pending", "dest_hash", debug.Hex(destHash))
+		return
+	}
+	if len(t.discoveryPathRequests) >= maxDiscoveryPathRequests {
+		t.mutex.Unlock()
+		debug.Log(debug.DebugVerbose, "Discovery path request table full, dropping",
+			"dest_hash", debug.Hex(destHash))
 		return
 	}
 
 	prEntry := &DiscoveryPathRequest{
-		DestinationHash: destHash,
+		// destHash aliases the pooled inbound packet buffer. Copy it before
+		// storing or recycled packet bytes corrupt the pending request.
+		DestinationHash: append([]byte(nil), destHash...),
 		Timeout:         time.Now().Add(discoveryTimeout),
 		RequestingIface: attachedIface,
 	}
 	t.discoveryPathRequests[destHashKey] = prEntry
 	t.mutex.Unlock()
 
-	t.queueDiscoveryPathRequest(destHash, attachedIface)
+	t.queueDiscoveryPathRequest(destHash, tag, ext, attachedIface)
 }
 
 func (t *Transport) SendPacket(p *packet.Packet) error {
 	if p != nil && p.DestinationType == packet.DestinationGroup {
 		return t.sendGroupBroadcast(p)
 	}
-
-	t.mutex.RLock()
-	defer t.mutex.RUnlock()
 
 	if debug.Enabled(debug.DebugVerbose) {
 		debug.Log(debug.DebugVerbose, "Sending packet", "type", fmt.Sprintf("0x%02x", p.PacketType), "header", p.HeaderType)
@@ -2613,18 +3754,36 @@ func (t *Transport) SendPacket(p *packet.Packet) error {
 		destHash = destHash[:16]
 	}
 	if debug.Enabled(debug.DebugPackets) {
-		debug.Log(debug.DebugPackets, "Destination hash", "hash", fmt.Sprintf("%x", destHash))
+		debug.Log(debug.DebugPackets, "Destination hash", "hash", debug.Hex(destHash))
 	}
 
+	// Snapshot the path and release the lock before serialize+send: a wedged
+	// interface write must not stall every inbound worker on t.mutex.
+	t.mutex.RLock()
 	path, exists := t.paths[pathMapKey(destHash)]
+	t.mutex.RUnlock()
 	if !exists {
-		debug.Log(debug.DebugInfo, "No path found for destination", "hash", fmt.Sprintf("%x", destHash))
+		debug.Log(debug.DebugVerbose, "No path found for destination", "hash", debug.Hex(destHash))
 		return common.ErrNoPathToDestinationf(destHash)
 	}
 
-	if p.DestinationType != DestTypeLink && path.HopCount > 1 && len(path.NextHop) > 0 && !bytes.Equal(path.NextHop, destHash) {
+	// RNS 1.6.0 path table sharding: every outbound packet routed over a
+	// path marks it used (Python sets IDX_PT_USED in Transport.outbound).
+	// Announces are excluded: they do not travel via the path table and
+	// Python's outbound marks only non-announce traffic. Never-used paths
+	// are culled after a short linger, so usage marking is what keeps a
+	// hot destination's path alive beyond that window.
+	if p.PacketType != packet.PacketTypeAnnounce {
+		path.MarkUsed(time.Now())
+	}
+
+	// Upstream also injects single-hop packets into transport when the
+	// sender is behind a shared instance, so the instance relays them
+	// onto the network instead of the packet dying at the hub.
+	multiHop := path.HopCount > 1 || (path.HopCount == 1 && t.ConnectedToSharedInstance())
+	if p.DestinationType != DestTypeLink && multiHop && len(path.NextHop) > 0 && !bytes.Equal(path.NextHop, destHash) {
 		if debug.Enabled(debug.DebugVerbose) {
-			debug.Log(debug.DebugVerbose, "Rewrapping packet for transport", "destHash", fmt.Sprintf("%x", destHash), "nextHop", fmt.Sprintf("%x", path.NextHop), "hops", path.HopCount)
+			debug.Log(debug.DebugVerbose, "Rewrapping packet for transport", "destHash", debug.Hex(destHash), "nextHop", debug.Hex(path.NextHop), "hops", path.HopCount)
 		}
 		p.HeaderType = packet.HeaderType2
 		p.TransportType = packet.PropagationTransport
@@ -2634,19 +3793,26 @@ func (t *Transport) SendPacket(p *packet.Packet) error {
 
 	t.applyLocalHopsDeltaIfNeeded(p, path.Interface)
 
+	if path.Interface != nil && !t.AllowLocalIFACEgress(path.Interface) {
+		t.noteIFACRelayDrop(nil, path.Interface)
+		return ErrIFACOnlyClear
+	}
+
 	data, err := p.Serialize()
 	if err != nil {
-		debug.Log(debug.DebugInfo, "Packet serialization failed", "error", err)
+		debug.Log(debug.DebugWarning, "Packet serialization failed", "error", err)
 		return fmt.Errorf("failed to serialize packet: %w", err)
 	}
-	debug.Log(debug.DebugTrace, "Serialized packet size", "bytes", len(data))
+	if debug.Enabled(debug.DebugTrace) {
+		debug.Log(debug.DebugTrace, "Serialized packet size", "bytes", len(data))
+	}
 
 	if debug.Enabled(debug.DebugTrace) {
-		debug.Log(debug.DebugTrace, "Using path", "interface", path.Interface.GetName(), "nextHop", fmt.Sprintf("%x", path.NextHop), "hops", path.HopCount)
+		debug.Log(debug.DebugTrace, "Using path", "interface", path.Interface.GetName(), "nextHop", debug.Hex(path.NextHop), "hops", path.HopCount)
 	}
 
 	if err := sendOnInterface(path.Interface, data, ""); err != nil {
-		debug.Log(debug.DebugInfo, "Failed to send packet", "error", err)
+		debug.Log(debug.DebugError, "Failed to send packet", "error", err)
 		return fmt.Errorf("failed to send packet: %w", err)
 	}
 
@@ -2656,10 +3822,14 @@ func (t *Transport) SendPacket(p *packet.Packet) error {
 	if p.CreateReceipt {
 		receipt := packet.NewPacketReceipt(p)
 		t.RegisterReceipt(receipt)
-		debug.Log(debug.DebugPackets, "Created packet receipt")
+		if debug.Enabled(debug.DebugPackets) {
+			debug.Log(debug.DebugPackets, "Created packet receipt")
+		}
 	}
 
-	debug.Log(debug.DebugAll, "Packet sent successfully")
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Packet sent successfully")
+	}
 	return nil
 }
 
@@ -2677,9 +3847,12 @@ func (t *Transport) TryBeginOutboundEstablish(destHash []byte) error {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 	if _, ok := t.pendingOutboundEstablish[key]; ok {
-		debug.Log(debug.DebugInfo, "Outbound link handshake already in progress",
-			"dest_hash", fmt.Sprintf("%x", destHash),
-			"hint", "wait for the established callback, do not loop NewLink/Establish")
+		if last, ok := t.establishBusyWarn[key]; !ok || time.Since(last) >= time.Minute {
+			t.establishBusyWarn[key] = time.Now()
+			debug.Log(debug.DebugWarning, "Outbound link handshake already in progress",
+				"dest_hash", debug.Hex(destHash),
+				"hint", "wait for the established callback, do not loop NewLink/Establish")
+		}
 		return common.ErrLinkEstablishBusy
 	}
 	t.pendingOutboundEstablish[key] = struct{}{}
@@ -2704,7 +3877,7 @@ func (t *Transport) RegisterLink(linkID []byte, linkObj LinkInterface) {
 
 	t.links[linkKey] = linkObj
 	if debug.Enabled(debug.DebugVerbose) {
-		debug.Log(debug.DebugVerbose, "Registered link", "link_id", fmt.Sprintf("%x", linkID))
+		debug.Log(debug.DebugVerbose, "Registered link", "link_id", debug.Hex(linkID))
 	}
 }
 
@@ -2765,6 +3938,17 @@ func (t *Transport) FindLink(linkID []byte) LinkInterface {
 	return t.links[linkKey]
 }
 
+// MarkLinkPath records that the path row for linkID was installed by a
+// link, so UnregisterLink can drop it at teardown.
+func (t *Transport) MarkLinkPath(linkID []byte) {
+	if t == nil || len(linkID) == 0 {
+		return
+	}
+	t.mutex.Lock()
+	t.linkPathKeys[hash16FromSlice(linkID)] = struct{}{}
+	t.mutex.Unlock()
+}
+
 func (t *Transport) UnregisterLink(linkID []byte) {
 	linkKey := hash16FromSlice(linkID)
 
@@ -2772,8 +3956,14 @@ func (t *Transport) UnregisterLink(linkID []byte) {
 	defer t.mutex.Unlock()
 
 	delete(t.links, linkKey)
+	if _, ok := t.linkPathKeys[linkKey]; ok {
+		delete(t.linkPathKeys, linkKey)
+		pk := pathMapKey(linkID)
+		delete(t.paths, pk)
+		delete(t.pathStates, pk)
+	}
 	if debug.Enabled(debug.DebugVerbose) {
-		debug.Log(debug.DebugVerbose, "Unregistered link", "link_id", fmt.Sprintf("%x", linkID))
+		debug.Log(debug.DebugVerbose, "Unregistered link", "link_id", debug.Hex(linkID))
 	}
 }
 
@@ -2945,8 +4135,12 @@ func (l *Link) GetStatus() int {
 }
 
 func CreateAnnouncePacket(destHash []byte, identity *identity.Identity, appData []byte, destName string, hops byte, config *common.ReticulumConfig) ([]byte, error) {
-	debug.Log(debug.DebugInfo, "Creating announce packet", "destName", destName)
-	debug.Log(debug.DebugInfo, "Input", "destHash", fmt.Sprintf("%x", destHash[:8]), "appData", string(appData), "hops", hops)
+	if debug.Enabled(debug.DebugVerbose) {
+		debug.Log(debug.DebugVerbose, "Creating announce packet", "destName", destName)
+	}
+	if debug.Enabled(debug.DebugPackets) {
+		debug.Log(debug.DebugPackets, "Announce packet input", "destHash", debug.Hex(destHash[:8]), "appData_len", len(appData), "hops", hops)
+	}
 
 	headerByte := byte(
 		(0 << 7) |
@@ -2961,58 +4155,70 @@ func CreateAnnouncePacket(destHash []byte, identity *identity.Identity, appData 
 		debug.Log(debug.DebugAll, "Created header byte", "header", fmt.Sprintf("0x%02x", headerByte), "hops", hops)
 	}
 	packet := []byte{headerByte, hops}
-	debug.Log(debug.DebugAll, "Initial packet size", "bytes", len(packet))
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Initial packet size", "bytes", len(packet))
+	}
 
 	if len(destHash) > 16 {
 		destHash = destHash[:16]
 	}
 	if debug.Enabled(debug.DebugAll) {
-		debug.Log(debug.DebugAll, "Adding destination hash (16 bytes)", "hash", fmt.Sprintf("%x", destHash))
+		debug.Log(debug.DebugAll, "Adding destination hash (16 bytes)", "hash", debug.Hex(destHash))
 	}
 	packet = append(packet, destHash...)
-	debug.Log(debug.DebugAll, "Packet size after adding destination hash", "bytes", len(packet))
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Packet size after adding destination hash", "bytes", len(packet))
+	}
 
 	pubKey := identity.GetPublicKey()
 	encKey := pubKey[:32]
 	signKey := pubKey[32:]
 	if debug.Enabled(debug.DebugAll) {
-		debug.Log(debug.DebugAll, "Full public key", "key", fmt.Sprintf("%x", pubKey))
+		debug.Log(debug.DebugAll, "Full public key", "key", debug.Hex(pubKey))
 	}
 
 	if debug.Enabled(debug.DebugAll) {
-		debug.Log(debug.DebugAll, "Adding encryption key (32 bytes)", "key", fmt.Sprintf("%x", encKey))
+		debug.Log(debug.DebugAll, "Adding encryption key (32 bytes)", "key", debug.Hex(encKey))
 	}
 	packet = append(packet, encKey...)
-	debug.Log(debug.DebugAll, "Packet size after adding encryption key", "bytes", len(packet))
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Packet size after adding encryption key", "bytes", len(packet))
+	}
 
 	if debug.Enabled(debug.DebugAll) {
-		debug.Log(debug.DebugAll, "Adding signing key (32 bytes)", "key", fmt.Sprintf("%x", signKey))
+		debug.Log(debug.DebugAll, "Adding signing key (32 bytes)", "key", debug.Hex(signKey))
 	}
 	packet = append(packet, signKey...)
-	debug.Log(debug.DebugAll, "Packet size after adding signing key", "bytes", len(packet))
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Packet size after adding signing key", "bytes", len(packet))
+	}
 
 	nameHash := sha256.Sum256([]byte(destName))
 	if debug.Enabled(debug.DebugAll) {
-		debug.Log(debug.DebugAll, "Adding name hash", "destName", destName, "hash", fmt.Sprintf("%x", nameHash[:AnnounceNameHashSize]), "size", AnnounceNameHashSize)
+		debug.Log(debug.DebugAll, "Adding name hash", "destName", destName, "hash", debug.Hex(nameHash[:AnnounceNameHashSize]), "size", AnnounceNameHashSize)
 	}
 	packet = append(packet, nameHash[:AnnounceNameHashSize]...)
-	debug.Log(debug.DebugAll, "Packet size after adding name hash", "bytes", len(packet))
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Packet size after adding name hash", "bytes", len(packet))
+	}
 
 	randomBytes := make([]byte, AnnounceRandomBytesLen)
 	_, err := rand.Read(randomBytes) // #nosec G104
 	if err != nil {
-		debug.Log(debug.DebugAll, "Failed to read random bytes", "error", err)
+		debug.Log(debug.DebugError, "Failed to read random bytes", "error", err)
 		return nil, err
 	}
 	timeBytes := make([]byte, 8)
 	binary.BigEndian.PutUint64(timeBytes, uint64(time.Now().Unix())) // #nosec G115
 	tsSlice := timeBytes[8-AnnounceTimestampBytesLen:]
 	if debug.Enabled(debug.DebugAll) {
-		debug.Log(debug.DebugAll, "Adding random hash", "random", fmt.Sprintf("%x", randomBytes), "time", fmt.Sprintf("%x", tsSlice), "size", AnnounceRandomHashSize)
+		debug.Log(debug.DebugAll, "Adding random hash", "random", debug.Hex(randomBytes), "time", debug.Hex(tsSlice), "size", AnnounceRandomHashSize)
 	}
 	packet = append(packet, randomBytes...)
 	packet = append(packet, tsSlice...)
-	debug.Log(debug.DebugAll, "Packet size after adding random hash", "bytes", len(packet))
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Packet size after adding random hash", "bytes", len(packet))
+	}
 
 	nameBytes := []byte(destName)
 	if len(nameBytes) > MsgpackBin8MaxLen || len(appData) > MsgpackBin8MaxLen {
@@ -3035,14 +4241,20 @@ func CreateAnnouncePacket(destHash []byte, identity *identity.Identity, appData 
 		return nil, fmt.Errorf("sign announce: %w", err)
 	}
 	if debug.Enabled(debug.DebugAll) {
-		debug.Log(debug.DebugAll, "Adding signature (64 bytes)", "signature", fmt.Sprintf("%x", signature))
+		debug.Log(debug.DebugAll, "Adding signature (64 bytes)", "signature", debug.Hex(signature))
 	}
 	packet = append(packet, signature...)
-	debug.Log(debug.DebugAll, "Packet size after adding signature", "bytes", len(packet))
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Packet size after adding signature", "bytes", len(packet))
+	}
 
 	packet = append(packet, appDataMsg...)
-	debug.Log(debug.DebugInfo, "Final packet size", "bytes", len(packet))
-	debug.Log(debug.DebugInfo, "appDataMsg", "data", fmt.Sprintf("%x", appDataMsg), "len", len(appDataMsg))
+	if debug.Enabled(debug.DebugTrace) {
+		debug.Log(debug.DebugTrace, "Final packet size", "bytes", len(packet))
+	}
+	if debug.Enabled(debug.DebugPackets) {
+		debug.Log(debug.DebugPackets, "appDataMsg", "len", len(appDataMsg))
+	}
 
 	if len(packet) > announce.PacketMTU {
 		return nil, fmt.Errorf("announce packet size %d exceeds MTU %d", len(packet), announce.PacketMTU)
@@ -3069,8 +4281,13 @@ func (t *Transport) RegisterReceipt(receipt *packet.PacketReceipt) {
 	t.receiptsMutex.Lock()
 	defer t.receiptsMutex.Unlock()
 	t.receipts = append(t.receipts, receipt)
+	if h := receipt.GetHash(); len(h) == 32 {
+		var key [32]byte
+		copy(key[:], h)
+		t.receiptsByHash[key] = receipt
+	}
 	if debug.Enabled(debug.DebugPackets) {
-		debug.Log(debug.DebugPackets, "Registered packet receipt", "hash", fmt.Sprintf("%x", receipt.GetHash()[:8]))
+		debug.Log(debug.DebugPackets, "Registered packet receipt", "hash", debug.Hex(receipt.GetHash()[:8]))
 	}
 }
 
@@ -3078,6 +4295,11 @@ func (t *Transport) UnregisterReceipt(receipt *packet.PacketReceipt) {
 	t.receiptsMutex.Lock()
 	defer t.receiptsMutex.Unlock()
 
+	if h := receipt.GetHash(); len(h) == 32 {
+		var key [32]byte
+		copy(key[:], h)
+		delete(t.receiptsByHash, key)
+	}
 	for i, r := range t.receipts {
 		if r == receipt {
 			t.receipts = append(t.receipts[:i], t.receipts[i+1:]...)
@@ -3091,7 +4313,7 @@ func (t *Transport) handleProofPacket(pkt *packet.Packet, iface common.NetworkIn
 	if debug.Enabled(debug.DebugPackets) {
 		debug.Log(debug.DebugPackets, "Processing proof packet", "size", len(pkt.Data), "context", fmt.Sprintf("0x%02x", pkt.Context))
 	}
-	if !t.packetFilter(pkt) {
+	if !t.applyPacketFilter(pkt, iface) {
 		return
 	}
 	t.maybeRememberPacketHash(pkt)
@@ -3102,7 +4324,7 @@ func (t *Transport) handleProofPacket(pkt *packet.Packet, iface common.NetworkIn
 			linkID = linkID[:16]
 		}
 
-		debug.Log(debug.DebugInfo, "Received link proof packet", "link_id", fmt.Sprintf("%x", linkID), "data_len", len(pkt.Data))
+		debug.Log(debug.DebugVerbose, "Received link proof packet", "link_id", debug.Hex(linkID), "data_len", len(pkt.Data))
 
 		linkKey := hash16FromSlice(linkID)
 
@@ -3111,19 +4333,19 @@ func (t *Transport) handleProofPacket(pkt *packet.Packet, iface common.NetworkIn
 		t.mutex.RUnlock()
 
 		if exists && link != nil {
-			debug.Log(debug.DebugInfo, "Found link for proof, validating", "link_id", fmt.Sprintf("%x", linkID), "interface", iface.GetName())
+			debug.Log(debug.DebugVerbose, "Found link for proof, validating", "link_id", debug.Hex(linkID), "interface", iface.GetName())
 			startTime := time.Now()
 			if err := link.ValidateLinkProof(pkt, iface); err != nil {
-				debug.Log(debug.DebugError, "Link proof validation failed", "error", err, "link_id", fmt.Sprintf("%x", linkID), "elapsed", time.Since(startTime).Seconds())
+				debug.Log(debug.DebugError, "Link proof validation failed", "error", err, "link_id", debug.Hex(linkID), "elapsed", time.Since(startTime).Seconds())
 			} else {
-				debug.Log(debug.DebugInfo, "Link proof validated successfully", "link_id", fmt.Sprintf("%x", linkID), "elapsed", time.Since(startTime).Seconds())
+				debug.Log(debug.DebugVerbose, "Link proof validated successfully", "link_id", debug.Hex(linkID), "elapsed", time.Since(startTime).Seconds())
 			}
 			return
 		}
 		if t.validateAndForwardLRProof(pkt, iface) {
 			return
 		}
-		debug.Log(debug.DebugInfo, "No link found for proof packet", "link_id", fmt.Sprintf("%x", linkID))
+		debug.Log(debug.DebugVerbose, "No link found for proof packet", "link_id", debug.Hex(linkID))
 		return
 	}
 
@@ -3138,16 +4360,34 @@ func (t *Transport) handleProofPacket(pkt *packet.Packet, iface common.NetworkIn
 		t.mutex.RUnlock()
 		if exists && linkObj != nil {
 			if err := linkObj.HandleInbound(pkt); err != nil {
-				debug.Log(debug.DebugError, "Resource proof handling failed", "error", err, "link_id", fmt.Sprintf("%x", linkID))
+				debug.Log(debug.DebugError, "Resource proof handling failed", "error", err, "link_id", debug.Hex(linkID))
 			}
 			return
 		}
-		if len(pkt.Raw) > 0 && t.forwardLinkData(pkt.Raw, iface) {
-			debug.Log(debug.DebugInfo, "Relayed resource proof via link table", "link_id", fmt.Sprintf("%x", linkID), "interface", iface.GetName())
+		if len(pkt.Raw) > 0 && t.forwardLinkData(linkID, pkt.Raw, iface) {
+			debug.Log(debug.DebugVerbose, "Relayed resource proof via link table", "link_id", debug.Hex(linkID), "interface", iface.GetName())
 			return
 		}
-		debug.Log(debug.DebugInfo, "No link found for resource proof packet", "link_id", fmt.Sprintf("%x", linkID))
+		debug.Log(debug.DebugVerbose, "No link found for resource proof packet", "link_id", debug.Hex(linkID))
 		return
+	}
+
+	// Receipt proofs for packets on a link are addressed to the link id
+	// (Python Link.prove_packet). Transport._inbound forwards every
+	// non-LRPROOF packet in the link table, then returns. The reverse
+	// table is keyed by the proved packet's truncated hash, so it cannot
+	// carry these. A direct link send otherwise waits out its receipt.
+	if pkt.DestinationType == packet.DestinationLink && len(pkt.Raw) > 0 {
+		linkID := pkt.DestinationHash
+		if len(linkID) > 16 {
+			linkID = linkID[:16]
+		}
+		if t.forwardLinkData(linkID, pkt.Raw, iface) {
+			debug.Log(debug.DebugVerbose, "Relayed link-addressed proof via link table",
+				"link_id", debug.Hex(linkID),
+				"interface", iface.GetName())
+			return
+		}
 	}
 
 	_ = t.forwardReverseProof(pkt, iface)
@@ -3156,10 +4396,27 @@ func (t *Transport) handleProofPacket(pkt *packet.Packet, iface common.NetworkIn
 	if len(pkt.Data) == packet.ExplicitLength {
 		proofHash = pkt.Data[:identity.HashLength/8]
 		if debug.Enabled(debug.DebugPackets) {
-			debug.Log(debug.DebugPackets, "Explicit proof", "hash", fmt.Sprintf("%x", proofHash[:8]))
+			debug.Log(debug.DebugPackets, "Explicit proof", "hash", debug.Hex(proofHash[:8]))
 		}
 	} else {
 		debug.Log(debug.DebugPackets, "Implicit proof")
+	}
+
+	// Explicit proofs carry the full packet hash, so they resolve against
+	// the hash index instead of scanning every outstanding receipt.
+	if len(proofHash) == 32 {
+		var key [32]byte
+		copy(key[:], proofHash)
+		t.receiptsMutex.RLock()
+		receipt := t.receiptsByHash[key]
+		t.receiptsMutex.RUnlock()
+		if receipt != nil && receipt.ValidateProofPacket(pkt) {
+			debug.Log(debug.DebugPackets, "Proof validated for receipt")
+			t.UnregisterReceipt(receipt)
+			return
+		}
+		debug.Log(debug.DebugPackets, "No matching receipt for proof")
+		return
 	}
 
 	t.receiptsMutex.RLock()
@@ -3168,17 +4425,7 @@ func (t *Transport) handleProofPacket(pkt *packet.Packet, iface common.NetworkIn
 	t.receiptsMutex.RUnlock()
 
 	for _, receipt := range receipts {
-		receiptValidated := false
-
-		if proofHash != nil {
-			if receipt.MatchesHash(proofHash) {
-				receiptValidated = receipt.ValidateProofPacket(pkt)
-			}
-		} else {
-			receiptValidated = receipt.ValidateProofPacket(pkt)
-		}
-
-		if receiptValidated {
+		if receipt.ValidateProofPacket(pkt) {
 			debug.Log(debug.DebugPackets, "Proof validated for receipt")
 			t.UnregisterReceipt(receipt)
 			return

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import os
 import sys
 import tempfile
@@ -9,6 +10,9 @@ if _reticulum_path:
     sys.path.insert(0, os.path.abspath(_reticulum_path))
 
 import RNS
+RNS.Transport.DESTINATION_VALUE = float(os.environ.get("DEST_VALUE", "8"))
+RNS.Transport.DESTINATION_COST = float(os.environ.get("DEST_COST", "8"))
+
 
 INTEROP_APP = "interop_pygo"
 INTEROP_ASPECT = "linksvc"
@@ -16,28 +20,32 @@ INTEROP_ASPECT = "linksvc"
 
 def write_config(cfg_dir: str, listen_port: int, forward_port: int) -> None:
     config_path = os.path.join(cfg_dir, "config")
+    lines = [
+        "[reticulum]",
+        "enable_transport = false",
+        "share_instance = no",
+        "loglevel = 2",
+        "",
+        "[interfaces]",
+        "",
+        "[[interop_udp]]",
+        "type = UDPInterface",
+        "enabled = yes",
+        "listen_ip = 127.0.0.1",
+        f"listen_port = {listen_port}",
+        "forward_ip = 127.0.0.1",
+        f"forward_port = {forward_port}",
+    ]
+    netname = os.environ.get("INTEROP_NETNAME", "").strip()
+    netkey = os.environ.get("INTEROP_NETKEY", "").strip()
+    if netname or netkey:
+        ifac_size_bytes = int(os.environ.get("INTEROP_IFAC_SIZE", "16"))
+        lines.append(f"network_name = {netname}")
+        lines.append(f"passphrase = {netkey}")
+        lines.append(f"ifac_size = {ifac_size_bytes * 8}")
+    lines.append("")
     with open(config_path, "w", encoding="utf-8") as f:
-        f.write(
-            "\n".join(
-                [
-                    "[reticulum]",
-                    "enable_transport = false",
-                    "share_instance = no",
-                    "loglevel = 2",
-                    "",
-                    "[interfaces]",
-                    "",
-                    "[[interop_udp]]",
-                    "type = UDPInterface",
-                    "enabled = yes",
-                    "listen_ip = 127.0.0.1",
-                    f"listen_port = {listen_port}",
-                    "forward_ip = 127.0.0.1",
-                    f"forward_port = {forward_port}",
-                    "",
-                ],
-            ),
-        )
+        f.write("\n".join(lines))
 
 
 def client_connected(link):
@@ -130,6 +138,8 @@ def client_connected(link):
             ).encode("utf-8")
             if data == expected:
                 sys.stdout.write("RESOURCE_OK\n")
+                if os.environ.get("INTEROP_PRINT_APP_FLAG", "0") == "1":
+                    sys.stdout.write("RESOURCE_APP_FLAG %d\n" % (1 if getattr(resource, "app_flag", False) else 0))
                 sys.stdout.flush()
             else:
                 sys.stderr.write("resource data mismatch got %r\n" % (data,))
@@ -158,16 +168,26 @@ def main() -> int:
         INTEROP_ASPECT,
     )
     destination.set_link_established_callback(client_connected)
+    if os.environ.get("INTEROP_PROVE_ALL", "0") == "1":
+        destination.set_proof_strategy(RNS.Destination.PROVE_ALL)
 
     req_path = os.environ.get("INTEROP_REQUEST_PATH", "").strip()
+    reply_sha = ""
     if req_path:
         expect = os.environ.get("INTEROP_REQUEST_PAYLOAD", "ping").encode("utf-8")
         reply = os.environ.get("INTEROP_REQUEST_REPLY", "PONG_FROM_PY").encode("utf-8")
+        reply_size = int(os.environ.get("INTEROP_REQUEST_REPLY_SIZE", "0"))
+        no_reply = os.environ.get("INTEROP_REQUEST_NOREPLY", "0") == "1"
+        if reply_size > 0:
+            reply = os.urandom(reply_size)
+            reply_sha = hashlib.sha256(reply).hexdigest()
 
         def response_generator(
             path, data, request_id, link_id, remote_identity, requested_at
         ):
             if data == expect:
+                if no_reply:
+                    return None
                 return reply
             return b"BAD_PAYLOAD"
 
@@ -180,6 +200,8 @@ def main() -> int:
     h = destination.hash
     sys.stdout.write("READY\n")
     sys.stdout.write(h.hex() + "\n")
+    if reply_sha:
+        sys.stdout.write("REPLY_SHA256 " + reply_sha + "\n")
     sys.stdout.flush()
 
     destination.announce()

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rgosh
@@ -8,7 +8,7 @@ import (
 	"errors"
 	"time"
 
-	"quad4/reticulum-go/pkg/channel"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/channel"
 )
 
 var errNilChannel = errors.New("rgosh: nil channel")

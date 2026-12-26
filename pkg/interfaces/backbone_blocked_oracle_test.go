@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/pbt/pkg/pbt"
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/libraries/pbt/pkg/pbt"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestOracleBlockedIPsMatchesCount(t *testing.T) {

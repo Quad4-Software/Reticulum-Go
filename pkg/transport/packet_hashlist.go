@@ -1,17 +1,17 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
 
 import (
+	"bytes"
 	"encoding/binary"
-	"fmt"
 	"math"
 	"sync"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 type hashGen struct {
@@ -168,6 +168,16 @@ func (t *Transport) packetFilter(pkt *packet.Packet) bool {
 		return true
 	}
 
+	// Python Transport.packet_filter drops non-announce packets whose
+	// transport_id addresses a different transport instance. HeaderType2
+	// is the only header carrying a transport id. Announces are exempt
+	// because they carry the sender's transport id as next-hop info.
+	if pkt.HeaderType == packet.HeaderType2 && pkt.PacketType != packet.PacketTypeAnnounce {
+		if ourID := t.ourTransportID(); len(ourID) == 0 || !bytes.Equal(pkt.TransportID, ourID) {
+			return false
+		}
+	}
+
 	switch pkt.Context {
 	case packet.ContextKeepalive, packet.ContextResourceReq, packet.ContextResourcePRF,
 		packet.ContextResource, packet.ContextCacheReq, packet.ContextChannel:
@@ -197,7 +207,7 @@ func (t *Transport) packetFilter(pkt *packet.Packet) bool {
 	}
 	if debug.Enabled(debug.DebugVerbose) {
 		debug.Log(debug.DebugVerbose, "Filtered duplicate packet",
-			"hash", fmt.Sprintf("%x", preview))
+			"hash", debug.Hex(preview))
 	}
 	return false
 }

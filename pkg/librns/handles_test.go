@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package librns
@@ -104,6 +104,10 @@ func TestIdentityLoadRoundTrip(t *testing.T) {
 	if err := rec.identity.ToFile(path); err != nil {
 		t.Fatal(err)
 	}
+	want, code := IdentityHashHex(id)
+	if code != OK {
+		t.Fatal(code)
+	}
 	_ = IdentityDestroy(id)
 
 	loaded, code := IdentityLoad(path)
@@ -114,6 +118,9 @@ func TestIdentityLoadRoundTrip(t *testing.T) {
 	hex, code := IdentityHashHex(loaded)
 	if code != OK || len(hex) != 32 {
 		t.Fatalf("hash %q code %d", hex, code)
+	}
+	if hex != want {
+		t.Fatalf("loaded identity hash %q != saved %q", hex, want)
 	}
 }
 
@@ -145,9 +152,9 @@ func TestIdentitySaveRoundTrip(t *testing.T) {
 
 func TestEventQueueOverflowDropOldest(t *testing.T) {
 	q := newEventQueue(2)
-	q.push(Event{Kind: EventAnnounce, Hops: 1})
-	q.push(Event{Kind: EventAnnounce, Hops: 2})
-	q.push(Event{Kind: EventAnnounce, Hops: 3})
+	q.push(Event{Kind: EventLinkData, Hops: 1})
+	q.push(Event{Kind: EventLinkData, Hops: 2})
+	q.push(Event{Kind: EventLinkData, Hops: 3})
 
 	ev, err := q.poll(0)
 	if err != nil {
@@ -162,6 +169,51 @@ func TestEventQueueOverflowDropOldest(t *testing.T) {
 	}
 	if ev.Hops != 3 {
 		t.Fatalf("remaining: got hops %d want 3", ev.Hops)
+	}
+}
+
+func TestEventQueueOverflowLowPriority(t *testing.T) {
+	// Incoming non-priority events are dropped when the queue is full.
+	q := newEventQueue(2)
+	q.push(Event{Kind: EventAnnounce, Hops: 1})
+	q.push(Event{Kind: EventAnnounce, Hops: 2})
+	q.push(Event{Kind: EventAnnounce, Hops: 3})
+
+	ev, err := q.poll(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Hops != 1 {
+		t.Fatalf("low-priority drop: got hops %d want 1", ev.Hops)
+	}
+	ev, err = q.poll(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Hops != 2 {
+		t.Fatalf("low-priority drop: got hops %d want 2", ev.Hops)
+	}
+}
+
+func TestEventQueueOverflowPriorityEvictsAnnounce(t *testing.T) {
+	q := newEventQueue(2)
+	q.push(Event{Kind: EventAnnounce, Hops: 1})
+	q.push(Event{Kind: EventAnnounce, Hops: 2})
+	q.push(Event{Kind: EventLinkData, Hops: 3})
+
+	ev, err := q.poll(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Kind != EventAnnounce || ev.Hops != 2 {
+		t.Fatalf("priority evict: got kind %d hops %d want announce hops 2", ev.Kind, ev.Hops)
+	}
+	ev, err = q.poll(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Kind != EventLinkData || ev.Hops != 3 {
+		t.Fatalf("priority evict: got kind %d hops %d want link data hops 3", ev.Kind, ev.Hops)
 	}
 }
 
@@ -263,7 +315,7 @@ func TestDecodeHexHash(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
-	if Version() != APIVersion || APIVersion != "1.5" {
+	if Version() != APIVersion || APIVersion != "1.6" {
 		t.Fatalf("version %q", Version())
 	}
 }

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Go from dl.google.com with SHA256 from official checksum files.
 # Usage: setup-go.sh <version>
-#   version: e.g. 1.26.5 (no "go" prefix)
+#   version: e.g. 1.27.5 (no "go" prefix)
 set -eu
 
 . "$(dirname "$0")/priv.sh"
@@ -38,8 +38,10 @@ export PATH="/usr/local/go/bin:$PATH"
 if [ -n "${GITHUB_PATH:-}" ]; then
     echo "/usr/local/go/bin" >> "$GITHUB_PATH"
 fi
-if [ -n "${GITEA_PATH:-}" ]; then
-    echo "/usr/local/go/bin" >> "$GITEA_PATH"
-fi
 
 go version
+GOT="$(go version 2>&1 | head -n1)"
+case "$GOT" in
+    *"$GO_VERSION"*) ;;
+    *) echo "error: resolved Go toolchain does not match pinned ${GO_VERSION} (got: $GOT)" >&2; exit 1 ;;
+esac

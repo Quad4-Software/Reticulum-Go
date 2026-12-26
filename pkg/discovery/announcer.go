@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package discovery
@@ -7,7 +7,8 @@ import (
 	"errors"
 	"fmt"
 
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/stamps"
 )
 
 // BuildAppData composes the full app_data payload that should be carried in
@@ -65,9 +66,10 @@ type ReceivedAnnounceInfo struct {
 	Flags          byte
 	Info           Info
 	Stamp          []byte
-	StampValue     int
+	StampValue     float64
 	RequiredValue  int
 	RemoteIdentity []byte
+	Hops           uint8
 }
 
 // ValidateAndDecode parses an inbound discovery announce app_data buffer.
@@ -109,12 +111,27 @@ func ValidateAndDecodeWithIdentity(appData []byte, requiredValue int, expandRoun
 	}
 
 	infoHash := InfoHash(packed)
-	wb, err := StampWorkblock(infoHash, expandRounds)
+	// RNS 1.6.2: the compact workblock is the material itself. A miss falls
+	// back to the 1.6.1 expansion of 20 rounds. That fallback goes away in
+	// 1.6.3. The compact check runs first so a current stamp does not expand.
+	wbNE, err := stamps.StampWorkblock(infoHash, 0)
 	if err != nil {
 		return nil, err
 	}
-	if !StampValid(stamp, requiredValue, wb) {
-		return nil, fmt.Errorf("discovery: stamp value below required cost %d", requiredValue)
+	wb := wbNE
+	if !MeetsCost(stamp, requiredValue, wbNE) {
+		legacyRounds := expandRounds
+		if legacyRounds <= 0 {
+			legacyRounds = WorkblockExpandRoundsLegacy
+		}
+		wbExp, werr := stamps.StampWorkblock(infoHash, legacyRounds)
+		if werr != nil {
+			return nil, werr
+		}
+		if !MeetsCost(stamp, requiredValue, wbExp) {
+			return nil, fmt.Errorf("discovery: stamp value %g below required cost %d", StampValue(wbExp, stamp), requiredValue)
+		}
+		wb = wbExp
 	}
 	value := StampValue(wb, stamp)
 	info, err := DecodeInfo(packed)

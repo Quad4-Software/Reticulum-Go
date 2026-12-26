@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build linux && !tinygo
@@ -6,14 +6,14 @@
 package backbone
 
 import (
-	"net"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
 type epollPoller struct {
-	fd int
+	fd   int
+	wake *wakePipe
 }
 
 func newEpollPoller() (poller, error) {
@@ -21,7 +21,14 @@ func newEpollPoller() (poller, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &epollPoller{fd: fd}, nil
+	p := &epollPoller{fd: fd}
+	w, err := armWake(p)
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	p.wake = w
+	return p, nil
 }
 
 func epollEvents(events int) uint32 {
@@ -50,6 +57,7 @@ func (p *epollPoller) Del(fd int) error {
 }
 
 func (p *epollPoller) Wait(timeoutMs int) ([]pollEvent, error) {
+	notePollWait()
 	events := make([]unix.EpollEvent, 64)
 	n, err := unix.EpollWait(p.fd, events, timeoutMs)
 	if err != nil {
@@ -72,21 +80,21 @@ func (p *epollPoller) Wait(timeoutMs int) ([]pollEvent, error) {
 		}
 		out = append(out, ev)
 	}
-	return out, nil
+	return dropWake(out, p.wake), nil
+}
+
+func (p *epollPoller) Wake() error {
+	if p == nil || p.wake == nil {
+		return nil
+	}
+	p.wake.poke()
+	return nil
 }
 
 func (p *epollPoller) Close() error {
-	return unix.Close(p.fd)
-}
-
-func setNonblockConn(conn net.Conn) error {
-	fd, err := connFD(conn)
-	if err != nil {
-		return err
+	if p.wake != nil {
+		p.wake.close()
+		p.wake = nil
 	}
-	return setNonblockFD(fd)
-}
-
-func setNonblockFD(fd int) error {
-	return unix.SetNonblock(fd, true)
+	return unix.Close(p.fd)
 }

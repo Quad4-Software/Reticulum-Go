@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package reticulumconfig
@@ -10,12 +10,33 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/ifac"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/ifac"
+)
+
+// warnAmbiguousIFAC reports and rejects the literal "None" in IFAC network
+// name / passphrase fields, matching the RNS 1.5.5 ambiguous-IFAC warning.
+func warnAmbiguousIFAC(name, value string) bool {
+	if value != "None" {
+		return false
+	}
+	debug.Log(debug.DebugWarning,
+		"Ambiguous IFAC value \"None\", this value is ignored and no IFAC network name or passphrase has been set",
+		"interface", name)
+	return true
+}
+
+// RNS 1.6.1 autoconnect caps (Reticulum.__autoconnect_warn/cap).
+const (
+	AutoconnectWarn = 6
+	AutoconnectCap  = 12
 )
 
 // Default values used when a fresh configuration is created or fields are
@@ -32,11 +53,14 @@ const (
 
 // section kinds tracked while walking the parser stack.
 const (
-	sectionReticulum  = "reticulum"
-	sectionLogging    = "logging"
-	sectionInterfaces = "interfaces"
-	sectionInterface  = "interface"
-	sectionUnknown    = "unknown"
+	sectionReticulum    = "reticulum"
+	sectionLogging      = "logging"
+	sectionInterfaces   = "interfaces"
+	sectionInterface    = "interface"
+	sectionSubInterface = "subinterface"
+	sectionStamps       = "stamps"
+	sectionFilter       = "filter"
+	sectionUnknown      = "unknown"
 )
 
 // maxLineBytes caps the size of a single configuration line accepted by the
@@ -50,7 +74,7 @@ var errEmptyConfigPath = errors.New("config path not set")
 // DefaultConfig returns a ReticulumConfig populated with built-in defaults.
 func DefaultConfig() *common.ReticulumConfig {
 	return &common.ReticulumConfig{
-		EnableTransport:        true,
+		EnableTransport:        false,
 		ShareInstance:          true,
 		SharedInstancePort:     DefaultSharedInstancePort,
 		InstanceControlPort:    DefaultInstanceControlPort,
@@ -62,7 +86,7 @@ func DefaultConfig() *common.ReticulumConfig {
 		AllowLinkPathRebalance: true,
 		ControlAPIHost:         DefaultControlAPIHost,
 		ControlAPIPort:         DefaultControlAPIPort,
-		DoSProtection:          "auto",
+		DoSProtection:          "off",
 	}
 }
 
@@ -105,8 +129,19 @@ func setBool(dst *bool, value string) bool {
 	v, ok := parseBool(value)
 	if ok {
 		*dst = v
+	} else {
+		warnInvalidConfigValue(value, "boolean")
 	}
 	return ok
+}
+
+// warnInvalidConfigValue logs a warning when a non-empty config value cannot
+// be parsed; the default is left intact so lenient loading is preserved.
+func warnInvalidConfigValue(value, expected string) {
+	if strings.TrimSpace(value) == "" {
+		return
+	}
+	debug.Log(debug.DebugWarning, "Ignoring invalid config value", "value", value, "expected", expected)
 }
 
 func splitCommaPaths(value string) []string {
@@ -129,9 +164,10 @@ func splitCommaPaths(value string) []string {
 
 // sectionFrame is one entry in the parser's section stack.
 type sectionFrame struct {
-	depth int
-	kind  string
-	name  string
+	depth  int
+	kind   string
+	name   string
+	parent string
 }
 
 // sectionHeader recognises bracketed section headers with matching opening and
@@ -185,18 +221,25 @@ func stripBOM(s string) string {
 	return s
 }
 
-// classifySection assigns a kind to a header. Depth >= 2 is always an
-// interface entry. Depth 1 must match a reserved name.
-
+// classifySection assigns a kind to a header. Depth 2 is an interface entry.
+// Depth >= 3 is handled separately as a nested subinterface. Depth 1 must
+// match a reserved name.
 func classifySection(name string, depth int) string {
-	if depth >= 2 {
+	if depth == 2 {
 		return sectionInterface
+	}
+	if depth >= 3 {
+		return sectionSubInterface
 	}
 	switch strings.ToLower(name) {
 	case sectionReticulum:
 		return sectionReticulum
 	case sectionLogging:
 		return sectionLogging
+	case sectionStamps:
+		return sectionStamps
+	case sectionFilter:
+		return sectionFilter
 	case sectionInterfaces:
 		return sectionInterfaces
 	default:
@@ -213,7 +256,7 @@ func LoadConfig(path string) (*common.ReticulumConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	cfg := DefaultConfig()
 	cfg.ConfigPath = path
@@ -241,11 +284,31 @@ func LoadConfig(path string) (*common.ReticulumConfig, error) {
 				stack = stack[:len(stack)-1]
 			}
 			kind := classifySection(name, depth)
-			stack = append(stack, sectionFrame{depth: depth, kind: kind, name: name})
+			parent := ""
+			if kind == sectionSubInterface {
+				for _, s := range slices.Backward(stack) {
+					if s.kind == sectionInterface {
+						parent = s.name
+						break
+					}
+				}
+			}
+			stack = append(stack, sectionFrame{depth: depth, kind: kind, name: name, parent: parent})
 
 			if kind == sectionInterface {
 				if _, exists := cfg.Interfaces[name]; !exists {
-					cfg.Interfaces[name] = &common.InterfaceConfig{Name: name}
+					cfg.Interfaces[name] = &common.InterfaceConfig{Name: name, Enabled: true}
+				}
+			}
+			if kind == sectionSubInterface && parent != "" {
+				piface := cfg.Interfaces[parent]
+				if piface != nil {
+					if piface.SubInterfaces == nil {
+						piface.SubInterfaces = make(map[string]*common.InterfaceConfig)
+					}
+					if _, exists := piface.SubInterfaces[name]; !exists {
+						piface.SubInterfaces[name] = &common.InterfaceConfig{Name: name}
+					}
 				}
 			}
 			continue
@@ -271,9 +334,19 @@ func LoadConfig(path string) (*common.ReticulumConfig, error) {
 			applyGlobalOption(cfg, key, value)
 		case sectionLogging:
 			applyLoggingOption(cfg, key, value)
+		case sectionStamps:
+			applyStampsOption(cfg, key, value)
+		case sectionFilter:
+			applyFilterOption(cfg, key, value)
 		case sectionInterface:
 			if iface, ok := cfg.Interfaces[top.name]; ok {
 				applyInterfaceOption(iface, key, value)
+			}
+		case sectionSubInterface:
+			if parent, ok := cfg.Interfaces[top.parent]; ok && parent.SubInterfaces != nil {
+				if sub, ok := parent.SubInterfaces[top.name]; ok {
+					applyInterfaceOption(sub, key, value)
+				}
 			}
 		}
 	}
@@ -282,8 +355,20 @@ func LoadConfig(path string) (*common.ReticulumConfig, error) {
 		return nil, fmt.Errorf("read config %q: %w", path, err)
 	}
 
+	// RNS 1.6.1: warn above the soft limit, hard-cap the autoconnect target
+	// unless caps are explicitly disabled.
+	if !cfg.AutoconnectDisableCaps && cfg.AutoconnectDiscoveredInterfaces > 0 {
+		if cfg.AutoconnectDiscoveredInterfaces > AutoconnectCap {
+			cfg.AutoconnectDiscoveredInterfaces = AutoconnectCap
+			debug.Log(debug.DebugWarning, "Auto-connect interface target was capped to "+strconv.Itoa(AutoconnectCap))
+		} else if cfg.AutoconnectDiscoveredInterfaces > AutoconnectWarn {
+			debug.Log(debug.DebugWarning, "Configured more than "+strconv.Itoa(AutoconnectWarn)+" auto-connect interfaces; this is usually excessive")
+		}
+	}
+
 	cfg.NormalizeInMemoryFlags()
 	cfg.ApplyNodeProfile()
+	warnIFACPosture(cfg)
 	return cfg, nil
 }
 
@@ -293,6 +378,16 @@ func applyGlobalOption(cfg *common.ReticulumConfig, key, value string) {
 	switch strings.ToLower(key) {
 	case "enable_transport":
 		setBool(&cfg.EnableTransport, value)
+	case "ifac_policy":
+		policy, ok := common.NormalizeIFACPolicy(value)
+		if !ok {
+			debug.Log(debug.DebugWarning, "Unknown ifac_policy, using segment", "value", value)
+		}
+		cfg.IFACPolicy = policy
+	case "ifac_only":
+		setBool(&cfg.IFACOnly, value)
+	case "enable_packet_profiling":
+		setBool(&cfg.EnablePacketProfiling, value)
 	case "share_instance":
 		setBool(&cfg.ShareInstance, value)
 	case "shared_instance_port":
@@ -347,6 +442,34 @@ func applyGlobalOption(cfg *common.ReticulumConfig, key, value string) {
 	case "autoconnect_announces_to_internal":
 		if setBool(&cfg.AutoconnectAnnouncesToInternal, value) {
 			cfg.AutoconnectAnnouncesToInternalSet = true
+		}
+	case "autoconnect_discovered_interfaces":
+		var n int
+		setInt(value, &n)
+		if n > 0 {
+			cfg.AutoconnectDiscoveredInterfaces = n
+		}
+	case "autoconnect_discovered_interfaces_disable_caps":
+		setBool(&cfg.AutoconnectDisableCaps, value)
+	case "autoconnect_unverified_implementations":
+		setBool(&cfg.AutoconnectUnverifiedImplementations, value)
+	case "enable_interface_management":
+		var enabled bool
+		if setBool(&enabled, value) && !enabled {
+			cfg.DisableInterfaceManagement = true
+		}
+	case "publish_blackhole":
+		setBool(&cfg.PublishBlackhole, value)
+	case "blackhole_sources":
+		cfg.BlackholeSources = parseIdentityHashes(value)
+	case "blackhole_update_interval":
+		var minutes float64
+		setFloat(value, &minutes)
+		if minutes > 0 {
+			if minutes < 2 {
+				minutes = 2
+			}
+			cfg.BlackholeUpdateInterval = time.Duration(minutes * float64(time.Minute))
 		}
 	case "allow_link_path_rebalance":
 		if setBool(&cfg.AllowLinkPathRebalance, value) {
@@ -419,6 +542,12 @@ func applyGlobalOption(cfg *common.ReticulumConfig, key, value string) {
 	case "max_packet_hashlist":
 		setInt(value, &cfg.MaxPacketHashlist)
 		cfg.MaxPacketHashlistSet = true
+	case "max_seen_announces":
+		setInt(value, &cfg.MaxSeenAnnounces)
+	case "max_reverse_entries":
+		setInt(value, &cfg.MaxReverseEntries)
+	case "max_announce_cache":
+		setInt(value, &cfg.MaxAnnounceCache)
 	case "max_packet_handlers":
 		setInt(value, &cfg.MaxPacketHandlers)
 		cfg.MaxPacketHandlersSet = true
@@ -439,6 +568,14 @@ func applyGlobalOption(cfg *common.ReticulumConfig, key, value string) {
 		cfg.BackboneIOSet = true
 	case "static_transport_identity":
 		setBool(&cfg.StaticTransportIdentity, value)
+	case "qlen_in_data":
+		setInt(value, &cfg.QLenInboundData)
+	case "qlen_in_announce":
+		setInt(value, &cfg.QLenInboundAnnounce)
+	case "qlen_in_pr":
+		setInt(value, &cfg.QLenInboundPR)
+	case "qlen_in_il":
+		setInt(value, &cfg.QLenInboundIL)
 	case "local_hops_delta":
 		setBool(&cfg.LocalHopsDelta, value)
 	case "respond_to_probes", "allow_probes":
@@ -463,6 +600,102 @@ func applyLoggingOption(cfg *common.ReticulumConfig, key, value string) {
 		cfg.LogFile = strings.TrimSpace(value)
 	case "format":
 		cfg.LogFormat = strings.ToLower(strings.TrimSpace(value))
+	case "redact_logs", "redact_hashes":
+		setBool(&cfg.RedactLogs, value)
+	}
+}
+
+// applyStampsOption handles keys under [stamps] (RNS 1.6.2). enforce_stamps
+// honors yes and no. Other booleans only enable. Floats are stored raw and
+// clamped when applied so StampsSettings matches Reticulum.py.
+func applyStampsOption(cfg *common.ReticulumConfig, key, value string) {
+	s := &cfg.Stamps
+	switch strings.ToLower(key) {
+	case "enforce_stamps":
+		if setBool(&s.EnforceStamps, value) {
+			s.EnforceStampsSet = true
+		}
+	case "stamp_destinations":
+		setBool(&s.StampDestinations, value)
+	case "stamp_prs":
+		setBool(&s.StampPRs, value)
+	case "always_stamp_lrs":
+		var on bool
+		if !setBool(&on, value) {
+			break
+		}
+		if !on {
+			debug.Log(debug.DebugWarning, "always_stamp_lrs = no is ignored. Link requests stay stamped so peers that require a link stamp still accept them.")
+			break
+		}
+		s.AlwaysStampLRs = true
+	case "destination_cost":
+		if setFloat(value, &s.DestinationCost) {
+			s.DestinationCostSet = true
+		}
+	case "destination_value":
+		if setFloat(value, &s.DestinationValue) {
+			s.DestinationValueSet = true
+		}
+	case "pr_cost":
+		if setFloat(value, &s.PRCost) {
+			s.PRCostSet = true
+		}
+	case "pr_value":
+		if setFloat(value, &s.PRValue) {
+			s.PRValueSet = true
+		}
+	case "lr_cost":
+		if setFloat(value, &s.LRCost) {
+			s.LRCostSet = true
+		}
+	case "lr_stamp_timeout":
+		if setFloat(value, &s.LRStampTimeout) {
+			s.LRStampTimeoutSet = true
+		}
+	case "pr_stamp_timeout":
+		if setFloat(value, &s.PRStampTimeout) {
+			s.PRStampTimeoutSet = true
+		}
+	case "max_workers":
+		var n int
+		if setInt(value, &n) {
+			s.MaxWorkers = n
+			s.MaxWorkersSet = true
+		}
+	case "worker_niceness":
+		var n int
+		if setInt(value, &n) {
+			s.WorkerNiceness = n
+			s.WorkerNicenessSet = true
+		}
+	}
+}
+
+// applyFilterOption handles keys under [filter] (RNS 1.6.0). Values are only
+// parsed and stored here. The announce-path behaviour is applied elsewhere.
+func applyFilterOption(cfg *common.ReticulumConfig, key, value string) {
+	f := &cfg.Filter
+	switch strings.ToLower(key) {
+	case "required_only":
+		if setBool(&f.RequiredOnly, value) {
+			f.RequiredOnlySet = true
+		}
+	case "ignored_types":
+		f.IgnoredTypes = append(f.IgnoredTypes, splitCommaPaths(value)...)
+	case "allowed_types":
+		f.AllowedTypes = append(f.AllowedTypes, splitCommaPaths(value)...)
+	case "hop_limiter":
+		var n int
+		setInt(value, &n)
+		if n < 0 {
+			n = 0
+		}
+		if n > 128 {
+			n = 128
+		}
+		f.HopLimiter = n
+		f.HopLimiterSet = true
 	}
 }
 
@@ -497,6 +730,17 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 		setBool(&iface.RTSCTS, value)
 	case "dsrdtr":
 		setBool(&iface.DSRDTR, value)
+	case "hop_limiter":
+		var n int
+		setInt(value, &n)
+		if n < 0 {
+			n = 0
+		}
+		if n > 128 {
+			n = 128
+		}
+		iface.HopLimiter = n
+		iface.HopLimiterSet = true
 	case "xonxoff":
 		setBool(&iface.XONXOFF, value)
 	case "frame_idle_ms":
@@ -531,6 +775,11 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 		setBool(&iface.I2PTunneled, value)
 	case "peers":
 		iface.I2PPeers = parseStringList(value)
+		if n, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && len(parseStringList(value)) == 1 {
+			iface.AwarePeers = n
+		}
+	case "role", "aware_role":
+		iface.AwareRole = strings.ToLower(strings.TrimSpace(value))
 	case "connectable":
 		setBool(&iface.I2PConnectable, value)
 	case "sam_address":
@@ -539,6 +788,9 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 		setBool(&iface.PreferIPv6, value)
 	case "max_reconnect_tries":
 		setInt(value, &iface.MaxReconnTries)
+		iface.MaxReconnTriesSet = true
+	case "keepalive", "persistent_keepalive":
+		setInt(value, &iface.KeepaliveSec)
 	case "bitrate":
 		setInt64(value, &iface.Bitrate)
 	case "mtu":
@@ -584,17 +836,33 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 	case "ic_held_release_interval":
 		setInt(value, &iface.ICHeldReleaseInterval)
 	case "network_name", "networkname":
-		iface.NetworkName = value
+		if !warnAmbiguousIFAC(iface.Name, value) {
+			iface.NetworkName = value
+		}
 	case "passphrase", "pass_phrase":
-		iface.Passphrase = value
+		if !warnAmbiguousIFAC(iface.Name, value) {
+			iface.Passphrase = value
+		}
 	case "ifac_netname":
-		iface.IFACNetname = value
+		if !warnAmbiguousIFAC(iface.Name, value) {
+			iface.IFACNetname = value
+		}
 	case "ifac_netkey":
-		iface.IFACNetkey = value
+		if !warnAmbiguousIFAC(iface.Name, value) {
+			iface.IFACNetkey = value
+		}
 	case "ifac_size":
 		setIFACSize(value, &iface.IFACSize)
 	case "publish_ifac":
 		setBool(&iface.PublishIFAC, value)
+	case "previous_passphrase", "previous_pass_phrase":
+		if !warnAmbiguousIFAC(iface.Name, value) {
+			iface.PreviousPassphrase = value
+		}
+	case "previous_network_name", "previous_networkname":
+		if !warnAmbiguousIFAC(iface.Name, value) {
+			iface.PreviousNetworkName = value
+		}
 	case "command":
 		iface.Command = value
 	case "respawn_delay", "respawn_interval":
@@ -632,6 +900,18 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 		if setBool(&iface.Outgoing, value) {
 			iface.OutgoingSet = true
 		}
+	case "destination_cost":
+		var v float64
+		if setFloat(value, &v) {
+			iface.DestinationCost = max(0, min(v, common.StampCostCap))
+			iface.DestinationCostSet = true
+		}
+	case "pr_cost":
+		var v float64
+		if setFloat(value, &v) {
+			iface.PRCost = max(0, min(v, common.StampCostCap))
+			iface.PRCostSet = true
+		}
 	case "discoverable":
 		setBool(&iface.Discoverable, value)
 	case "discovery_name":
@@ -652,6 +932,16 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 		setInt(value, &iface.DiscoveryStampValue)
 	case "discovery_encrypt":
 		setBool(&iface.DiscoveryEncrypt, value)
+	case "discovery_lxmf_address":
+		b, err := hex.DecodeString(strings.TrimSpace(value))
+		if err == nil && len(b) == 16 {
+			iface.DiscoveryLXMFAddress = b
+		}
+	case "discovery_nomadnet_page":
+		b, err := hex.DecodeString(strings.TrimSpace(value))
+		if err == nil && len(b) == 16 {
+			iface.DiscoveryNomadNetPage = b
+		}
 	case "location_cmd":
 		iface.DiscoveryLocationCmd = value
 	case "block_fast_flapping":
@@ -664,6 +954,8 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 		setInt(value, &iface.FastFlappingGrace)
 	case "fast_flapping_block_time":
 		setFloat(value, &iface.FastFlappingBlockTimeMin)
+	case "client_limit":
+		setInt(value, &iface.ClientLimit)
 	case "latitude":
 		setFloat(value, &iface.DiscoveryLatitude)
 		iface.HasDiscoveryGeo = true
@@ -715,14 +1007,43 @@ func applyInterfaceOption(iface *common.InterfaceConfig, key, value string) {
 		iface.Modem = strings.ToLower(strings.TrimSpace(value))
 	case "serial":
 		iface.SerialNum = value
+	case "txpower":
+		setInt(value, &iface.TXPower)
+	case "spreadingfactor", "sf":
+		setInt(value, &iface.SpreadingFactor)
+	case "codingrate", "cr":
+		setInt(value, &iface.CodingRate)
+	case "flow_control":
+		setBool(&iface.FlowControl, value)
+	case "id_interval":
+		setInt(value, &iface.IDInterval)
+	case "id_callsign":
+		iface.IDCallsign = value
+	case "airtime_limit_short":
+		if setFloat(value, &iface.AirtimeLimitShort) {
+			iface.AirtimeLimitShortSet = true
+		}
+	case "airtime_limit_long":
+		if setFloat(value, &iface.AirtimeLimitLong) {
+			iface.AirtimeLimitLongSet = true
+		}
+	case "vport":
+		if setInt(value, &iface.VPort) {
+			iface.VPortSet = true
+		}
 	}
 }
 
 // setInt assigns *dst from value when value parses cleanly as a base-10 int.
-func setInt(value string, dst *int) {
-	if v, err := strconv.Atoi(strings.TrimSpace(value)); err == nil {
-		*dst = v
+// Reports whether the assignment succeeded.
+func setInt(value string, dst *int) bool {
+	v, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		warnInvalidConfigValue(value, "integer")
+		return false
 	}
+	*dst = v
+	return true
 }
 
 func isNonNumericPort(value string) bool {
@@ -741,11 +1062,16 @@ func setInt64(value string, dst *int64) {
 	}
 }
 
-// setFloat assigns *dst when value parses as a float64.
-func setFloat(value string, dst *float64) {
-	if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
-		*dst = v
+// setFloat assigns *dst when value parses as a float64. Reports whether the
+// assignment succeeded.
+func setFloat(value string, dst *float64) bool {
+	v, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil {
+		warnInvalidConfigValue(value, "number")
+		return false
 	}
+	*dst = v
+	return true
 }
 
 func parseStringList(value string) []string {
@@ -807,6 +1133,7 @@ func SaveConfig(cfg *common.ReticulumConfig) error {
 
 	b.WriteString("[reticulum]\n")
 	fmt.Fprintf(&b, "  enable_transport = %s\n", boolStr(cfg.EnableTransport))
+	fmt.Fprintf(&b, "  enable_packet_profiling = %s\n", boolStr(cfg.EnablePacketProfiling))
 	fmt.Fprintf(&b, "  share_instance = %s\n", boolStr(cfg.ShareInstance))
 	if cfg.InstanceName != "" {
 		fmt.Fprintf(&b, "  instance_name = %s\n", cfg.InstanceName)
@@ -844,6 +1171,28 @@ func SaveConfig(cfg *common.ReticulumConfig) error {
 	}
 	if cfg.AutoconnectAnnouncesToInternalSet {
 		fmt.Fprintf(&b, "  autoconnect_announces_to_internal = %s\n", boolStr(cfg.AutoconnectAnnouncesToInternal))
+	}
+	if cfg.AutoconnectDiscoveredInterfaces > 0 {
+		fmt.Fprintf(&b, "  autoconnect_discovered_interfaces = %d\n", cfg.AutoconnectDiscoveredInterfaces)
+	}
+	if cfg.AutoconnectUnverifiedImplementations {
+		fmt.Fprintf(&b, "  autoconnect_unverified_implementations = yes\n")
+	}
+	if cfg.DisableInterfaceManagement {
+		fmt.Fprintf(&b, "  enable_interface_management = no\n")
+	}
+	if cfg.PublishBlackhole {
+		fmt.Fprintf(&b, "  publish_blackhole = yes\n")
+	}
+	if len(cfg.BlackholeSources) > 0 {
+		parts := make([]string, 0, len(cfg.BlackholeSources))
+		for _, h := range cfg.BlackholeSources {
+			parts = append(parts, hex.EncodeToString(h))
+		}
+		fmt.Fprintf(&b, "  blackhole_sources = %s\n", strings.Join(parts, ", "))
+	}
+	if cfg.BlackholeUpdateInterval > 0 {
+		fmt.Fprintf(&b, "  blackhole_update_interval = %g\n", cfg.BlackholeUpdateInterval.Minutes())
 	}
 	if cfg.AllowLinkPathRebalanceSet {
 		fmt.Fprintf(&b, "  allow_link_path_rebalance = %s\n", boolStr(cfg.AllowLinkPathRebalance))
@@ -903,6 +1252,15 @@ func SaveConfig(cfg *common.ReticulumConfig) error {
 	}
 	if cfg.MaxPacketHashlist != 0 {
 		fmt.Fprintf(&b, "  max_packet_hashlist = %d\n", cfg.MaxPacketHashlist)
+	}
+	if cfg.MaxSeenAnnounces != 0 {
+		fmt.Fprintf(&b, "  max_seen_announces = %d\n", cfg.MaxSeenAnnounces)
+	}
+	if cfg.MaxReverseEntries != 0 {
+		fmt.Fprintf(&b, "  max_reverse_entries = %d\n", cfg.MaxReverseEntries)
+	}
+	if cfg.MaxAnnounceCache != 0 {
+		fmt.Fprintf(&b, "  max_announce_cache = %d\n", cfg.MaxAnnounceCache)
 	}
 	if cfg.MaxPacketHandlers != 0 {
 		fmt.Fprintf(&b, "  max_packet_handlers = %d\n", cfg.MaxPacketHandlers)
@@ -997,12 +1355,20 @@ func writeInterface(b *strings.Builder, name string, iface *common.InterfaceConf
 	}
 	if len(iface.I2PPeers) > 0 {
 		fmt.Fprintf(b, "    peers = %s\n", strings.Join(iface.I2PPeers, ", "))
+	} else if iface.AwarePeers > 0 {
+		fmt.Fprintf(b, "    peers = %d\n", iface.AwarePeers)
+	}
+	if iface.AwareRole != "" {
+		fmt.Fprintf(b, "    role = %s\n", iface.AwareRole)
 	}
 	if iface.PreferIPv6 {
 		fmt.Fprintf(b, "    prefer_ipv6 = %s\n", boolStr(iface.PreferIPv6))
 	}
 	if iface.MaxReconnTries != 0 {
 		fmt.Fprintf(b, "    max_reconnect_tries = %d\n", iface.MaxReconnTries)
+	}
+	if iface.KeepaliveSec > 0 {
+		fmt.Fprintf(b, "    keepalive = %d\n", iface.KeepaliveSec)
 	}
 	if iface.Bitrate != 0 {
 		fmt.Fprintf(b, "    bitrate = %d\n", iface.Bitrate)
@@ -1109,6 +1475,12 @@ func writeInterface(b *strings.Builder, name string, iface *common.InterfaceConf
 	if iface.DiscoveryEncrypt {
 		fmt.Fprintf(b, "    discovery_encrypt = %s\n", boolStr(iface.DiscoveryEncrypt))
 	}
+	if len(iface.DiscoveryLXMFAddress) == 16 {
+		fmt.Fprintf(b, "    discovery_lxmf_address = %x\n", iface.DiscoveryLXMFAddress)
+	}
+	if len(iface.DiscoveryNomadNetPage) == 16 {
+		fmt.Fprintf(b, "    discovery_nomadnet_page = %x\n", iface.DiscoveryNomadNetPage)
+	}
 	if iface.DiscoveryLocationCmd != "" {
 		fmt.Fprintf(b, "    location_cmd = %s\n", iface.DiscoveryLocationCmd)
 	}
@@ -1186,7 +1558,90 @@ func writeInterface(b *strings.Builder, name string, iface *common.InterfaceConf
 	if iface.Modem != "" {
 		fmt.Fprintf(b, "    modem = %s\n", iface.Modem)
 	}
+	if iface.TXPower != 0 {
+		fmt.Fprintf(b, "    txpower = %d\n", iface.TXPower)
+	}
+	if iface.SpreadingFactor != 0 {
+		fmt.Fprintf(b, "    spreadingfactor = %d\n", iface.SpreadingFactor)
+	}
+	if iface.CodingRate != 0 {
+		fmt.Fprintf(b, "    codingrate = %d\n", iface.CodingRate)
+	}
+	if iface.FlowControl {
+		fmt.Fprintf(b, "    flow_control = %s\n", boolStr(iface.FlowControl))
+	}
+	if iface.IDInterval != 0 {
+		fmt.Fprintf(b, "    id_interval = %d\n", iface.IDInterval)
+	}
+	if iface.IDCallsign != "" {
+		fmt.Fprintf(b, "    id_callsign = %s\n", iface.IDCallsign)
+	}
+	if iface.AirtimeLimitShortSet {
+		fmt.Fprintf(b, "    airtime_limit_short = %g\n", iface.AirtimeLimitShort)
+	}
+	if iface.AirtimeLimitLongSet {
+		fmt.Fprintf(b, "    airtime_limit_long = %g\n", iface.AirtimeLimitLong)
+	}
+	if iface.VPortSet {
+		fmt.Fprintf(b, "    vport = %d\n", iface.VPort)
+	}
+	if iface.Port == 0 && iface.Device != "" &&
+		(strings.EqualFold(iface.Type, "RNodeInterface") || strings.EqualFold(iface.Type, "RNodeMultiInterface")) {
+		fmt.Fprintf(b, "    port = %s\n", iface.Device)
+	}
 	b.WriteString("\n")
+	if len(iface.SubInterfaces) > 0 {
+		names := make([]string, 0, len(iface.SubInterfaces))
+		for n := range iface.SubInterfaces {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			sub := iface.SubInterfaces[n]
+			if sub == nil {
+				continue
+			}
+			fmt.Fprintf(b, "  [[[%s]]]\n", n)
+			writeRNodeSubInterface(b, sub)
+			b.WriteString("\n")
+		}
+	}
+}
+
+func writeRNodeSubInterface(b *strings.Builder, iface *common.InterfaceConfig) {
+	if iface.Enabled {
+		fmt.Fprintf(b, "      enabled = %s\n", boolStr(iface.Enabled))
+	}
+	if iface.VPortSet {
+		fmt.Fprintf(b, "      vport = %d\n", iface.VPort)
+	}
+	if iface.FrequencyHz != 0 {
+		fmt.Fprintf(b, "      frequency = %d\n", iface.FrequencyHz)
+	}
+	if iface.Bandwidth != 0 {
+		fmt.Fprintf(b, "      bandwidth = %d\n", iface.Bandwidth)
+	}
+	if iface.TXPower != 0 {
+		fmt.Fprintf(b, "      txpower = %d\n", iface.TXPower)
+	}
+	if iface.SpreadingFactor != 0 {
+		fmt.Fprintf(b, "      spreadingfactor = %d\n", iface.SpreadingFactor)
+	}
+	if iface.CodingRate != 0 {
+		fmt.Fprintf(b, "      codingrate = %d\n", iface.CodingRate)
+	}
+	if iface.FlowControl {
+		fmt.Fprintf(b, "      flow_control = %s\n", boolStr(iface.FlowControl))
+	}
+	if iface.AirtimeLimitShortSet {
+		fmt.Fprintf(b, "      airtime_limit_short = %g\n", iface.AirtimeLimitShort)
+	}
+	if iface.AirtimeLimitLongSet {
+		fmt.Fprintf(b, "      airtime_limit_long = %g\n", iface.AirtimeLimitLong)
+	}
+	if iface.OutgoingSet {
+		fmt.Fprintf(b, "      outgoing = %s\n", boolStr(iface.Outgoing))
+	}
 }
 
 // boolStr renders a Go bool using the yes/no spelling expected on disk.

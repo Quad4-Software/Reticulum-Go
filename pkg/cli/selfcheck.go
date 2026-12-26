@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
@@ -6,12 +6,11 @@ package cli
 import (
 	"context"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
-	"quad4/reticulum-go/pkg/selfcheck"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/selfcheck"
 )
 
 // RunSelfCheck runs the host OS preflight checklist.
@@ -25,8 +24,18 @@ func RunSelfCheck(args []string, opt ...Options) int {
 	interop := fs.Bool("interop", false, "include optional external tool checks")
 	strict := fs.Bool("strict", false, "treat warnings as failures")
 	binary := fs.String("binary", "", "path to reticulum-go for daemon and CLI checks")
-	timeout := fs.Duration("timeout", 45*time.Second, "overall check timeout")
-	if err := fs.Parse(args); err != nil {
+	timeout := fs.Duration("timeout", 45*time.Second, "total check timeout")
+	bindFlagUsage(fs, "reticulum-go self-check - host OS preflight",
+		"Runs platform checks for dependencies, permissions, and optional interop tools.",
+		[]helpLine{
+			{Cmd: "reticulum-go self-check [flags]"},
+			{Cmd: "rgoselfcheck [flags]"},
+		},
+		"reticulum-go self-check",
+		"reticulum-go self-check -json",
+		"reticulum-go self-check -full -strict",
+	)
+	if err := parseAll(fs, args); err != nil {
 		return 2
 	}
 
@@ -57,12 +66,12 @@ func RunSelfCheck(args []string, opt ...Options) int {
 	rep := selfcheck.Run(ctx, opts)
 	if *jsonOut {
 		if err := rep.FormatJSON(stdout); err != nil {
-			fmt.Fprintf(stderr, "json: %v\n", err)
+			diagErr(stderr, "json", err)
 			return 1
 		}
 	} else {
 		if err := rep.FormatText(stdout); err != nil {
-			fmt.Fprintf(stderr, "report: %v\n", err)
+			diagErr(stderr, "report", err)
 			return 1
 		}
 	}

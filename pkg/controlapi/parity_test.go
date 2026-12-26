@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package controlapi
@@ -15,8 +15,16 @@ import (
 )
 
 // waitEventType reads WS events until one matches typ or timeout.
+// Non-matching events are queued on ws.pending so a later wait can still see
+// them (resource.concluded can race ahead of the resource.started waiter).
 func waitEventType(t testing.TB, ws *testWSClient, typ string, timeout time.Duration) map[string]any {
 	t.Helper()
+	for i, m := range ws.pending {
+		if got, _ := m["type"].(string); got == typ {
+			ws.pending = append(ws.pending[:i], ws.pending[i+1:]...)
+			return m
+		}
+	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		remain := time.Until(deadline)
@@ -31,6 +39,7 @@ func waitEventType(t testing.TB, ws *testWSClient, typ string, timeout time.Dura
 		if got, _ := m["type"].(string); got == typ {
 			return m
 		}
+		ws.pending = append(ws.pending, m)
 	}
 	t.Fatalf("timed out waiting for event type %q", typ)
 	return nil
@@ -265,7 +274,7 @@ func TestAnnounceFilter(t *testing.T) {
 	_, sess := doJSON(t, http.MethodPost, ts.URL+"/v1/sessions", authKey, map[string]any{})
 	sessionID, _ := sess["session_id"].(string)
 	ws := dialControlAPIWS(t, ts.URL, fmt.Sprintf("/v1/sessions/%s/events", sessionID), authKey)
-	defer ws.conn.Close()
+	defer func() { _ = ws.conn.Close() }()
 
 	match := hex.EncodeToString(bytesRepeat(0x11, 16))
 	other := hex.EncodeToString(bytesRepeat(0x22, 16))
@@ -314,7 +323,7 @@ func TestDeregisterRequestHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delResp.Body.Close()
+	_ = delResp.Body.Close()
 	if delResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("DELETE status = %d", delResp.StatusCode)
 	}
@@ -325,7 +334,7 @@ func TestDeregisterRequestHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delResp.Body.Close()
+	_ = delResp.Body.Close()
 	if delResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("second DELETE status = %d, want 404", delResp.StatusCode)
 	}
@@ -346,7 +355,7 @@ func TestCommandErrorUnknownAndMalformed(t *testing.T) {
 	_, sess := doJSON(t, http.MethodPost, ts.URL+"/v1/sessions", authKey, map[string]any{})
 	sessionID, _ := sess["session_id"].(string)
 	ws := dialControlAPIWS(t, ts.URL, fmt.Sprintf("/v1/sessions/%s/events", sessionID), authKey)
-	defer ws.conn.Close()
+	defer func() { _ = ws.conn.Close() }()
 
 	ws.sendText(t, []byte(`{not-json`))
 	errEvt := waitEventType(t, ws, "command.error", 2*time.Second)

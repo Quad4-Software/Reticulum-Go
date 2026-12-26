@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interop
@@ -14,10 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 // TestLiveInteropAnnouncePythonNoRatchetToGo verifies Python announces that omit
@@ -103,7 +102,7 @@ func TestLiveInteropAnnouncePythonNoRatchetToGo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("identity: %v", err)
 	}
-	ann, err := announce.New(id, make([]byte, 16), "liveann", nil, false, &common.ReticulumConfig{})
+	ann, err := announce.New(id, make([]byte, 16), "liveann", nil, false, interopPeerConfig())
 	if err != nil {
 		t.Fatalf("announce.New: %v", err)
 	}

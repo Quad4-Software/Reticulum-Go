@@ -1,19 +1,22 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package discovery
 
 import (
 	"bytes"
-	"crypto/rand"
+	"context"
+	cryptoRand "crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/msgpack/v5/pkg/msgpack/msgpcode"
-	"quad4/reticulum-go/pkg/cryptography"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack/msgpcode"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/lxstamper"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/stamps"
 )
 
 // AppName is the destination app_name used by Discovery (see const value).
@@ -23,10 +26,16 @@ const AppName = "rnstransport"
 // (discovery.interface).
 var Aspects = []string{"discovery", "interface"}
 
+// ImplementationName is the short transport stack id announced in discovery
+// info (RNS 1.5.1+ TRANSPORT_IMPL). Python RNS uses "RNS".
+const ImplementationName = common.ImplementationName
+
 // Field tags from Discovery. Each is a single-byte msgpack map key.
 const (
 	FieldName            byte = 0xFF
 	FieldTransportID     byte = 0xFE
+	FieldTransportImpl   byte = 0xFD
+	FieldTransportVers   byte = 0xFC
 	FieldInterfaceType   byte = 0x00
 	FieldTransport       byte = 0x01
 	FieldReachableOn     byte = 0x02
@@ -42,7 +51,24 @@ const (
 	FieldCodingRate      byte = 0x0C
 	FieldModulation      byte = 0x0D
 	FieldChannel         byte = 0x0E
+	FieldOpAddr          byte = 0xF0
+	// FieldOpPage is a provisional operator NomadNet page destination hash.
+	// Upstream RNS has not assigned this tag yet. Python ignores unknown map
+	// keys, so emitting it does not break receive-side interop. Remap if RNS
+	// standardizes a different code.
+	FieldOpPage byte = 0xF1
+
+	// RNS 1.6.0 discovery announce cost fields (quantized floats).
+	FieldDstCost byte = 0xFB
+	FieldPrCost  byte = 0xFA
 )
+
+// ImplementationVersion returns the transport version string for discovery
+// announces (RNS 1.5.1+ TRANSPORT_VERS). Delegates to
+// common.ImplementationVersion.
+func ImplementationVersion() string {
+	return common.ImplementationVersion()
+}
 
 // Flag bits used in the announce app_data flag byte.
 const (
@@ -54,13 +80,17 @@ const (
 // stamping discovery announcements.
 const DefaultStampValue = 16
 
-// WorkblockExpandRounds controls the HKDF expansion rounds used to derive the
-// stamp workblock for discovery announcements.
-const WorkblockExpandRounds = 20
+// WorkblockExpandRounds is the expansion used when emitting interface
+// discovery stamps. RNS 1.6.2 emits the material itself.
+const WorkblockExpandRounds = 0
+
+// WorkblockExpandRoundsLegacy is the RNS 1.6.1 discovery expansion.
+// Receive still accepts stamps built with it. Emission does not use it.
+const WorkblockExpandRoundsLegacy = 20
 
 // StampSize is the size in bytes of a discovery proof-of-work stamp
 // (one identity hash).
-const StampSize = 32
+const StampSize = lxstamper.StampSize
 
 // Info is the high-level Go representation of a discovery info payload. Only
 // fields that were present in the msgpack map are populated. Check the
@@ -70,11 +100,15 @@ type Info struct {
 	Type        string
 	Transport   bool
 	TransportID []byte
-	Name        string
-	Latitude    float64
-	Longitude   float64
-	Height      float64
-	HasGeo      bool
+	// TransportImpl is RNS 1.5.1+ TRANSPORT_IMPL (empty uses ImplementationName on encode).
+	TransportImpl string
+	// TransportVers is RNS 1.5.1+ TRANSPORT_VERS (empty uses ImplementationVersion on encode).
+	TransportVers string
+	Name          string
+	Latitude      float64
+	Longitude     float64
+	Height        float64
+	HasGeo        bool
 
 	ReachableOn string
 	Port        int64
@@ -83,12 +117,18 @@ type Info struct {
 	IFACNetname string
 	IFACNetkey  string
 
-	Frequency       int64
-	Bandwidth       int64
-	SpreadingFactor int64
-	CodingRate      int64
-	Channel         int64
-	Modulation      string
+	// DstCost/PrCost are the RNS 1.6.0 quantized interface costs (nil = absent).
+	DstCost *float64
+	PrCost  *float64
+
+	Frequency           int64
+	Bandwidth           int64
+	SpreadingFactor     int64
+	CodingRate          int64
+	Channel             int64
+	Modulation          string
+	OperatorLXMFAddress []byte
+	OperatorPageAddress []byte
 }
 
 // EncodeInfo serialises an Info into the msgpack representation used as the
@@ -104,11 +144,24 @@ func EncodeInfo(in Info) ([]byte, error) {
 		return nil, errors.New("discovery: Info.TransportID required")
 	}
 
-	pairs := make([][2]any, 0, 16)
+	impl := in.TransportImpl
+	if impl == "" {
+		impl = ImplementationName
+	}
+	vers := in.TransportVers
+	if vers == "" {
+		vers = ImplementationVersion()
+	}
+
+	pairs := make([][2]any, 0, 18)
 	pairs = append(pairs,
 		[2]any{FieldInterfaceType, in.Type},
 		[2]any{FieldTransport, in.Transport},
+		[2]any{FieldDstCost, in.DstCost},
+		[2]any{FieldPrCost, in.PrCost},
 		[2]any{FieldTransportID, in.TransportID},
+		[2]any{FieldTransportImpl, impl},
+		[2]any{FieldTransportVers, vers},
 		[2]any{FieldName, in.Name},
 		[2]any{FieldLatitude, in.Latitude},
 		[2]any{FieldLongitude, in.Longitude},
@@ -143,6 +196,12 @@ func EncodeInfo(in Info) ([]byte, error) {
 	}
 	if in.Modulation != "" {
 		pairs = append(pairs, [2]any{FieldModulation, in.Modulation})
+	}
+	if len(in.OperatorLXMFAddress) == 16 {
+		pairs = append(pairs, [2]any{FieldOpAddr, in.OperatorLXMFAddress})
+	}
+	if len(in.OperatorPageAddress) == 16 {
+		pairs = append(pairs, [2]any{FieldOpPage, in.OperatorPageAddress})
 	}
 
 	var buf bytes.Buffer
@@ -218,6 +277,14 @@ func DecodeInfo(raw []byte) (Info, error) {
 			case string:
 				out.TransportID = []byte(v)
 			}
+		case FieldTransportImpl:
+			if s, ok := raw.(string); ok {
+				out.TransportImpl = s
+			}
+		case FieldTransportVers:
+			if s, ok := raw.(string); ok {
+				out.TransportVers = s
+			}
 		case FieldInterfaceType:
 			if s, ok := raw.(string); ok {
 				out.Type = s
@@ -225,6 +292,16 @@ func DecodeInfo(raw []byte) (Info, error) {
 		case FieldTransport:
 			if b, ok := raw.(bool); ok {
 				out.Transport = b
+			}
+		case FieldDstCost:
+			if f, ok := toFloatOK(raw); ok {
+				q := stamps.QuantizeCost(f)
+				out.DstCost = &q
+			}
+		case FieldPrCost:
+			if f, ok := toFloatOK(raw); ok {
+				q := stamps.QuantizeCost(f)
+				out.PrCost = &q
 			}
 		case FieldReachableOn:
 			if s, ok := raw.(string); ok {
@@ -281,6 +358,28 @@ func DecodeInfo(raw []byte) (Info, error) {
 		case FieldModulation:
 			if s, ok := raw.(string); ok {
 				out.Modulation = s
+			}
+		case FieldOpAddr:
+			switch v := raw.(type) {
+			case []byte:
+				if len(v) == 16 {
+					out.OperatorLXMFAddress = append([]byte(nil), v...)
+				}
+			case string:
+				if len(v) == 16 {
+					out.OperatorLXMFAddress = []byte(v)
+				}
+			}
+		case FieldOpPage:
+			switch v := raw.(type) {
+			case []byte:
+				if len(v) == 16 {
+					out.OperatorPageAddress = append([]byte(nil), v...)
+				}
+			case string:
+				if len(v) == 16 {
+					out.OperatorPageAddress = []byte(v)
+				}
 			}
 		}
 	}
@@ -385,75 +484,75 @@ func safeDecodeBytes(dec *msgpack.Decoder, maxLen int) ([]byte, error) {
 }
 
 // StampWorkblock builds the workblock used by StampValue and StampValid.
+// RNS 1.6.0 uses RNS.Stamps.stamp_workblock (HKDF expansion).
 func StampWorkblock(material []byte, expandRounds int) ([]byte, error) {
-	if expandRounds <= 0 {
+	if expandRounds < 0 {
 		expandRounds = WorkblockExpandRounds
 	}
-	out := make([]byte, 0, 256*expandRounds)
-	for n := 0; n < expandRounds; n++ {
-		nPacked, err := msgpack.Marshal(n)
-		if err != nil {
-			return nil, fmt.Errorf("discovery: encode round %d: %w", n, err)
-		}
-		salt := cryptography.Hash(append(append([]byte(nil), material...), nPacked...))
-		block, err := cryptography.DeriveKey(material, salt, nil, 256)
-		if err != nil {
-			return nil, fmt.Errorf("discovery: hkdf round %d: %w", n, err)
-		}
-		out = append(out, block...)
-	}
-	return out, nil
+	return stamps.StampWorkblock(material, expandRounds)
 }
 
-// StampValue counts the leading-zero bits of sha256(workblock || stamp).
-func StampValue(workblock, stamp []byte) int {
-	h := sha256.Sum256(append(append([]byte(nil), workblock...), stamp...))
-	value := 0
-	for _, b := range h {
-		if b == 0 {
-			value += 8
-			continue
-		}
-		for mask := byte(0x80); mask != 0; mask >>= 1 {
-			if b&mask != 0 {
-				return value
-			}
-			value++
-		}
-	}
-	return value
+// StampValue returns the RNS.Stamps fixed-point stamp value.
+func StampValue(workblock, stamp []byte) float64 {
+	return stamps.StampValue(workblock, stamp)
 }
 
-// StampValid reports whether stamp meets targetCost on the given workblock.
-// Stamps must be exactly StampSize bytes matching LXStamper wire length.
+// StampValid reports whether stamp meets the LXStamper numeric threshold for
+// targetCost. Discovery acceptance also requires StampValue >= targetCost via
+// MeetsCost / ValidateAndDecode.
 func StampValid(stamp []byte, targetCost int, workblock []byte) bool {
-	if len(stamp) != StampSize {
-		return false
-	}
 	if targetCost < 0 || targetCost > 256 {
 		return false
 	}
-	return StampValue(workblock, stamp) >= targetCost
+	if len(stamp) != StampSize {
+		return false
+	}
+	return stamps.StampValid(stamp, float64(targetCost), workblock)
 }
 
-// GenerateStamp brute-forces a 32-byte stamp such that
-// StampValue(workblock, stamp) >= stampCost. The workblock is derived from
-// messageID with the same expand rounds the verifier will use (defaulting to
-// WorkblockExpandRounds).
+// MeetsCost reports whether stamp passes both LXStamper StampValid and
+// StampValue >= targetCost, matching RNS Discovery receive gating.
+// MeetsCost mirrors RNS 1.6.0 Discovery gating: only stamp_valid gates
+// acceptance (the legacy value<required_value check was log-only upstream).
+func MeetsCost(stamp []byte, targetCost int, workblock []byte) bool {
+	if targetCost < 0 || targetCost > 256 {
+		return false
+	}
+	return stamps.StampValid(stamp, float64(targetCost), workblock)
+}
+
+// GenerateStamp brute-forces a 32-byte stamp meeting the LXStamper threshold
+// for stampCost. A negative expandRounds selects WorkblockExpandRounds.
+// Zero keeps the material unexpanded. stampCost <= 0 returns a random stamp
+// without searching (zero cost is free).
 func GenerateStamp(messageID []byte, stampCost int, expandRounds int) (stamp []byte, value int, err error) {
-	workblock, err := StampWorkblock(messageID, expandRounds)
+	if expandRounds < 0 {
+		expandRounds = WorkblockExpandRounds
+	}
+	if stampCost <= 0 {
+		stamp = make([]byte, StampSize)
+		if _, err := cryptoRand.Read(stamp); err != nil {
+			return nil, 0, fmt.Errorf("discovery: read random stamp: %w", err)
+		}
+		wb, err := StampWorkblock(messageID, expandRounds)
+		if err != nil {
+			return nil, 0, err
+		}
+		stamp2, val, err := stamps.GenerateStamp(context.Background(), wb, float64(stampCost), StampSize)
+		if err != nil {
+			return nil, 0, err
+		}
+		return stamp2, int(val + 0.5), nil
+	}
+	wb, err := StampWorkblock(messageID, expandRounds)
 	if err != nil {
 		return nil, 0, err
 	}
-	stamp = make([]byte, StampSize)
-	for {
-		if _, err := rand.Read(stamp); err != nil {
-			return nil, 0, fmt.Errorf("discovery: read random stamp: %w", err)
-		}
-		if StampValid(stamp, stampCost, workblock) {
-			return stamp, StampValue(workblock, stamp), nil
-		}
+	stamp2, val, err := stamps.GenerateStamp(context.Background(), wb, float64(stampCost), StampSize)
+	if err != nil {
+		return nil, 0, err
 	}
+	return stamp2, int(val + 0.5), nil
 }
 
 // InfoHash returns sha256(packedInfo), used as the message id when stamping
@@ -513,4 +612,26 @@ func toIntOK(v any) (int64, bool) {
 		return int64(x), true
 	}
 	return 0, false
+}
+
+// AutoconnectMinVersions maps announced TRANSPORT_IMPL names to the minimum
+// version eligible for discovery auto-connect, matching Python
+// InterfaceDiscovery.AUTOCONNECT_IMPLS + AUTOCONNECT_MIN_V (RNS 1.6.2).
+// Python accepts only "RNS" >= 1.6.1. This port also admits its own
+// implementation name. Version signalling first shipped in v1.1.0.
+var AutoconnectMinVersions = map[string]string{
+	"RNS":              "1.6.1",
+	ImplementationName: "1.1.0",
+}
+
+// VersionTuple parses a dotted version string into integer components,
+// mirroring Python Discovery.version_tuple. Delegates to common.VersionTuple.
+func VersionTuple(version string) []int {
+	return common.VersionTuple(version)
+}
+
+// VersionAtLeast reports whether version parses to at least minimum, using
+// VersionTuple semantics. Delegates to common.VersionAtLeast.
+func VersionAtLeast(version, minimum string) bool {
+	return common.VersionAtLeast(version, minimum)
 }

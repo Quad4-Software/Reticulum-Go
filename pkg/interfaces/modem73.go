@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 const (
@@ -26,6 +26,7 @@ const (
 	modem73DefaultOverhead    = 15
 	modem73DefaultBitrate     = 400
 	modem73DefaultShortMTU    = 170
+	modem73DefaultIFACSize    = 8
 	modem73ControlReconnect   = 5 * time.Second
 	modem73ControlDialTimeout = 5 * time.Second
 	modem73ControlQueueDepth  = 32
@@ -189,6 +190,10 @@ func validateModem73Options(opts Modem73Options) error {
 	return nil
 }
 
+// SharedMedium reports true: the modem radio medium is shared like
+// Python's radio interfaces.
+func (m *Modem73Interface) SharedMedium() bool { return true }
+
 func (m *Modem73Interface) String() string {
 	return fmt.Sprintf("Modem73Interface[%s/%s:%d]", m.Name, m.opts.TargetHost, m.opts.TargetPort)
 }
@@ -294,7 +299,7 @@ func (m *Modem73Interface) probeInitialMTU() {
 		m.applyMTU(modem73MTUFloor)
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if err := writeModem73Control(conn, map[string]any{"cmd": "get_config"}); err != nil {
 		m.applyMTU(modem73MTUFloor)
 		return
@@ -311,6 +316,11 @@ func (m *Modem73Interface) probeInitialMTU() {
 func (m *Modem73Interface) applyMTU(mtu int) {
 	if mtu < modem73MTUFloor {
 		mtu = modem73MTUFloor
+	}
+	// The control channel is unauthenticated, so a pushed payload_size is
+	// hostile input: cap it or the KISS decoder accepts gigabyte frames.
+	if mtu > backboneHWMTU {
+		mtu = backboneHWMTU
 	}
 	m.Mutex.Lock()
 	old := m.MTU

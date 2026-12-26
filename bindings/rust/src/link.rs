@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 use std::ffi::CString;
@@ -102,6 +102,17 @@ impl Link {
 
     pub fn handle(&self) -> u64 {
         self.handle
+    }
+
+    pub fn from_id(node: &Node, link_id: &[u8]) -> Result<Self> {
+        if link_id.is_empty() {
+            return Err(Error::InvalidArg);
+        }
+        let h = unsafe { ffi::rns_link_from_id(node.handle(), link_id.as_ptr(), link_id.len()) };
+        if h == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(Self { handle: h })
     }
 }
 

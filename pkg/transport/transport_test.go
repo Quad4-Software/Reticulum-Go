@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 type mockInterface struct {
@@ -39,12 +39,12 @@ func TestNewTransport(t *testing.T) {
 	if tr == nil {
 		t.Fatal("NewTransport returned nil")
 	}
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 }
 
 func TestRegisterInterface(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}
 	iface.Name = "test"
@@ -64,7 +64,7 @@ func TestRegisterInterface(t *testing.T) {
 
 func TestPathManagement(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	destHash := []byte("test-destination-hash")
 	nextHop := []byte("next-hop")
@@ -93,7 +93,7 @@ func TestPathManagement(t *testing.T) {
 
 func TestDestinationRegistration(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	destHash := []byte("dest")
 	tr.RegisterDestination(destHash, "test-dest")
@@ -109,7 +109,7 @@ func TestDestinationRegistration(t *testing.T) {
 
 func TestRegisterDestinationRejectsNilAndEmptyHash(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	tr.mutex.RLock()
 	before := len(tr.destinations)
@@ -129,7 +129,7 @@ func TestRegisterDestinationRejectsNilAndEmptyHash(t *testing.T) {
 
 func TestSendPacketNoPathUsesErrNoPathToDestination(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	destHash := make([]byte, 16)
 	for i := range destHash {
@@ -143,7 +143,7 @@ func TestSendPacketNoPathUsesErrNoPathToDestination(t *testing.T) {
 
 func TestTransportStatus(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	destHash := []byte("dest")
 	if tr.PathIsUnresponsive(destHash) {
@@ -163,7 +163,7 @@ func TestTransportStatus(t *testing.T) {
 
 func TestUpdatePathResetsState(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	destHash := []byte("dest-state-reset-hash")
 	nextHop := []byte("nh")
@@ -195,18 +195,20 @@ func TestUpdatePathResetsState(t *testing.T) {
 	st, exists := tr.pathStates[pathMapKey(destHash)]
 	tr.mutex.RUnlock()
 	if !exists || st != StateUnknown {
-		t.Fatalf("path state must be StateUnknown after update; got exists=%v state=%d", exists, st)
+		t.Fatalf("path state must be StateUnknown after update. Got exists=%v state=%d", exists, st)
 	}
 }
 
 func TestAnnounceHopCount(t *testing.T) {
 	config := common.DefaultConfig()
+	config.Stamps.EnforceStampsSet = true
 	tr := NewTransport(config)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}
 	iface.Name = "wasm0"
 	iface.Enabled = true
+	iface.Online = true
 	_ = tr.RegisterInterface("wasm0", iface)
 
 	// Create an identity for the announce
@@ -233,7 +235,7 @@ func TestAnnounceHopCount(t *testing.T) {
 	// Announce payload: pubKey(64) + nameHash(10) + randomHash(10) + signature(64)
 	payload := raw[19:]
 	copy(payload[0:64], id.GetPublicKey())
-	// Name hash, random hash, signature - filling with dummy data but valid length
+	// Name hash, random hash, signature, filling with dummy data but valid length
 	// Normally we would sign it properly, but handleAnnouncePacket validates it.
 	// Actually, handleAnnouncePacket WILL fail if signature is invalid.
 	// Use NewAnnouncePacket to get a valid signed packet
@@ -252,9 +254,7 @@ func TestAnnounceHopCount(t *testing.T) {
 
 	// Handle the packet
 	tr.HandlePacket(annRaw, iface)
-
-	// Wait a bit for the async processing
-	time.Sleep(100 * time.Millisecond)
+	waitInboundDrain(t, tr, 100*time.Millisecond)
 
 	// Check stored hops
 	if !tr.HasPath(destHash) {
@@ -269,12 +269,14 @@ func TestAnnounceHopCount(t *testing.T) {
 
 func TestAnnounceRejectsOverMaxHops(t *testing.T) {
 	config := common.DefaultConfig()
+	config.Stamps.EnforceStampsSet = true
 	tr := NewTransport(config)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}
 	iface.Name = "wasm0"
 	iface.Enabled = true
+	iface.Online = true
 	_ = tr.RegisterInterface("wasm0", iface)
 
 	id, _ := identity.New()
@@ -294,7 +296,7 @@ func TestAnnounceRejectsOverMaxHops(t *testing.T) {
 		t.Fatalf("Serialize failed: %v", err)
 	}
 
-	// Wire hops 128 -> announce hops 129, which must not enter the path table.
+	// Wire hops 128 to announce hops 129, which must not enter the path table.
 	annRaw[1] = byte(MaxHops)
 	tr.HandlePacket(annRaw, iface)
 	time.Sleep(100 * time.Millisecond)
@@ -308,5 +310,78 @@ func TestAnnounceRejectsOverMaxHops(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if tr.HasPath(destHash) {
 		t.Fatalf("path registered for overflow hops=%d", tr.HopsTo(destHash))
+	}
+}
+
+type mergeTestReceiver struct {
+	received bool
+}
+
+func (r *mergeTestReceiver) Receive(pkt *packet.Packet, iface common.NetworkInterface) bool {
+	r.received = true
+	return true
+}
+
+func (r *mergeTestReceiver) HandleIncomingLinkRequest(pkt any, transport any, networkIface common.NetworkInterface) error {
+	return nil
+}
+
+func TestRegisterDestinationMergeRetainsDestinationAndClearsStaleReceivers(t *testing.T) {
+	tr := NewTransport(&common.ReticulumConfig{})
+	defer func() { _ = tr.Close() }()
+
+	id, err := identity.NewIdentity()
+	if err != nil {
+		t.Fatalf("identity.NewIdentity: %v", err)
+	}
+	dest, err := destination.New(id, destination.In, destination.Single, "merge", tr, "test")
+	if err != nil {
+		t.Fatalf("destination.New: %v", err)
+	}
+	destHash := dest.GetHash()
+
+	tr.RegisterDestination(destHash, dest)
+	tr.mutex.RLock()
+	first := tr.destinations[hash16FromSlice(destHash)]
+	tr.mutex.RUnlock()
+	if first.dest != dest {
+		t.Fatal("destination object not retained after initial registration")
+	}
+	if first.packetReceiver == nil {
+		t.Fatal("destination registration should install its packet receiver")
+	}
+
+	receiver := &mergeTestReceiver{}
+	tr.RegisterDestination(destHash, receiver)
+
+	tr.mutex.RLock()
+	merged := tr.destinations[hash16FromSlice(destHash)]
+	tr.mutex.RUnlock()
+	if merged.dest != dest {
+		t.Error("destination object lost after non-destination re-registration; path requests would be dropped")
+	}
+	if merged.raw != any(receiver) {
+		t.Error("raw receiver not updated to latest registration")
+	}
+	if merged.packetReceiver != any(receiver) {
+		t.Error("packet receiver not updated to latest registration")
+	}
+	if merged.linkRequestHandler != any(receiver) {
+		t.Error("link request handler not updated to latest registration")
+	}
+
+	tr.RegisterDestination(destHash, "plain-object")
+
+	tr.mutex.RLock()
+	cleared := tr.destinations[hash16FromSlice(destHash)]
+	tr.mutex.RUnlock()
+	if cleared.dest != dest {
+		t.Error("destination object must survive capability-less re-registration")
+	}
+	if cleared.packetReceiver != nil {
+		t.Error("stale packet receiver inherited by capability-less registration")
+	}
+	if cleared.linkRequestHandler != nil {
+		t.Error("stale link request handler inherited by capability-less registration")
 	}
 }

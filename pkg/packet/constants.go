@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package packet
@@ -77,6 +77,9 @@ const (
 
 	HeaderMaxSize = 64
 	MTU           = 500
+
+	// HeaderType1Overhead is flags + hops + dest hash + context.
+	HeaderType1Overhead = 2 + TruncatedHashLength + 1
 
 	MaxInboundPacketSize = 262144
 

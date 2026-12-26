@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package librns
@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
 )
 
 // DestinationCreate registers an inbound destination on nodeHandle.
@@ -20,7 +20,7 @@ func DestinationCreate(nodeHandle, identityHandle uint64, appName string, aspect
 	if err != nil {
 		return 0, setLastError(err)
 	}
-	ident := nodeRec.identity
+	ident := nodeRec.identity.Load()
 	if identityHandle != 0 {
 		identRec, err := identityByHandle(identityHandle)
 		if err != nil {
@@ -41,6 +41,8 @@ func DestinationCreate(nodeHandle, identityHandle uint64, appName string, aspect
 	}
 	if acceptsLinks {
 		wireInboundLinks(nodeRec, dest)
+	} else {
+		dest.AcceptsLinks(false)
 	}
 
 	hash := append([]byte(nil), dest.GetHash()...)
@@ -242,7 +244,9 @@ func wireInboundLinks(nodeRec *nodeRecord, dest *destination.Destination) {
 			return
 		}
 		id := lnk.GetLinkID()
-		lr := &linkRecord{link: lnk, id: append([]byte(nil), id...), nodeID: nodeRec.handle, established: true}
+		lr := &linkRecord{id: append([]byte(nil), id...), nodeID: nodeRec.handle}
+		lr.link.Store(lnk)
+		lr.established.Store(true)
 		runtimeMu.Lock()
 		linkHandle := handles.insert(kindLink, lr)
 		nodeRec.links[linkHandle] = lr

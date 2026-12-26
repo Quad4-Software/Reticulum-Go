@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -13,10 +13,33 @@ import (
 	"strings"
 	"time"
 
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
+
+// FromConfigContext carries runtime dependencies for interface types that
+// need storage paths, transport identity, or dynamic peer registration.
+type FromConfigContext struct {
+	I2PStoragePath        string
+	TransportID           []byte
+	RegisterPeer          func(name string, peer common.NetworkInterface) error
+	UnregisterPeer        func(name string)
+	SetupPeer             func(peer common.NetworkInterface)
+	SynthesizeTunnel      func(TunnelPeer)
+	VoidTunnel            func(TunnelPeer)
+	DefaultGravity        int
+	WatchInterfaces       bool
+	DiscoverInterfaces    bool
+	PanicOnInterfaceError bool
+	BackboneHub           *backbone.Hub
+	SpawnBackbone         func(client *BackboneClientInterface)
+	SpawnLocal            LocalSpawnHook
+	SpawnAware            AwareSpawnHook
+	SpawnTCP              func(client *TCPServerClientInterface)
+	AwareDriver           AwareDriver
+	ConfigDir             string
+}
 
 // NewFromConfig constructs a logical interface from a loaded [common.InterfaceConfig].
 func NewFromConfig(name string, cfg *common.InterfaceConfig) (Interface, error) {
@@ -56,8 +79,13 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			listen,
 			target,
 			cfg.Enabled,
-			cfg.MaxReconnTries,
+			MaxReconnectTriesFromConfig(cfg),
 		)
+		if err == nil && cfg.KeepaliveSec > 0 {
+			if u, ok := iface.(*UDPInterface); ok {
+				u.SetKeepaliveInterval(time.Duration(cfg.KeepaliveSec) * time.Second)
+			}
+		}
 	case "AutoInterface":
 		iface, err = NewAutoInterface(name, cfg)
 		if err == nil {
@@ -73,7 +101,7 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			cfg.KISSFraming,
 			cfg.I2PTunneled,
 			cfg.Enabled,
-			cfg.MaxReconnTries,
+			MaxReconnectTriesFromConfig(cfg),
 		)
 		if err == nil {
 			if tc, ok := iface.(*TCPClientInterface); ok && ctx != nil && ctx.SynthesizeTunnel != nil {
@@ -88,6 +116,28 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			spawn = ctx.SpawnBackbone
 		}
 		iface, err = NewBackboneFromConfig(name, cfg, hub, spawn)
+		if err == nil {
+			if bc, ok := iface.(*BackboneClientInterface); ok && ctx != nil && ctx.SynthesizeTunnel != nil {
+				bc.SetTunnelSynth(ctx.SynthesizeTunnel)
+			}
+		}
+	case "AwareInterface":
+		role := cfg.AwareRole
+		if role == "" && (cfg.Mode == "publish" || cfg.Mode == "subscribe") {
+			role = cfg.Mode
+		}
+		var driver AwareDriver
+		var spawn AwareSpawnHook
+		if ctx != nil {
+			driver = ctx.AwareDriver
+			spawn = ctx.SpawnAware
+		}
+		iface, err = NewAwareInterface(name, role, cfg.AwarePeers, driver, spawn)
+		if err == nil {
+			if ai, ok := iface.(*AwareInterface); ok && ctx != nil {
+				ai.SetUnregisterHook(ctx.UnregisterPeer)
+			}
+		}
 	case "WebSocketInterface":
 		wsURL := cfg.Address
 		if wsURL == "" {
@@ -95,7 +145,8 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 		}
 		iface, err = NewWebSocketInterface(name, wsURL, cfg.Enabled)
 	case "TCPServerInterface":
-		iface, err = NewTCPServerInterface(
+		var srv *TCPServerInterface
+		srv, err = NewTCPServerInterface(
 			name,
 			cfg.Address,
 			cfg.Port,
@@ -103,43 +154,10 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			cfg.I2PTunneled,
 			cfg.PreferIPv6,
 		)
-	case "QUICClientInterface":
-		iface, err = NewQUICClientInterfaceWithRetries(
-			name,
-			cfg.TargetHost,
-			cfg.TargetPort,
-			cfg.Enabled,
-			cfg.MaxReconnTries,
-			QUICClientOptions{
-				CertFile: cfg.CertFile,
-				KeyFile:  cfg.KeyFile,
-				PeerKey:  cfg.PeerKey,
-				SNI:      cfg.SNI,
-			},
-		)
-	case "QUICServerInterface":
-		iface, err = NewQUICServerInterface(
-			name,
-			cfg.Address,
-			cfg.Port,
-			QUICServerOptions{
-				CertFile: cfg.CertFile,
-				KeyFile:  cfg.KeyFile,
-				PeerKey:  cfg.PeerKey,
-			},
-		)
-	case "I2PInterface":
-		parent, perr := NewI2PInterface(name, cfg, ctx)
-		if perr != nil {
-			return nil, perr
+		if err == nil && ctx != nil && ctx.SpawnTCP != nil {
+			srv.EnableSpawnedClients(cfg, ctx.SpawnTCP)
 		}
-		for _, peerAddr := range cfg.I2PPeers {
-			peerName := name + " to " + peerAddr
-			maxTries := cfg.MaxReconnTries
-			peer := NewI2PInterfacePeer(parent, peerName, peerAddr, maxTries, cfg)
-			parent.registerSpawnedPeer(peer)
-		}
-		iface = parent
+		iface = srv
 	case "PipeInterface":
 		delay := time.Duration(cfg.RespawnDelay) * time.Second
 		panicOnErr := ctx != nil && ctx.PanicOnInterfaceError
@@ -160,10 +178,55 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			DSRDTR:            cfg.DSRDTR,
 			XONXOFF:           cfg.XONXOFF,
 			FrameIdle:         frameIdle,
-			MaxReconnectTries: cfg.MaxReconnTries,
+			MaxReconnectTries: MaxReconnectTriesFromConfig(cfg),
 			MTU:               cfg.MTU,
 			Bitrate:           cfg.Bitrate,
 		})
+	case "RNodeInterface":
+		port := cfg.Device
+		if port == "" {
+			port = cfg.Address
+		}
+		iface, err = NewRNodeInterface(name, cfg.Enabled, RNodeOptions{
+			Port:                  port,
+			Frequency:             cfg.FrequencyHz,
+			Bandwidth:             cfg.Bandwidth,
+			TXPower:               cfg.TXPower,
+			SF:                    cfg.SpreadingFactor,
+			CR:                    cfg.CodingRate,
+			FlowControl:           cfg.FlowControl,
+			IDInterval:            time.Duration(cfg.IDInterval) * time.Second,
+			Callsign:              cfg.IDCallsign,
+			STAirTimeLock:         rnodeAirtimeFromConfig(cfg.AirtimeLimitShort, cfg.AirtimeLimitShortSet),
+			LTAirTimeLock:         rnodeAirtimeFromConfig(cfg.AirtimeLimitLong, cfg.AirtimeLimitLongSet),
+			MaxReconnectTries:     MaxReconnectTriesFromConfig(cfg),
+			PanicOnInterfaceError: ctx != nil && ctx.PanicOnInterfaceError,
+		})
+	case "RNodeMultiInterface":
+		port := cfg.Device
+		if port == "" {
+			port = cfg.Address
+		}
+		// Keep the embedded options in a plain variable: go fix's embedlit
+		// rewrite of the inline nested form needs Go 1.27, but Haiku's
+		// bootstrap is Go 1.26.
+		rnodeOpts := RNodeOptions{
+			Port:                  port,
+			IDInterval:            time.Duration(cfg.IDInterval) * time.Second,
+			Callsign:              cfg.IDCallsign,
+			MaxReconnectTries:     MaxReconnectTriesFromConfig(cfg),
+			PanicOnInterfaceError: ctx != nil && ctx.PanicOnInterfaceError,
+		}
+		opts := RNodeMultiOptions{
+			RNodeOptions:  rnodeOpts,
+			SubInterfaces: cfg.SubInterfaces,
+		}
+		if ctx != nil {
+			opts.RegisterPeer = ctx.RegisterPeer
+			opts.UnregisterPeer = ctx.UnregisterPeer
+			opts.SetupPeer = ctx.SetupPeer
+		}
+		iface, err = NewRNodeMultiInterface(name, cfg.Enabled, opts)
 	case "Modem73Interface":
 		autoFrag := true
 		if cfg.AutoFragSet {
@@ -192,39 +255,8 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			AutoBitrate:       autoBitrate,
 			CSMAOverhead:      csma,
 			TimeoutMargin:     cfg.TimeoutMargin,
-			MaxReconnectTries: cfg.MaxReconnTries,
+			MaxReconnectTries: MaxReconnectTriesFromConfig(cfg),
 		})
-	case "SDRInterface":
-		iface, err = NewSDRInterface(name, cfg.Enabled, SDROptionsFromConfig(cfg))
-	case "WebTransportClientInterface":
-		iface, err = NewWebTransportClientInterfaceWithRetries(
-			name,
-			cfg.TargetHost,
-			cfg.TargetPort,
-			cfg.Path,
-			cfg.Enabled,
-			cfg.MaxReconnTries,
-			WebTransportClientOptions{
-				CertFile:      cfg.CertFile,
-				KeyFile:       cfg.KeyFile,
-				PeerKey:       cfg.PeerKey,
-				SNI:           cfg.SNI,
-				TransportMode: cfg.TransportMode,
-			},
-		)
-	case "WebTransportServerInterface":
-		iface, err = NewWebTransportServerInterface(
-			name,
-			cfg.Address,
-			cfg.Port,
-			cfg.Path,
-			WebTransportServerOptions{
-				CertFile:      cfg.CertFile,
-				KeyFile:       cfg.KeyFile,
-				PeerKey:       cfg.PeerKey,
-				TransportMode: cfg.TransportMode,
-			},
-		)
 	case "DNSRendezvousInterface":
 		interval := time.Duration(cfg.ResolveIntervalSec) * time.Second
 		listen := cfg.Address
@@ -256,7 +288,7 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			cid,
 			uint32(cfg.Port), // #nosec G115
 			cfg.Enabled,
-			cfg.MaxReconnTries,
+			MaxReconnectTriesFromConfig(cfg),
 		)
 	case "VSOCKServerInterface":
 		srv, serr := NewVSOCKServerInterface(name, uint32(cfg.Port)) // #nosec G115
@@ -278,7 +310,7 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			cfg.TargetHost,
 			cfg.TargetPort,
 			cfg.Enabled,
-			cfg.MaxReconnTries,
+			MaxReconnectTriesFromConfig(cfg),
 			HTTPSClientOptions{
 				CertFile: cfg.CertFile,
 				KeyFile:  cfg.KeyFile,
@@ -305,7 +337,11 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 	case "LocalInterface", "LocalServerInterface":
 		iface, err = NewLocalFromConfig(name, cfg, ctx)
 	default:
-		iface, err = loadExternalInterface(name, cfg, ctx)
+		if factory := lookupBuiltinFromConfig(cfg.Type); factory != nil {
+			iface, err = factory(name, cfg, ctx)
+		} else {
+			iface, err = loadExternalInterface(name, cfg, ctx)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -316,6 +352,7 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 	}
 	applyModeFromConfig(iface, cfg, ctx)
 	applyBitrateFromConfig(iface, cfg)
+	applyAnnounceCapFromConfig(iface, cfg)
 	applyOutgoingFromConfig(iface, cfg)
 	if err := ApplyIFACFromConfig(ni, cfg); err != nil {
 		return nil, err
@@ -344,6 +381,13 @@ func applyModeFromConfig(iface Interface, cfg *common.InterfaceConfig, ctx *From
 		base.AnnouncesFromInternal = afi
 		base.AnnouncesToInternal = ati
 		base.Gravity = gravity
+		base.DestinationCost = cfg.DestinationCost
+		base.DestinationCostSet = cfg.DestinationCostSet
+		base.PRCost = cfg.PRCost
+		base.PRCostSet = cfg.PRCostSet
+		if cfg.HopLimiterSet {
+			base.SetHopLimiter(cfg.HopLimiter)
+		}
 	}
 }
 
@@ -353,6 +397,15 @@ func applyBitrateFromConfig(iface Interface, cfg *common.InterfaceConfig) {
 	}
 	if base := baseInterfaceOf(iface); base != nil {
 		base.Bitrate = cfg.Bitrate
+	}
+}
+
+func applyAnnounceCapFromConfig(iface Interface, cfg *common.InterfaceConfig) {
+	if cfg == nil {
+		return
+	}
+	if base := baseInterfaceOf(iface); base != nil {
+		base.SetAnnounceCap(cfg.AnnounceCap)
 	}
 }
 
@@ -389,58 +442,13 @@ func announcesFromInternal(cfg *common.InterfaceConfig) bool {
 	return true
 }
 
-// baseInterfaceOf returns the embedded *BaseInterface for known concrete types.
+type hasBaseInterface interface {
+	base() *BaseInterface
+}
+
 func baseInterfaceOf(iface Interface) *BaseInterface {
-	switch v := iface.(type) {
-	case *UDPInterface:
-		return &v.BaseInterface
-	case *TCPClientInterface:
-		return &v.BaseInterface
-	case *TCPServerInterface:
-		return &v.BaseInterface
-	case *AutoInterface:
-		return &v.BaseInterface
-	case *I2PInterface:
-		return &v.BaseInterface
-	case *I2PInterfacePeer:
-		return &v.BaseInterface
-	case *PipeInterface:
-		return &v.BaseInterface
-	case *LocalServerInterface:
-		return &v.BaseInterface
-	case *LocalClientInterface:
-		return &v.BaseInterface
-	case *WebSocketInterface:
-		return &v.BaseInterface
-	case *BackboneInterface:
-		return &v.BaseInterface
-	case *BackboneClientInterface:
-		return &v.BaseInterface
-	case *QUICClientInterface:
-		return &v.BaseInterface
-	case *QUICServerInterface:
-		return &v.BaseInterface
-	case *SerialInterface:
-		return &v.BaseInterface
-	case *Modem73Interface:
-		return &v.BaseInterface
-	case *SDRInterface:
-		return &v.BaseInterface
-	case *WebTransportClientInterface:
-		return &v.BaseInterface
-	case *WebTransportServerInterface:
-		return &v.BaseInterface
-	case *DNSRendezvousInterface:
-		return &v.BaseInterface
-	case *VSOCKClientInterface:
-		return &v.BaseInterface
-	case *VSOCKServerInterface:
-		return &v.BaseInterface
-	case *HTTPSClientInterface:
-		return &v.BaseInterface
-	case *HTTPSServerInterface:
-		return &v.BaseInterface
-	default:
-		return nil
+	if b, ok := iface.(hasBaseInterface); ok {
+		return b.base()
 	}
+	return nil
 }

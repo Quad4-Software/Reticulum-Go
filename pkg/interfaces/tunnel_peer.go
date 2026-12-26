@@ -1,9 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
 
-import "quad4/reticulum-go/pkg/common"
+import (
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+)
 
 // TunnelPeer is implemented by interfaces that participate in Reticulum tunnel
 // establishment (I2P peers, i2p_tunneled TCP clients).
@@ -14,4 +17,14 @@ type TunnelPeer interface {
 	SetWantsTunnel(bool)
 	TunnelID() []byte
 	SetTunnelID([]byte)
+}
+
+// InterfaceConfigProvider supplies the parent interface config for spawned peers.
+type InterfaceConfigProvider interface {
+	InterfaceConfig() *common.InterfaceConfig
+}
+
+// InterfaceHashFromName returns the tunnel interface hash for a peer name.
+func InterfaceHashFromName(name string) []byte {
+	return cryptography.Hash([]byte("I2PInterfacePeer[" + name + "]"))
 }

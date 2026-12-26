@@ -1,9 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -11,10 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/identity/store"
-	"quad4/reticulum-go/pkg/rnsutil"
-	"quad4/reticulum-go/pkg/securemem"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity/store"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/securemem"
+	"golang.org/x/term"
 )
 
 const defaultAspects = "rns.id"
@@ -31,6 +34,7 @@ func RunID(args []string, opt ...Options) int {
 	exportPub := fs.Bool("x", false, "export public key")
 	exportPrv := fs.Bool("X", false, "export private key")
 	printID := fs.Bool("p", false, "print identity hash and keys summary")
+	jsonOut := fs.Bool("json", false, "emit JSON with -p")
 	printPriv := fs.Bool("P", false, "allow printing private key material")
 	hashAspects := fs.String("H", "", "print destination hash for dotted aspects name")
 	signPath := fs.String("s", "", "sign file to .rsg")
@@ -48,107 +52,140 @@ func RunID(args []string, opt ...Options) int {
 	useHex := fs.Bool("hex", false, "hex encoding (default)")
 	toSecretService := fs.Bool("to-secretservice", false, "migrate identity file into Freedesktop Secret Service (writes RSSI marker)")
 	toKeyring := fs.Bool("to-keyring", false, "migrate identity file into Linux kernel keyring (writes RSSI marker)")
-	toFile := fs.Bool("to-file", false, "migrate marker-backed identity back to a plaintext identity file")
+	toFile := fs.Bool("to-file", false, "migrate marker-backed or passphrase-encrypted identity back to a plaintext identity file")
+	toPassphrase := fs.Bool("to-passphrase", false, "encrypt identity file with a passphrase (RNE1)")
+	toWrapped := fs.Bool("to-wrapped", false, "encrypt identity file with a random passphrase stored in the OS credential store (RNE1)")
+	rekey := fs.Bool("rekey", false, "change the passphrase on an RNE1 identity file")
+	bindFlagUsage(fs, "rgoid - Reticulum identity tool",
+		"Generate, import, export, sign, encrypt, and verify identity material.",
+		[]helpLine{
+			{Cmd: "rgoid [flags]"},
+			{Cmd: "reticulum-go id [flags]"},
+		},
+		"rgoid -g ~/.reticulum/identity",
+		"rgoid -i identity -p",
+		"rgoid -i identity -s document.pdf",
+	)
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseAll(fs, args); err != nil {
 		return 2
 	}
 
 	migrateCount := 0
-	if *toSecretService {
-		migrateCount++
-	}
-	if *toKeyring {
-		migrateCount++
-	}
-	if *toFile {
-		migrateCount++
+	for _, f := range []*bool{toSecretService, toKeyring, toFile, toPassphrase, toWrapped, rekey} {
+		if *f {
+			migrateCount++
+		}
 	}
 	if migrateCount > 0 {
 		path := expand(*identityPath)
 		if path == "" {
-			fmt.Fprintln(stderr, "migrate requires -i path")
+			_, _ = fmt.Fprintln(stderr, "migrate requires -i path")
 			return 2
 		}
 		if migrateCount > 1 {
-			fmt.Fprintln(stderr, "use only one of -to-secretservice, -to-keyring, or -to-file")
+			_, _ = fmt.Fprintln(stderr, "use only one of -to-secretservice, -to-keyring, -to-file, -to-passphrase, -to-wrapped, or -rekey")
 			return 2
 		}
 		var err error
+		var msg string
 		switch {
 		case *toSecretService:
 			err = store.MigrateToSecretService(path, "")
 		case *toKeyring:
 			err = store.MigrateToKeyring(path, "")
+		case *toPassphrase:
+			var pass []byte
+			pass, err = newPassphraseFor(path)
+			if err == nil {
+				defer securemem.WipeBytes(pass)
+				err = store.MigrateToPassphrase(path, pass)
+			}
+		case *toWrapped:
+			var backend string
+			backend, err = store.MigrateToWrapped(path)
+			if err == nil {
+				msg = fmt.Sprintf("Identity storage migrated (wrap passphrase in %s)", backend)
+			}
+		case *rekey:
+			err = doRekey(path)
 		default:
-			err = store.MigrateToFile(path)
+			enc, encErr := identity.IdentityFileIsEncrypted(path)
+			if encErr == nil && enc {
+				err = store.MigrateEncryptedToFile(path)
+			} else {
+				err = store.MigrateToFile(path)
+			}
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			_, _ = fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
-		fmt.Fprintln(stdout, okMsg(stdout, "Identity storage migrated"))
+		if msg == "" {
+			msg = "Identity storage migrated"
+		}
+		_, _ = fmt.Fprintln(stdout, okMsg(stdout, msg))
 		return 0
 	}
 
 	enc, err := pickEncoding(*useB64, *useB32, *useHex)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
 
 	ident, err := resolveIdentity(*identityPath, *generate, *importPub, *importPrv, enc)
 	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
 
 	didWork := false
 	if *generate != "" {
 		didWork = true
-		fmt.Fprintln(stdout, okMsg(stdout, fmt.Sprintf("Generated identity %s", ident.GetHexHash())))
+		_, _ = fmt.Fprintln(stdout, okMsg(stdout, fmt.Sprintf("Generated identity %s", ident.GetHexHash())))
 	}
 	if *printID {
 		if ident == nil {
-			fmt.Fprintln(stderr, "no identity")
+			_, _ = fmt.Fprintln(stderr, "no identity")
 			return 1
 		}
 		didWork = true
-		printIdentity(ident, *printPriv, enc)
+		printIdentity(stdout, ident, *printPriv, enc, *jsonOut)
 	}
 	if *exportPub {
 		if ident == nil {
-			fmt.Fprintln(stderr, "no identity")
+			_, _ = fmt.Fprintln(stderr, "no identity")
 			return 1
 		}
 		didWork = true
 		out := rnsutil.EncodeBytes(ident.GetPublicKey(), enc) + "\n"
 		if err := writeOutput(*writeOut, []byte(out), *force); err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			_, _ = fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
 	}
 	if *exportPrv {
 		if ident == nil {
-			fmt.Fprintln(stderr, "no identity")
+			_, _ = fmt.Fprintln(stderr, "no identity")
 			return 1
 		}
 		didWork = true
 		priv, err := ident.GetPrivateKey()
 		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			_, _ = fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
 		out := rnsutil.EncodeBytes(priv, enc) + "\n"
 		securemem.WipeBytes(priv)
 		if err := writeOutput(*writeOut, []byte(out), *force); err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			_, _ = fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
 	}
 	if *hashAspects != "" {
 		if ident == nil {
-			fmt.Fprintln(stderr, "hash requires an identity")
+			_, _ = fmt.Fprintln(stderr, "hash requires an identity")
 			return 1
 		}
 		didWork = true
@@ -158,14 +195,14 @@ func RunID(args []string, opt ...Options) int {
 		}
 		h, err := rnsutil.DestinationHashHex(ident, name)
 		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			_, _ = fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
-		fmt.Fprintln(stdout, h)
+		_, _ = fmt.Fprintln(stdout, h)
 	}
 	if *signPath != "" {
 		if ident == nil {
-			fmt.Fprintln(stderr, "signing requires an identity")
+			_, _ = fmt.Fprintln(stderr, "signing requires an identity")
 			return 1
 		}
 		didWork = true
@@ -175,13 +212,13 @@ func RunID(args []string, opt ...Options) int {
 	}
 	if *signMsg != "" {
 		if ident == nil {
-			fmt.Fprintln(stderr, "signing requires an identity")
+			_, _ = fmt.Fprintln(stderr, "signing requires an identity")
 			return 1
 		}
 		didWork = true
 		msg, err := resolveSignMessage(*signMsg)
 		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			_, _ = fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
 		if code := doSignMessage(ident, msg, *writeOut, *force); code != 0 {
@@ -196,7 +233,7 @@ func RunID(args []string, opt ...Options) int {
 	}
 	if *encryptPath != "" {
 		if ident == nil {
-			fmt.Fprintln(stderr, "encrypt requires an identity")
+			_, _ = fmt.Fprintln(stderr, "encrypt requires an identity")
 			return 1
 		}
 		didWork = true
@@ -206,7 +243,7 @@ func RunID(args []string, opt ...Options) int {
 	}
 	if *decryptPath != "" {
 		if ident == nil {
-			fmt.Fprintln(stderr, "decrypt requires an identity")
+			_, _ = fmt.Fprintln(stderr, "decrypt requires an identity")
 			return 1
 		}
 		didWork = true
@@ -265,7 +302,7 @@ func doSign(ident *identity.Identity, signPath, writeOut string, force, raw bool
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 253
 	}
-	fmt.Fprintln(os.Stdout, okMsg(os.Stdout, fmt.Sprintf("Signed file %s with %s", signPath, ident.GetHexHash())))
+	_, _ = fmt.Fprintln(os.Stdout, okMsg(os.Stdout, fmt.Sprintf("Signed file %s with %s", signPath, ident.GetHexHash())))
 	return 0
 }
 
@@ -305,7 +342,7 @@ func doSignMessage(ident *identity.Identity, message, writeOut string, force boo
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 253
 	}
-	fmt.Fprintln(os.Stdout, okMsg(os.Stdout, fmt.Sprintf("Message signed with %s saved to %s", ident.GetHexHash(), outPath)))
+	_, _ = fmt.Fprintln(os.Stdout, okMsg(os.Stdout, fmt.Sprintf("Message signed with %s saved to %s", ident.GetHexHash(), outPath)))
 	return 0
 }
 
@@ -337,18 +374,18 @@ func doVerify(ident *identity.Identity, identityArg, verifyPath string, showMeta
 				return 253
 			}
 			if !strings.HasSuffix(text, "\n") {
-				fmt.Fprintln(os.Stdout)
+				_, _ = fmt.Fprintln(os.Stdout)
 			}
 			return 0
 		}
 		if showMeta && res.Envelope != nil && res.Envelope.Meta != nil {
-			fmt.Fprintln(os.Stdout, infoMsg(os.Stdout, "RSM Metadata"))
+			_, _ = fmt.Fprintln(os.Stdout, infoMsg(os.Stdout, "RSM Metadata"))
 			for k, v := range res.Envelope.Meta {
-				fmt.Fprintf(os.Stdout, "  %s=%v\n", k, v)
+				_, _ = fmt.Fprintf(os.Stdout, "  %s=%v\n", k, v)
 			}
 		}
 		signer := res.Signer.GetHexHash()
-		fmt.Fprintf(os.Stdout, "%s, the message was signed by %s\n\n%s\n", okMsg(os.Stdout, "Signature is valid"), signer, text)
+		_, _ = fmt.Fprintf(os.Stdout, "%s, the message was signed by %s\n\n%s\n", okMsg(os.Stdout, "Signature is valid"), signer, text)
 		return 0
 	case strings.HasSuffix(lower, "."+rnsutil.SigExt):
 		filePath := verifyPath[:len(verifyPath)-len(rnsutil.SigExt)-1]
@@ -366,7 +403,7 @@ func doVerify(ident *identity.Identity, identityArg, verifyPath string, showMeta
 			fmt.Fprintln(os.Stderr, errMsg(os.Stderr, fmt.Sprintf("Invalid signature %s for file %s", verifyPath, filePath)))
 			return 10
 		}
-		fmt.Fprintf(os.Stdout, "%s, the file %s was signed by %s\n", okMsg(os.Stdout, "Signature is valid"), filePath, res.Signer.GetHexHash())
+		_, _ = fmt.Fprintf(os.Stdout, "%s, the file %s was signed by %s\n", okMsg(os.Stdout, "Signature is valid"), filePath, res.Signer.GetHexHash())
 		return 0
 	default:
 		rsgPath := verifyPath + "." + rnsutil.SigExt
@@ -384,7 +421,7 @@ func doVerify(ident *identity.Identity, identityArg, verifyPath string, showMeta
 			fmt.Fprintln(os.Stderr, errMsg(os.Stderr, fmt.Sprintf("Invalid signature %s for file %s", rsgPath, verifyPath)))
 			return 10
 		}
-		fmt.Fprintf(os.Stdout, "%s, the file %s was signed by %s\n", okMsg(os.Stdout, "Signature is valid"), verifyPath, res.Signer.GetHexHash())
+		_, _ = fmt.Fprintf(os.Stdout, "%s, the file %s was signed by %s\n", okMsg(os.Stdout, "Signature is valid"), verifyPath, res.Signer.GetHexHash())
 		return 0
 	}
 }
@@ -407,7 +444,7 @@ func doEncrypt(ident *identity.Identity, encryptPath, writeOut string, force boo
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 254
 	}
-	fmt.Fprintln(os.Stdout, okMsg(os.Stdout, fmt.Sprintf("File %s encrypted for %s to %s", encryptPath, ident.GetHexHash(), outPath)))
+	_, _ = fmt.Fprintln(os.Stdout, okMsg(os.Stdout, fmt.Sprintf("File %s encrypted for %s to %s", encryptPath, ident.GetHexHash(), outPath)))
 	return 0
 }
 
@@ -433,7 +470,7 @@ func doDecrypt(ident *identity.Identity, decryptPath, writeOut string, force boo
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 12
 	}
-	fmt.Fprintln(os.Stdout, okMsg(os.Stdout, fmt.Sprintf("File %s decrypted to %s", decryptPath, outPath)))
+	_, _ = fmt.Fprintln(os.Stdout, okMsg(os.Stdout, fmt.Sprintf("File %s decrypted to %s", decryptPath, outPath)))
 	return 0
 }
 
@@ -523,18 +560,33 @@ func bytesTrim(b []byte) []byte {
 	return []byte(strings.TrimSpace(string(b)))
 }
 
-func printIdentity(id *identity.Identity, showPriv bool, enc rnsutil.Encoding) {
-	fmt.Fprintf(os.Stdout, "%s : %s\n", infoMsg(os.Stdout, "Identity hash"), id.GetHexHash())
-	fmt.Fprintf(os.Stdout, "%s : %s\n", infoMsg(os.Stdout, "Public key   "), rnsutil.EncodeBytes(id.GetPublicKey(), enc))
+func printIdentity(w io.Writer, id *identity.Identity, showPriv bool, enc rnsutil.Encoding, jsonOut bool) {
+	if jsonOut {
+		out := map[string]string{
+			"identity":   id.GetHexHash(),
+			"public_key": hex.EncodeToString(id.GetPublicKey()),
+		}
+		if showPriv {
+			priv, err := id.GetPrivateKey()
+			if err == nil {
+				out["private_key"] = hex.EncodeToString(priv)
+				securemem.WipeBytes(priv)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "%s : %s\n", infoMsg(w, "Identity hash"), id.GetHexHash())
+	_, _ = fmt.Fprintf(w, "%s : %s\n", infoMsg(w, "Public key   "), rnsutil.EncodeBytes(id.GetPublicKey(), enc))
 	if !showPriv {
 		return
 	}
 	priv, err := id.GetPrivateKey()
 	if err != nil {
-		fmt.Fprintf(os.Stdout, "%s : unavailable (%v)\n", warnMsg(os.Stdout, "Private key  "), err)
+		_, _ = fmt.Fprintf(w, "%s : unavailable (%v)\n", warnMsg(w, "Private key  "), err)
 		return
 	}
-	fmt.Fprintf(os.Stdout, "%s : %s\n", infoMsg(os.Stdout, "Private key  "), rnsutil.EncodeBytes(priv, enc))
+	_, _ = fmt.Fprintf(w, "%s : %s\n", infoMsg(w, "Private key  "), rnsutil.EncodeBytes(priv, enc))
 }
 
 func writeOutput(path string, data []byte, force bool) error {
@@ -549,6 +601,40 @@ func writeOutput(path string, data []byte, force bool) error {
 		}
 	}
 	return rnsutil.WriteFileAtomic(path, data)
+}
+
+func newPassphraseFor(path string) ([]byte, error) {
+	if p := os.Getenv(store.NewPassphraseEnv); p != "" {
+		if len(p) < 8 {
+			return nil, fmt.Errorf("passphrase too short (minimum 8 characters)")
+		}
+		return []byte(p), nil
+	}
+	if p := os.Getenv(store.PassphraseEnv); p != "" {
+		if len(p) < 8 {
+			return nil, fmt.Errorf("passphrase too short (minimum 8 characters)")
+		}
+		return []byte(p), nil
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return nil, fmt.Errorf("passphrase required: set %s or run on a terminal", store.PassphraseEnv)
+	}
+	return store.PromptNewPassphrase(path)
+}
+
+func doRekey(path string) error {
+	// ResolvePassphrase covers env, fd, wrap backends, and terminal prompt.
+	oldPass, err := store.ResolvePassphrase(path)
+	if err != nil {
+		return err
+	}
+	defer securemem.WipeBytes(oldPass)
+	newPass, err := newPassphraseFor(path)
+	if err != nil {
+		return err
+	}
+	defer securemem.WipeBytes(newPass)
+	return store.RekeyEncryptedFile(path, oldPass, newPass)
 }
 
 func expand(path string) string {

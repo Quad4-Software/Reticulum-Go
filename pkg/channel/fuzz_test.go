@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package channel
@@ -7,13 +7,13 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
-// FuzzHandleInboundEnvelopeExploratory checks wire length consistency. On success
+// FuzzHandleInboundEnvelope checks wire length consistency. On success
 // the declared body length must fit the buffer and GenericMessage payload
 // length must equal that declaration.
-func FuzzHandleInboundEnvelopeExploratory(f *testing.F) {
+func FuzzHandleInboundEnvelope(f *testing.F) {
 	if raw, err := packEnvelope(1, 0, []byte("abcd")); err == nil {
 		f.Add(raw)
 	}

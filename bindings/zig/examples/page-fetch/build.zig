@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 const std = @import("std");
@@ -13,7 +13,11 @@ pub fn build(b: *std.Build) void {
     });
     const rns_mod = rns_dep.module("rns");
 
-    const librns_dir = b.pathFromRoot("../../../../bin");
+    const librns_dir = b.pathResolve(&.{
+        b.root.root_dir.path orelse ".",
+        b.root.sub_path,
+        "../../../../bin",
+    });
 
     const exe = b.addExecutable(.{
         .name = "zig-page-fetch",
@@ -35,7 +39,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.setEnvironmentVariable("LD_LIBRARY_PATH", librns_dir);
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run zig-page-fetch");
     run_step.dependOn(&run_cmd.step);
 }

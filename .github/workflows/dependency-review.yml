@@ -1,11 +1,23 @@
 # Pinned actions (bump tag and SHA together when upgrading):
-#   actions/checkout@v7.0.0                     9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-#   actions/dependency-review-action@v5.0.0     a1d282b36b6f3519aa1f3fc636f609c47dddb294
+#   actions/checkout@v7.0.1                     3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/dependency-review-action@v5.0.1     bbc44d14a204704ccc493733616cd1e93a0321ec
 #
 name: Dependency Review
 
 on:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Base ref to compare against
+        required: false
+        type: string
+        default: master
+      head_ref:
+        description: Head ref to review (defaults to the ref this run is dispatched on)
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: dependency-review-${{ github.event.pull_request.number || github.ref }}
@@ -13,18 +25,44 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: read # reads the PR diff for dependency changes
+
+env:
+  # harden-runner egress allowlist (block mode). One union list covers
+  # every job in this workflow.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
 
 jobs:
   dependency-review:
+    if: github.server_url == 'https://github.com'
     name: Review dependency changes
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Dependency review
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+          base-ref: ${{ inputs.base_ref }}
+          head-ref: ${{ inputs.head_ref || github.sha }}

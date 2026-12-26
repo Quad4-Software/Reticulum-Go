@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package sandbox
@@ -8,6 +8,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/term"
 )
 
 var (
@@ -31,5 +33,6 @@ func warnSoftUnavailable(mechanism, reason string) {
 	}
 	lastWarn[mechanism] = now
 	warnMu.Unlock()
-	_, _ = fmt.Fprintf(os.Stdout, "WARNING: sandbox soft-unavailable mechanism=%s reason=%s\n", mechanism, reason)
+	_, _ = fmt.Fprintf(os.Stdout, "%s sandbox soft-unavailable mechanism=%s reason=%s\n",
+		term.YellowW(os.Stdout, "WARNING:"), mechanism, reason)
 }

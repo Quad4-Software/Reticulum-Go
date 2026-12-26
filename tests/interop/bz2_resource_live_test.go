@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live bz2 resource bomb checks over random directory.rns.recipes TCP peers.
@@ -15,13 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"quad4/bzip2/pkg/bzip2"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	rlink "quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/resource"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/libraries/bzip2/pkg/bzip2"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	rlink "git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func shufflePeers(peers []directoryPeer) []directoryPeer {
@@ -72,7 +71,9 @@ func TestLiveDirectoryBz2ResourceBombRejection(t *testing.T) {
 	peers := shufflePeers(fetchOnlineClearnetTCPPeers(t, 24))
 	t.Logf("directory returned %d clearnet TCP peers (shuffled)", len(peers))
 
-	cfg := &common.ReticulumConfig{EnableTransport: true, ShareInstance: false}
+	cfg := interopPeerConfig()
+	cfg.EnableTransport = true
+	cfg.ShareInstance = false
 	tr := transport.NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 	if err := tr.InitializePathRequestHandler(); err != nil {

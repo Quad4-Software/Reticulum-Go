@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package discovery
@@ -7,10 +7,11 @@ import (
 	"crypto/sha256"
 	"sync"
 
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 const discoveryAnnounceCacheMax = 2048
@@ -105,8 +106,14 @@ func (h *interfaceAnnounceHandler) ReceivePathResponses() bool {
 	return false
 }
 
-func (h *interfaceAnnounceHandler) ReceivedAnnounce(_ []byte, announcedIdentity any, appData []byte, _ uint8) error {
+func (h *interfaceAnnounceHandler) ReceivedAnnounce(destHash []byte, announcedIdentity any, appData []byte, hops uint8) error {
 	if len(appData) <= 1 {
+		return nil
+	}
+	// RNS 1.6.0: ignore discovered interfaces whose announce already
+	// travelled more than PATHFINDER_M-1 hops.
+	if int(hops) > packet.PathfinderM-1 {
+		debug.Log(debug.DebugVerbose, "Ignored discovered interface with invalid hop count", "hops", hops)
 		return nil
 	}
 	body := appData[1:]
@@ -123,6 +130,7 @@ func (h *interfaceAnnounceHandler) ReceivedAnnounce(_ []byte, announcedIdentity 
 	if cached, ok := h.validCache[fullHash]; ok {
 		info := cached
 		attachRemoteIdentity(info, remoteHash)
+		info.Hops = hops
 		cb := h.onDiscovered
 		drop := discoveryInfoBlackholed(info, h.isBlackholed)
 		h.mu.Unlock()
@@ -158,6 +166,7 @@ func (h *interfaceAnnounceHandler) ReceivedAnnounce(_ []byte, announcedIdentity 
 		return nil
 	}
 	attachRemoteIdentity(info, remoteHash)
+	info.Hops = hops
 	h.rememberValidLocked(fullHash, info)
 	cb := h.onDiscovered
 	drop := discoveryInfoBlackholed(info, h.isBlackholed)

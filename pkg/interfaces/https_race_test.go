@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !js
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestHTTPSRaceStopSend(t *testing.T) {
@@ -28,7 +28,7 @@ func TestHTTPSRaceStopSend(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 	port = listenHTTPSPort(t, srv)
 
 	cli, err := NewHTTPSClientInterfaceWithRetries("https_race_cli", "127.0.0.1", port, true, 20, HTTPSClientOptions{

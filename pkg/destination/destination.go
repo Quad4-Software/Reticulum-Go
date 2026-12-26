@@ -1,27 +1,29 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package destination
 
 import (
+	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/securemem"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/storage"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/securemem"
 )
 
 // PacketCallback handles plaintext delivered to a destination.
@@ -95,8 +97,21 @@ type Destination struct {
 	defaultAppData []byte
 	mutex          sync.RWMutex
 
-	announceWindowStart time.Time
-	announceWindowCount int
+	// RNS 1.6.0 destination stamps (set_value / _link_cost / stamp fields).
+	targetValue float64
+	linkCost    float64
+	linkCostSet bool
+	stamp       []byte
+	stampValue  float64
+	stampGenMu  sync.Mutex
+
+	announceTimebase int64
+	timebaseDeferred bool
+	// timebaseGen invalidates a deferred retry when a backward clock step
+	// already emitted the one announce that step is allowed to send.
+	timebaseGen uint64
+
+	stampWarming atomic.Bool
 
 	requestHandlers map[string]*RequestHandler
 
@@ -109,7 +124,7 @@ type Destination struct {
 // New creates a Destination for appName and optional aspects.
 // Direction In requires a non-nil transport so inbound packets can register.
 func New(id *identity.Identity, direction byte, destType byte, appName string, transport Transport, aspects ...string) (*Destination, error) {
-	debug.Log(debug.DebugInfo, "Creating new destination", "app", appName, "type", destType, "direction", direction)
+	debug.Log(debug.DebugVerbose, "Creating new destination", "app", appName, "type", destType, "direction", direction)
 
 	if id == nil && destType != Plain {
 		debug.Log(debug.DebugError, "Cannot create destination: identity is nil for non-Plain destination")
@@ -122,6 +137,9 @@ func New(id *identity.Identity, direction byte, destType byte, appName string, t
 		return nil, common.ErrDestTransportRequiredForIn
 	}
 
+	// accept_link_requests defaults to True in Python RNS Destination.__init__
+	// (RNS 1.5.x). The flag is enforced at link request dispatch, so
+	// destinations that must refuse links call AcceptsLinks(false).
 	d := &Destination{
 		identity:        id,
 		direction:       direction,
@@ -129,7 +147,7 @@ func New(id *identity.Identity, direction byte, destType byte, appName string, t
 		appName:         appName,
 		aspects:         aspects,
 		transport:       transport,
-		acceptsLinks:    false,
+		acceptsLinks:    true,
 		proofStrategy:   ProveNone,
 		ratchetCount:    RatchetCount,
 		ratchetInterval: RatchetInterval,
@@ -140,10 +158,13 @@ func New(id *identity.Identity, direction byte, destType byte, appName string, t
 	d.hashValue = d.calculateHash()
 	debug.Log(debug.DebugVerbose, "Created destination with hash", "hash", fmt.Sprintf("%x", d.hashValue))
 
+	// Load a persisted destination stamp (RNS 1.6.0) when stamping is on.
+	d.loadDestinationStamp(d.stampsSettingsLocked())
+
 	// Auto-register with transport if direction is In
 	if (direction & In) != 0 {
 		transport.RegisterDestination(d.hashValue, d)
-		debug.Log(debug.DebugInfo, "Destination auto-registered with transport", "hash", fmt.Sprintf("%x", d.hashValue))
+		debug.Log(debug.DebugVerbose, "Destination auto-registered with transport", "hash", fmt.Sprintf("%x", d.hashValue))
 	}
 
 	return d, nil
@@ -152,7 +173,7 @@ func New(id *identity.Identity, direction byte, destType byte, appName string, t
 // FromHash creates a destination from a known hash (e.g., from an announce).
 // This is used by clients to create destination objects for servers they've discovered.
 func FromHash(hash []byte, id *identity.Identity, destType byte, transport Transport) (*Destination, error) {
-	debug.Log(debug.DebugInfo, "Creating destination from hash", "hash", fmt.Sprintf("%x", hash))
+	debug.Log(debug.DebugVerbose, "Creating destination from hash", "hash", fmt.Sprintf("%x", hash))
 
 	if id == nil && destType != Plain {
 		debug.Log(debug.DebugError, "Cannot create destination: identity is nil for non-Plain destination")
@@ -165,7 +186,7 @@ func FromHash(hash []byte, id *identity.Identity, destType byte, transport Trans
 		destType:        destType,
 		hashValue:       hash,
 		transport:       transport,
-		acceptsLinks:    false,
+		acceptsLinks:    true,
 		proofStrategy:   ProveNone,
 		ratchetCount:    RatchetCount,
 		ratchetInterval: RatchetInterval,
@@ -182,17 +203,7 @@ func (d *Destination) calculateHash() []byte {
 
 // ExpandAppName builds the dotted destination name used in hashing.
 func ExpandAppName(appName string, aspects ...string) string {
-	if len(aspects) == 0 {
-		return appName
-	}
-	var name strings.Builder
-	name.Grow(len(appName) + len(aspects)*8)
-	name.WriteString(appName)
-	for _, aspect := range aspects {
-		name.WriteByte('.')
-		name.WriteString(aspect)
-	}
-	return name.String()
+	return identity.ExpandAppName(appName, aspects...)
 }
 
 // ValidateNameParts rejects dots in app names and aspects, matching Python
@@ -214,61 +225,75 @@ func ValidateNameParts(appName string, aspects ...string) error {
 
 // ParseName splits a dotted destination name into app name and aspects.
 func ParseName(full string) (appName string, aspects []string, err error) {
-	full = strings.TrimSpace(full)
-	if full == "" {
-		return "", nil, errors.New("empty destination name")
-	}
-	parts := strings.Split(full, ".")
-	if len(parts) < 1 || parts[0] == "" {
-		return "", nil, errors.New("invalid destination name")
-	}
-	if len(parts) == 1 {
-		return parts[0], nil, nil
-	}
-	return parts[0], parts[1:], nil
+	return identity.ParseDestinationName(full)
 }
 
 // Hash computes a 16-byte destination hash from identity and app name aspects.
 func Hash(id *identity.Identity, appName string, aspects ...string) []byte {
-	var idHash []byte
-	if id != nil {
-		idHash = identity.TruncatedHash(id.GetPublicKey())
-	}
-	return HashFromIdentityHash(idHash, appName, aspects...)
+	return identity.DestinationHash(id, appName, aspects...)
 }
 
 // HashFromIdentityHash computes a destination hash from a 16-byte identity
 // hash and app name aspects. Python Destination.hash accepts either an
 // Identity or a truncated identity hash.
 func HashFromIdentityHash(identityHash []byte, appName string, aspects ...string) []byte {
-	nameHashFull := sha256.Sum256([]byte(ExpandAppName(appName, aspects...)))
-	nameHash10 := nameHashFull[:10]
-
-	var combined [26]byte
-	n := copy(combined[:], nameHash10)
-	if len(identityHash) > 0 {
-		n += copy(combined[n:], identityHash)
-	}
-	finalHashFull := sha256.Sum256(combined[:n])
-	out := make([]byte, 16)
-	copy(out, finalHashFull[:16])
-	return out
+	return identity.HashFromIdentityHash(identityHash, appName, aspects...)
 }
 
 // HashFromNameAndIdentity hashes a dotted name such as
 // rnstransport.remote.management with a truncated identity hash, matching
 // Python Destination.hash_from_name_and_identity.
 func HashFromNameAndIdentity(fullName string, identityHash []byte) []byte {
-	app, aspects, err := ParseName(fullName)
-	if err != nil {
-		return HashFromIdentityHash(identityHash, fullName)
-	}
-	return HashFromIdentityHash(identityHash, app, aspects...)
+	return identity.HashFromNameAndIdentity(fullName, identityHash)
 }
 
 // ExpandName returns appName joined with aspects using dots.
 func (d *Destination) ExpandName() string {
 	return ExpandAppName(d.appName, d.aspects...)
+}
+
+// sameSecondAnnounce defers or drops a non-path-response announce that
+// would reuse the unix second already written into the last random hash.
+// Caller holds d.mutex. On a defer or a drop the mutex is released and
+// the caller returns nil. One timer retries the deferred announce.
+func (d *Destination) sameSecondAnnounce(pathResponse bool, tag []byte, attached common.NetworkInterface) bool {
+	now := time.Now().Unix()
+	if !pathResponse && d.announceTimebase != 0 && now < d.announceTimebase && d.announceTimebase-now > announceTimebaseMaxSkew {
+		// The stored second is in the future. Drop any retry that was
+		// waiting on it and let this call emit once under the new clock.
+		d.timebaseGen++
+		d.timebaseDeferred = false
+		d.announceTimebase = 0
+		debug.Log(debug.DebugVerbose, "Announce timebase reset after backward clock step", "name", d.ExpandName())
+	}
+	if pathResponse || d.announceTimebase == 0 || now > d.announceTimebase {
+		return false
+	}
+	name := d.ExpandName()
+	if d.timebaseDeferred {
+		d.mutex.Unlock()
+		debug.Log(debug.DebugWarning, "Timebase-equivalent announce emission with already deferred announce attempted, dropping", "name", name)
+		return true
+	}
+	d.timebaseGen++
+	gen := d.timebaseGen
+	d.timebaseDeferred = true
+	tagCopy := append([]byte(nil), tag...)
+	d.mutex.Unlock()
+	debug.Log(debug.DebugVerbose, "Deferring timebase-equivalent announce", "name", name)
+	time.AfterFunc(announceTimebaseDefer, func() {
+		d.mutex.Lock()
+		if d.timebaseGen != gen {
+			d.mutex.Unlock()
+			return
+		}
+		d.timebaseDeferred = false
+		d.mutex.Unlock()
+		if err := d.Announce(false, tagCopy, attached); err != nil {
+			debug.Log(debug.DebugError, "Deferred announce failed", "error", err, "name", name)
+		}
+	})
+	return true
 }
 
 // Announce builds and sends an announce packet on registered interfaces.
@@ -277,32 +302,27 @@ func (d *Destination) ExpandName() string {
 // outbound path exists. Access-point interfaces are skipped on unattached
 // local origin, same as Python Transport.outbound.
 func (d *Destination) Announce(pathResponse bool, tag []byte, attachedInterface common.NetworkInterface) error {
+	// Build the signed packet under the lock, but send after releasing it:
+	// a wedged interface write must not stall every other destination op.
 	d.mutex.Lock()
-	defer d.mutex.Unlock()
 
 	debug.Log(debug.DebugVerbose, "Announcing destination", "name", d.ExpandName(), "path_response", pathResponse)
 
 	if d.destType != Single {
+		d.mutex.Unlock()
 		return errors.New("only SINGLE destination types can be announced")
 	}
 	if d.direction&In == 0 {
+		d.mutex.Unlock()
 		return common.ErrDestAnnounceRequiresIn
 	}
 
 	if d.transport == nil {
+		d.mutex.Unlock()
 		return common.ErrDestTransportNotSet
 	}
-
-	if !pathResponse {
-		now := time.Now()
-		if now.Sub(d.announceWindowStart) > announceBurstWindow {
-			d.announceWindowStart = now
-			d.announceWindowCount = 0
-		}
-		d.announceWindowCount++
-		if d.announceWindowCount > announceBurstMax {
-			return common.ErrDestAnnounceThrottled
-		}
+	if d.sameSecondAnnounce(pathResponse, tag, attachedInterface) {
+		return nil
 	}
 
 	appData := d.defaultAppData
@@ -310,6 +330,7 @@ func (d *Destination) Announce(pathResponse bool, tag []byte, attachedInterface 
 	var ratchetPub []byte
 	if d.ratchetsEnabled {
 		if err := d.rotateRatchetsLocked(); err != nil {
+			d.mutex.Unlock()
 			return err
 		}
 		ratchetPub = d.currentRatchetPublicLocked()
@@ -318,26 +339,63 @@ func (d *Destination) Announce(pathResponse bool, tag []byte, attachedInterface 
 		}
 	}
 
+	// RNS 1.6.0 destination stamps: when stamping is enabled and no stamp
+	// exists yet, defer emission to the background stamper so Announce()
+	// does not block on generation.
+	settings := d.stampsSettingsLocked()
+	var announceStamp []byte
+	var announceLRCost float64
+	if settings.StampDestinations {
+		if len(d.stamp) == 0 {
+			d.mutex.Unlock()
+			// tag can alias a pooled inbound packet buffer that is recycled
+			// once the packet job completes. The deferred emit needs its own
+			// copy.
+			if enqueueStampedAnnounce(stampJob{dest: d, pathResponse: pathResponse, tag: append([]byte(nil), tag...), attachedIface: attachedInterface}) {
+				return nil
+			}
+			// Stamper queue full: fall through to inline generation.
+			d.mutex.Lock()
+		}
+		d.mutex.Unlock()
+		ok := d.awaitStamp(context.Background(), settings)
+		d.mutex.Lock()
+		if !ok {
+			d.mutex.Unlock()
+			return errors.New("could not generate destination stamp, announce emission cancelled")
+		}
+		announceStamp = append([]byte(nil), d.stamp...)
+		announceLRCost = d.getLinkCostLocked(settings)
+	}
+
 	// Create announce packet using announce package
 	announceObj, err := announce.New(d.identity, d.hashValue, d.ExpandName(), appData, pathResponse, d.transport.GetConfig())
 	if err != nil {
+		d.mutex.Unlock()
 		return fmt.Errorf("failed to create announce: %w", err)
 	}
 	announceObj.SetRatchetPublic(ratchetPub)
+	if len(announceStamp) > 0 {
+		announceObj.SetStamp(announceStamp, announceLRCost)
+	}
 
 	packet, err := announceObj.GetPacket()
 	if err != nil {
+		d.mutex.Unlock()
 		return fmt.Errorf("failed to create announce packet: %w", err)
 	}
+	d.announceTimebase = time.Now().Unix()
+	transport := d.transport
+	d.mutex.Unlock()
 
 	if pathResponse && tag != nil {
-		debug.Log(debug.DebugInfo, "Sending path response announce", "tag", fmt.Sprintf("%x", tag))
+		debug.Log(debug.DebugVerbose, "Sending path response announce", "tag", fmt.Sprintf("%x", tag))
 	}
 
 	var lastErr error
 	sent := 0
 	if attachedInterface != nil {
-		if localAnnounceAllowed(attachedInterface, attachedInterface) {
+		if localAnnounceAllowed(attachedInterface, attachedInterface) && transportAllowsLocalIFAC(transport, attachedInterface) {
 			debug.Log(debug.DebugVerbose, "Sending announce to attached interface", "name", attachedInterface.GetName())
 			if err := attachedInterface.Send(packet, ""); err != nil {
 				debug.Log(debug.DebugError, "Failed to send announce on attached interface", "error", err)
@@ -345,11 +403,13 @@ func (d *Destination) Announce(pathResponse bool, tag []byte, attachedInterface 
 			} else {
 				sent++
 			}
+		} else if !transportAllowsLocalIFAC(transport, attachedInterface) {
+			debug.Log(debug.DebugVerbose, "ifac_only skipped announce on an interface without IFAC", "name", attachedInterface.GetName())
 		} else if !common.InterfaceAllowsOutgoing(attachedInterface) {
 			debug.Log(debug.DebugVerbose, "Skipping announce on receive-only attached interface", "name", attachedInterface.GetName())
 		}
 	} else {
-		interfaces := d.transport.GetInterfaces()
+		interfaces := transport.GetInterfaces()
 		if len(interfaces) == 0 {
 			return common.ErrDestAnnounceNoInterfaces
 		}
@@ -360,6 +420,10 @@ func (d *Destination) Announce(pathResponse bool, tag []byte, attachedInterface 
 				} else if iface != nil && iface.GetMode() == common.IFModeAccessPoint {
 					debug.Log(debug.DebugVerbose, "Skipping announce on access-point interface", "name", name)
 				}
+				continue
+			}
+			if !transportAllowsLocalIFAC(transport, iface) {
+				debug.Log(debug.DebugVerbose, "ifac_only skipped announce on an interface without IFAC", "name", name)
 				continue
 			}
 			debug.Log(debug.DebugVerbose, "Sending announce to interface", "name", name)
@@ -400,10 +464,24 @@ func localAnnounceAllowed(iface, attached common.NetworkInterface) bool {
 	return true
 }
 
+type localIFACGate interface {
+	AllowLocalIFACEgress(common.NetworkInterface) bool
+}
+
+func transportAllowsLocalIFAC(tr Transport, iface common.NetworkInterface) bool {
+	gate, ok := tr.(localIFACGate)
+	if !ok || gate == nil {
+		return true
+	}
+	return gate.AllowLocalIFACEgress(iface)
+}
+
 // AcceptsLinks marks whether this destination should accept incoming links.
 // AcceptsLinks(true) registers the destination with transport if one is set.
-// Direction In already auto-registers in New. AcceptsLinks(false) only clears
-// the flag and does not unregister from transport.
+// Direction In already auto-registers in New. AcceptsLinks(false) makes the
+// destination silently drop inbound link requests. It clears the flag only
+// and does not unregister the destination from transport, which also routes
+// inbound data packets.
 func (d *Destination) AcceptsLinks(accepts bool) {
 	d.mutex.Lock()
 	defer d.mutex.Unlock()
@@ -415,7 +493,7 @@ func (d *Destination) AcceptsLinks(accepts bool) {
 		return
 	}
 	if !accepts {
-		debug.Log(debug.DebugInfo, common.MsgDestAcceptsLinksFalseOnly)
+		debug.Log(debug.DebugWarning, common.MsgDestAcceptsLinksFalseOnly)
 	}
 }
 
@@ -432,11 +510,23 @@ func (d *Destination) GetLinkCallback() common.LinkEstablishedCallback {
 }
 
 func (d *Destination) HandleIncomingLinkRequest(pkt any, transport any, networkIface common.NetworkInterface) error {
-	debug.Log(debug.DebugInfo, "Handling incoming link request for destination", "hash", fmt.Sprintf("%x", d.GetHash()))
+	debug.Log(debug.DebugVerbose, "Handling incoming link request for destination", "hash", fmt.Sprintf("%x", d.GetHash()))
 
 	pktObj, ok := pkt.(*packet.Packet)
 	if !ok {
 		return errors.New("invalid packet type")
+	}
+
+	// Python RNS Destination.incoming_link_request drops the request when
+	// accept_link_requests is False. Drop silently like upstream rather than
+	// erroring, so a refused destination is not a per-packet error log source.
+	d.mutex.RLock()
+	accepts := d.acceptsLinks
+	d.mutex.RUnlock()
+	if !accepts {
+		debug.Log(debug.DebugVerbose, "Destination does not accept link requests. Dropping",
+			"hash", fmt.Sprintf("%x", d.GetHash()))
+		return nil
 	}
 
 	if incomingLinkHandler == nil {
@@ -475,13 +565,13 @@ func (d *Destination) Receive(pkt *packet.Packet, iface common.NetworkInterface)
 	d.mutex.RUnlock()
 
 	if callback == nil {
-		debug.Log(debug.DebugInfo, common.MsgDestNoPacketCallback, "hash", fmt.Sprintf("%x", d.GetHash()))
+		debug.Log(debug.DebugVerbose, common.MsgDestNoPacketCallback, "hash", fmt.Sprintf("%x", d.GetHash()))
 		return false
 	}
 
 	plaintext, err := d.Decrypt(pkt.Data)
 	if err != nil {
-		debug.Log(debug.DebugInfo, "Failed to decrypt packet data", "error", err)
+		debug.Log(debug.DebugWarning, "Failed to decrypt packet data", "error", err)
 		return false
 	}
 
@@ -634,10 +724,14 @@ func (d *Destination) EnableRatchets(path string) bool {
 	d.ratchetPath = path
 	d.latestRatchetTime = time.Time{} // Zero time to force rotation
 
-	// Load or initialize ratchets
+	// Load or initialize ratchets. A present but unreadable file means lost
+	// forward secrecy material, not a fresh start. Refusing to overwrite it
+	// keeps the corrupt file for recovery instead of wiping the keys.
 	if err := d.reloadRatchets(); err != nil {
 		debug.Log(debug.DebugError, "Failed to load ratchets", "error", err)
-		// Initialize empty ratchet list
+		if _, statErr := os.Stat(d.ratchetPath); statErr == nil {
+			return false
+		}
 		d.ratchets = make([]*securemem.Buf, 0)
 		if err := d.persistRatchets(); err != nil {
 			debug.Log(debug.DebugError, "Failed to create initial ratchet file", "error", err)
@@ -800,7 +894,7 @@ func (d *Destination) HandleRequest(path string, data []byte, requestID []byte, 
 	d.mutex.RUnlock()
 
 	if !exists {
-		debug.Log(debug.DebugInfo, common.MsgDestNoRequestHandler, "path", path)
+		debug.Log(debug.DebugVerbose, common.MsgDestNoRequestHandler, "path", path)
 		return []byte(">Not Found\n\nThe requested resource was not found.")
 	}
 
@@ -817,7 +911,7 @@ func (d *Destination) HandleRequest(path string, data []byte, requestID []byte, 
 		}
 	}
 	if !allowed {
-		debug.Log(debug.DebugInfo, "Request denied by allow mode", "path", path)
+		debug.Log(debug.DebugVerbose, "Request denied by allow mode", "path", path)
 		return []byte(">Not Found\n\nThe requested resource was not found.")
 	}
 
@@ -844,7 +938,7 @@ func (d *Destination) Encrypt(plaintext []byte) ([]byte, error) {
 	}
 
 	if d.identity == nil {
-		debug.Log(debug.DebugInfo, "Cannot encrypt: no identity available")
+		debug.Log(debug.DebugWarning, "Cannot encrypt: no identity available")
 		return nil, errors.New("no identity available for encryption")
 	}
 
@@ -872,7 +966,7 @@ func (d *Destination) Encrypt(plaintext []byte) ([]byte, error) {
 		debug.Log(debug.DebugVerbose, "Encrypting for group destination")
 		return cryptography.EncryptToken(key, plaintext)
 	default:
-		debug.Log(debug.DebugInfo, "Unsupported destination type for encryption", "destType", d.destType)
+		debug.Log(debug.DebugWarning, "Unsupported destination type for encryption", "destType", d.destType)
 		return nil, errors.New("unsupported destination type for encryption")
 	}
 }
@@ -911,7 +1005,7 @@ func (d *Destination) Decrypt(ciphertext []byte) ([]byte, error) {
 	plaintext, err := d.identity.Decrypt(ciphertext, ratchets, enforceRatchets, ratchetReceiver)
 	d.mutex.RUnlock()
 	if err != nil {
-		debug.Log(debug.DebugError, "Decryption with ratchets failed, reloading ratchets from storage and retrying", "error", err)
+		debug.Log(debug.DebugWarning, "Decryption with ratchets failed, reloading ratchets from storage and retrying", "error", err)
 		d.mutex.Lock()
 		reloadErr := d.reloadRatchets()
 		d.mutex.Unlock()
@@ -924,7 +1018,7 @@ func (d *Destination) Decrypt(ciphertext []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		debug.Log(debug.DebugInfo, "Decryption succeeded after ratchet reload")
+		debug.Log(debug.DebugVerbose, "Decryption succeeded after ratchet reload")
 	}
 
 	d.setLatestRatchetID(ratchetReceiver.LatestRatchetID)
@@ -963,14 +1057,17 @@ func (d *Destination) GetType() byte {
 
 func (d *Destination) GetHash() []byte {
 	d.mutex.RLock()
-	defer d.mutex.RUnlock()
-	if d.hashValue == nil {
+	if d.hashValue != nil {
+		h := d.hashValue
 		d.mutex.RUnlock()
-		d.mutex.Lock()
-		defer d.mutex.Unlock()
-		if d.hashValue == nil {
-			d.hashValue = d.calculateHash()
-		}
+		return h
+	}
+	d.mutex.RUnlock()
+
+	d.mutex.Lock()
+	defer d.mutex.Unlock()
+	if d.hashValue == nil {
+		d.hashValue = d.calculateHash()
 	}
 	return d.hashValue
 }
@@ -1024,34 +1121,10 @@ func (d *Destination) persistRatchets() error {
 		return fmt.Errorf("failed to pack ratchet data: %w", err)
 	}
 
-	// Write to temporary file first, then rename (atomic operation)
-	tempPath := d.ratchetPath + ".tmp"
-	file, err := os.Create(tempPath) // #nosec G304
-	if err != nil {
-		return fmt.Errorf("failed to create temp ratchet file: %w", err)
-	}
-
-	if _, err := file.Write(finalData); err != nil {
-		// #nosec G104 - Error already being handled, cleanup errors are non-critical
-		file.Close()
-		// #nosec G104 - Error already being handled, cleanup errors are non-critical
-		os.Remove(tempPath)
-		return fmt.Errorf("failed to write ratchet data: %w", err)
-	}
-	// #nosec G104 - File is being closed after successful write, error is non-critical
-	file.Close()
-
-	// Remove old file if exists
-	if _, err := os.Stat(d.ratchetPath); err == nil {
-		// #nosec G104 - Removing old file, error is non-critical if it doesn't exist
-		os.Remove(d.ratchetPath)
-	}
-
-	// Atomic rename
-	if err := os.Rename(tempPath, d.ratchetPath); err != nil {
-		// #nosec G104 - Error already being handled, cleanup errors are non-critical
-		os.Remove(tempPath)
-		return fmt.Errorf("failed to rename ratchet file: %w", err)
+	// Atomic write at 0600: ratchets are private X25519 keys and os.Create
+	// would leave them world-readable under a typical umask.
+	if err := storage.AtomicWriteFile(d.ratchetPath, finalData, 0o600); err != nil {
+		return fmt.Errorf("failed to write ratchet file: %w", err)
 	}
 
 	debug.Log(debug.DebugPackets, "Ratchets persisted successfully")
@@ -1070,7 +1143,7 @@ func (d *Destination) reloadRatchets() error {
 	}
 
 	if _, err := os.Stat(d.ratchetPath); os.IsNotExist(err) {
-		debug.Log(debug.DebugInfo, "No existing ratchet data found, initializing new ratchet file")
+		debug.Log(debug.DebugVerbose, "No existing ratchet data found, initializing new ratchet file")
 		d.ratchets = make([]*securemem.Buf, 0)
 		return nil
 	}
@@ -1079,7 +1152,7 @@ func (d *Destination) reloadRatchets() error {
 	if err != nil {
 		return fmt.Errorf("failed to open ratchet file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	// Read all data
 	fileData, err := io.ReadAll(file)
@@ -1131,7 +1204,7 @@ func (d *Destination) reloadRatchets() error {
 		d.ratchets = append(d.ratchets, buf)
 	}
 
-	debug.Log(debug.DebugInfo, "Ratchets reloaded successfully", "count", len(d.ratchets))
+	debug.Log(debug.DebugVerbose, "Ratchets reloaded successfully", "count", len(d.ratchets))
 	return nil
 }
 
@@ -1152,7 +1225,7 @@ func (d *Destination) rotateRatchetsLocked() error {
 		return nil
 	}
 
-	debug.Log(debug.DebugInfo, "Rotating ratchets", "destination", d.ExpandName())
+	debug.Log(debug.DebugVerbose, "Rotating ratchets", "destination", d.ExpandName())
 
 	newRatchet := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, newRatchet); err != nil {
@@ -1185,7 +1258,7 @@ func (d *Destination) rotateRatchetsLocked() error {
 		return err
 	}
 
-	debug.Log(debug.DebugInfo, "Ratchet rotation completed", "total_ratchets", len(d.ratchets))
+	debug.Log(debug.DebugVerbose, "Ratchet rotation completed", "total_ratchets", len(d.ratchets))
 	return nil
 }
 

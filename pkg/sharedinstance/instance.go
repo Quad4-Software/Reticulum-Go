@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"strings"
 
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // Mode describes how this process participates in the shared instance.
@@ -39,13 +39,18 @@ type Hooks struct {
 	UnregisterInterface func(name string)
 	HandleInterface     func(iface common.NetworkInterface)
 	OnClientAttach      func()
+	// ManageInterface serves the "manage" RPC path (attach_interface,
+	// detach_interface, reload_interface) when this instance owns the
+	// network interfaces (RNS 1.5.5). Returns true, false, or nil.
+	ManageInterface func(action, name string) any
 }
 
 // Attach starts or joins a shared local instance when share_instance is
 // enabled.
 //
-// With an explicit shared_instance_type it binds as server first, then falls
-// back to client (Python behavior).
+// With an explicit shared_instance_type it joins an existing listener on
+// that transport when present, then binds as server. It does not dial the
+// other transport. That scan is only for an unset type.
 //
 // When the type is unset it matches Python platform defaults (Unix on Linux,
 // TCP elsewhere). Before binding, it tries client dials on the primary then
@@ -85,16 +90,31 @@ func Attach(cfg *common.ReticulumConfig, tr *transport.Transport, hooks Hooks) (
 }
 
 func attachServerOrClient(cfg *common.ReticulumConfig, tr *transport.Transport, hooks Hooks, port int, socketPath string, useUnix bool) (*Instance, error) {
+	if inst, err := attachClient(cfg, tr, hooks, port, socketPath, useUnix); err == nil {
+		return inst, nil
+	}
+
 	inst := &Instance{}
 	spawn := func(client *interfaces.LocalClientInterface) {
 		if hooks.RegisterInterface == nil || hooks.HandleInterface == nil {
+			_ = client.Stop()
 			return
 		}
-		if err := hooks.RegisterInterface(client.GetName(), client); err != nil {
+		name := client.GetName()
+		if err := hooks.RegisterInterface(name, client); err != nil {
 			debug.Log(debug.DebugCritical, "Failed to register spawned local client", "error", err)
+			_ = client.Stop()
 			return
 		}
 		hooks.HandleInterface(client)
+		if hooks.UnregisterInterface != nil {
+			client.SetDisconnectHooks(func() {
+				hooks.UnregisterInterface(name)
+				if clients := client.ParentClients(); clients == nil || clients.Load() == 0 {
+					tr.PersistStateForClientDetach()
+				}
+			}, nil)
+		}
 	}
 
 	server, err := interfaces.NewLocalServerInterface(port, socketPath, useUnix, spawn, backbone.Get())
@@ -123,6 +143,7 @@ func attachServerOrClient(cfg *common.ReticulumConfig, tr *transport.Transport, 
 			_ = server.Stop()
 			return nil, err
 		}
+		rpc.SetManager(hooks.ManageInterface)
 		inst.RPC = rpc
 		debug.Log(debug.DebugInfo, "Started shared instance server", "port", port, "unix", useUnix)
 		return inst, nil

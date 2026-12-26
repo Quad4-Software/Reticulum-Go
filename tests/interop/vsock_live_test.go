@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live Go-Go VSOCK interface interop. Set RUN_LIVE_INTEROP=1.
@@ -18,8 +18,8 @@ import (
 
 	"github.com/mdlayher/vsock"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
 )
 
 func skipIfVSOCKUnavailable(t *testing.T) {
@@ -52,13 +52,13 @@ func TestLiveInteropVSOCKGoGoEcho(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Skipf("vsock listen failed: %v", err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
 	cli, err := interfaces.NewVSOCKClientInterfaceWithRetries("live_vsock_cli", vsock.Local, srv.Port(), true, -1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cli.Stop()
+	defer func() { _ = cli.Stop() }()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && !cli.IsOnline() {
@@ -98,13 +98,13 @@ func TestLiveInteropVSOCKBidirectional(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Skipf("vsock listen failed: %v", err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
 	cli, err := interfaces.NewVSOCKClientInterfaceWithRetries("live_vsock_bi_cli", vsock.Local, srv.Port(), true, -1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cli.Stop()
+	defer func() { _ = cli.Stop() }()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && !cli.IsOnline() {

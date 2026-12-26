@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import os
 import sys
 import tempfile
@@ -12,6 +13,9 @@ if _reticulum_path:
     sys.path.insert(0, os.path.abspath(_reticulum_path))
 
 import RNS
+RNS.Transport.DESTINATION_VALUE = float(os.environ.get("DEST_VALUE", "8"))
+RNS.Transport.DESTINATION_COST = float(os.environ.get("DEST_COST", "8"))
+
 
 INTEROP_APP = "interop_pygo"
 INTEROP_ASPECT = "linksvc"
@@ -111,6 +115,20 @@ def main() -> int:
             sys.stdout.flush()
             return None
 
+        if mode == "prove":
+            receipt = RNS.Packet(link, b"prove-me").send()
+            prove_deadline = time.time() + 15.0
+            while time.time() < prove_deadline:
+                if receipt is not None and receipt.status == RNS.PacketReceipt.DELIVERED:
+                    sys.stdout.write("PROVED\n")
+                    sys.stdout.flush()
+                    interop_events.emit("request_ok", detail="prove")
+                    return
+                time.sleep(0.05)
+            sys.stderr.write("receipt never reached DELIVERED\n")
+            sys.stderr.flush()
+            return
+
         if mode == "echo":
 
             def got(message, packet):
@@ -163,16 +181,29 @@ def main() -> int:
                 link,
                 auto_compress=auto_compress,
                 callback=on_res_concluded,
+                app_flag=os.environ.get("INTEROP_RESOURCE_APP_FLAG", "0") == "1",
             )
 
         elif mode == "request":
+            expect_size = int(os.environ.get("INTEROP_EXPECT_REPLY_SIZE", "0"))
+            expect_sha = os.environ.get("INTEROP_EXPECT_REPLY_SHA256", "").strip()
 
             def on_resp(receipt):
                 try:
-                    if receipt.response == b"PONG_FROM_GO":
+                    ok = False
+                    if expect_sha:
+                        ok = hashlib.sha256(receipt.response).hexdigest() == expect_sha
+                    elif expect_size > 0:
+                        ok = len(receipt.response) == expect_size
+                    else:
+                        ok = receipt.response == b"PONG_FROM_GO"
+                    if ok:
                         sys.stdout.write("REQUEST_OK\n")
                         sys.stdout.flush()
                         interop_events.emit("request_ok", detail="request")
+                    else:
+                        sys.stderr.write("request callback: response mismatch\n")
+                        sys.stderr.flush()
                 except Exception as exc:
                     interop_events.emit("fail", kind="request", detail=str(exc))
                     sys.stderr.write("request callback: " + str(exc) + "\n")
@@ -180,6 +211,13 @@ def main() -> int:
 
             path = os.environ.get("INTEROP_REQUEST_PATH", "interop_req_path")
             payload = os.environ.get("INTEROP_REQUEST_PAYLOAD", "ping").encode("utf-8")
+            payload_size = int(os.environ.get("INTEROP_REQUEST_PAYLOAD_SIZE", "0"))
+            if payload_size > 0:
+                payload = os.urandom(payload_size)
+                sys.stdout.write(
+                    "PAYLOAD_SHA256 " + hashlib.sha256(payload).hexdigest() + "\n"
+                )
+                sys.stdout.flush()
             link.request(path, payload, response_callback=on_resp)
 
         elif mode == "channel_send":
@@ -237,7 +275,25 @@ def main() -> int:
             sys.stderr.write("unknown INTEROP_LINK_CLIENT_MODE\n")
             return 1
 
-    RNS.Link(dest, on_link_established)
+    # A single lost LINKREQUEST or proof packet stalls the link until its
+    # establishment timeout, and the initiator never retransmits on its own.
+    # Retry the establishment so one dropped packet cannot burn the entire
+    # test budget.
+    link_deadline = time.time() + 60.0
+    while time.time() < link_deadline:
+        link = RNS.Link(dest, on_link_established)
+        attempt_deadline = min(time.time() + 15.0, link_deadline)
+        while time.time() < attempt_deadline:
+            if link.status in (RNS.Link.ACTIVE, RNS.Link.CLOSED):
+                break
+            time.sleep(0.05)
+        if link.status == RNS.Link.ACTIVE:
+            break
+        interop_events.emit("retry", detail="link establishment")
+        try:
+            link.teardown()
+        except Exception:
+            pass
 
     while True:
         time.sleep(60.0)

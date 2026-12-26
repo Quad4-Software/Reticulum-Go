@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 // Guarantee: invalid LINKIDENTIFY signature never sets remoteIdentity or fires identified callback.

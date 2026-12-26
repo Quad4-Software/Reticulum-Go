@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -13,10 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
 )
 
 const localReconnectWait = 8 * time.Second
@@ -28,15 +28,17 @@ type LocalSpawnHook func(client *LocalClientInterface)
 // Unix domain sockets with HDLC framing.
 type LocalServerInterface struct {
 	BaseInterface
-	listener   net.Listener
-	bindPort   int
-	socketPath string
-	useUnix    bool
-	hub        *backbone.Hub
-	clients    atomic.Int32
-	spawnHook  LocalSpawnHook
-	done       chan struct{}
-	stopOnce   sync.Once
+	listener    net.Listener
+	bindPort    int
+	socketPath  string
+	useUnix     bool
+	hub         *backbone.Hub
+	clients     atomic.Int32 // cumulative accepted count, used for unique client names
+	liveClients atomic.Int32
+	spawnHook   LocalSpawnHook
+	done        chan struct{}
+	stopOnce    sync.Once
+	listenerGen atomic.Uint64
 }
 
 // NewLocalServerInterface binds a shared-instance listener on 127.0.0.1:port
@@ -107,12 +109,14 @@ func (ls *LocalServerInterface) Start() error {
 	ls.Mutex.Lock()
 	ls.listener = ln
 	ls.Online = true
+	gen := ls.listenerGen.Add(1)
+	done := ls.done
 	ls.Mutex.Unlock()
 
 	if ls.hub != nil {
 		return ls.hub.RegisterListener(ln, ls.handleConnection)
 	}
-	go ls.acceptLoop()
+	go ls.acceptLoop(ln, done, gen)
 	return nil
 }
 
@@ -130,29 +134,33 @@ func (ls *LocalServerInterface) Stop() error {
 	return nil
 }
 
-func (ls *LocalServerInterface) acceptLoop() {
+// acceptLoop is bound to the listener, done channel, and generation captured
+// at Start. Re-reading the fields on a restart would let a stale loop adopt
+// the new listener alongside the fresh acceptor.
+func (ls *LocalServerInterface) acceptLoop(ln net.Listener, done <-chan struct{}, gen uint64) {
 	for {
-		ls.Mutex.RLock()
-		ln := ls.listener
-		done := ls.done
-		ls.Mutex.RUnlock()
-		if ln == nil {
-			return
-		}
 		select {
 		case <-done:
 			return
 		default:
+		}
+		if ls.listenerGen.Load() != gen {
+			return
 		}
 		conn, err := ln.Accept()
 		if err != nil {
 			ls.Mutex.RLock()
 			online := ls.Online
 			ls.Mutex.RUnlock()
-			if !online {
+			if !online || ls.listenerGen.Load() != gen {
 				return
 			}
 			debug.Log(debug.DebugError, "Local shared instance accept error", "error", err)
+			select {
+			case <-done:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
 			continue
 		}
 		d, release := protect.AdmitConn(ls.Name)
@@ -160,20 +168,41 @@ func (ls *LocalServerInterface) acceptLoop() {
 			_ = conn.Close()
 			continue
 		}
-		func(c net.Conn, rel func()) {
-			defer rel()
-			ls.handleConnection(c)
-		}(conn, release)
+		// The admission slot must outlive the connection: releasing here
+		// would report capacity while the client is still connected.
+		ls.handleConnection(&releaseConn{Conn: conn, release: release})
 	}
 }
 
-func (ls *LocalServerInterface) handleConnection(conn net.Conn) {
-	idx := int(ls.clients.Add(1))
-	name := conn.RemoteAddr().String()
+func localSpawnedClientName(conn net.Conn, ls *LocalServerInterface, idx int) string {
 	if tcpAddr, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
-		name = strconv.Itoa(tcpAddr.Port)
+		return strconv.Itoa(tcpAddr.Port)
 	}
-	_ = idx
+	if ls != nil && ls.useUnix {
+		path := ls.socketPath
+		if path == "" {
+			path = "default"
+		}
+		return fmt.Sprintf("%d@rns/%s", idx, path)
+	}
+	if conn.RemoteAddr() != nil {
+		if addr := conn.RemoteAddr().String(); addr != "" {
+			return addr
+		}
+	}
+	if ls != nil {
+		return fmt.Sprintf("client-%d", idx)
+	}
+	return "client"
+}
+
+func (ls *LocalServerInterface) handleConnection(conn net.Conn) {
+	// Allocate the client index atomically: reading clients.Load() for the
+	// name and adding later races with concurrent accepts and produces
+	// duplicate names.
+	idx := int(ls.clients.Add(1) - 1)
+	name := localSpawnedClientName(conn, ls, idx)
+	ls.liveClients.Add(1)
 	client := newLocalClientFromConn(name, conn, ls, true)
 	client.Out = ls.Out
 	client.In = ls.In
@@ -214,14 +243,17 @@ type LocalClientInterface struct {
 	parent          *LocalServerInterface
 	sharedInitiator bool
 	reconnecting    bool
+	liveReleased    atomic.Bool
 	done            chan struct{}
 	stopOnce        sync.Once
+	readerActive    atomic.Bool
 	targetPort      int
 	socketPath      string
 	useUnix         bool
 	hub             *backbone.Hub
 	onDisconnect    func()
 	onReconnect     func()
+	txMu            sync.Mutex
 	txFrame         []byte
 	readBuf         []byte
 }
@@ -275,6 +307,15 @@ func (lc *LocalClientInterface) IsSharedInstanceClient() bool {
 }
 
 // IsLocalClientInterface reports whether this interface is a local client
+// SpawnedParent returns the owning LocalServerInterface for counter
+// propagation (Python parent_interface). Nil for outbound clients.
+func (lc *LocalClientInterface) SpawnedParent() common.NetworkInterface {
+	if lc.parent != nil && !lc.sharedInitiator {
+		return lc.parent
+	}
+	return nil
+}
+
 // spawned by a shared-instance server (i.e. it has a parent server).
 func (lc *LocalClientInterface) IsLocalClientInterface() bool {
 	return lc.parent != nil
@@ -294,11 +335,21 @@ func (lc *LocalClientInterface) String() string {
 }
 
 func (lc *LocalClientInterface) Start() error {
+	lc.Mutex.Lock()
+	select {
+	case <-lc.done:
+		lc.done = make(chan struct{})
+		lc.stopOnce = sync.Once{}
+	default:
+	}
+	lc.Mutex.Unlock()
 	if lc.conn != nil {
 		if lc.hub != nil {
 			return lc.attachToHub(lc.hub)
 		}
-		go lc.readLoop()
+		if lc.readerActive.CompareAndSwap(false, true) {
+			go lc.readLoop()
+		}
 		return nil
 	}
 	if err := lc.connect(); err != nil {
@@ -307,7 +358,9 @@ func (lc *LocalClientInterface) Start() error {
 	if lc.hub != nil {
 		return lc.attachToHub(lc.hub)
 	}
-	go lc.readLoop()
+	if lc.readerActive.CompareAndSwap(false, true) {
+		go lc.readLoop()
+	}
 	return nil
 }
 
@@ -390,9 +443,14 @@ func (lc *LocalClientInterface) ProcessOutgoing(data []byte) error {
 		stream.QueueSend(data)
 		return nil
 	}
+	// The scratch frame is shared across sends, and HDLC frames must not
+	// interleave on the connection either. Serialize only this non-hub path;
+	// hub streams already queue writes themselves.
+	lc.txMu.Lock()
 	frame := appendFrameHDLC(lc.txFrame[:0], data)
 	lc.txFrame = frame
 	_, err := conn.Write(frame)
+	lc.txMu.Unlock()
 	return err
 }
 
@@ -412,6 +470,7 @@ func (lc *LocalClientInterface) Send(data []byte, address string) error {
 }
 
 func (lc *LocalClientInterface) readLoop() {
+	defer lc.readerActive.Store(false)
 	lc.runHDLCLoop(func(frame []byte) {
 		lc.ProcessIncoming(frame)
 	})
@@ -444,6 +503,9 @@ func (lc *LocalClientInterface) runHDLCLoop(onFrame func([]byte)) {
 				lc.handleDisconnect()
 				return
 			}
+			if !pauseZeroRead(done) {
+				return
+			}
 			continue
 		}
 		decoder.feed(buffer[:n])
@@ -461,13 +523,22 @@ func (lc *LocalClientInterface) handleDisconnect() {
 		_ = lc.conn.Close()
 		lc.conn = nil
 	}
+	spawned := lc.parent != nil && !lc.sharedInitiator
 	lc.Mutex.Unlock()
+	if spawned {
+		if lc.liveReleased.CompareAndSwap(false, true) {
+			lc.parent.liveClients.Add(-1)
+		}
+		if lc.onDisconnect != nil {
+			lc.onDisconnect()
+		}
+		return
+	}
 	if lc.sharedInitiator && lc.Enabled && !lc.Detached {
 		if lc.onDisconnect != nil {
 			lc.onDisconnect()
 		}
 		go lc.reconnect()
-		return
 	}
 }
 
@@ -494,7 +565,10 @@ func (lc *LocalClientInterface) reconnect() {
 			}
 			return
 		}
-		lc.readLoop()
+		if lc.readerActive.CompareAndSwap(false, true) {
+			lc.readLoop()
+			lc.readerActive.Store(false)
+		}
 		return
 	}
 }
@@ -524,5 +598,27 @@ func (lc *LocalClientInterface) ParentClients() *atomic.Int32 {
 	if lc.parent == nil {
 		return nil
 	}
-	return &lc.parent.clients
+	return &lc.parent.liveClients
+}
+
+// Clients reports the number of currently connected spawned clients.
+func (ls *LocalServerInterface) Clients() int {
+	if ls == nil {
+		return 0
+	}
+	return int(ls.liveClients.Load())
+}
+
+// releaseConn returns the admission slot when the connection closes, so
+// protect accounting tracks live clients rather than accept attempts.
+type releaseConn struct {
+	net.Conn
+	release func()
+	once    sync.Once
+}
+
+func (c *releaseConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
 }

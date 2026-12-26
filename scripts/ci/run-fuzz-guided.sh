@@ -35,6 +35,16 @@ merge_cover_profile() {
 	tail -n +2 "$src" >> "$dst"
 }
 
+# go test output is drowned in app logs, so tail -N alone loses the
+# "--- FAIL: TestName" lines. Name every failing test explicitly, plus
+# panic/race markers, before the generic tail.
+show_test_failures() {
+	log="$1"
+	echo "fuzz-guided: failing tests in $log" >&2
+	grep -E '^[[:space:]]*--- FAIL:' "$log" | sed 's/^[[:space:]]*//' | sort -u | tail -40 >&2 || true
+	grep -nE 'panic:|DATA RACE' "$log" | tail -20 >&2 || true
+}
+
 collect_unit_coverage() {
 	out="$1"
 	log="$2"
@@ -52,6 +62,7 @@ collect_unit_coverage() {
 
 echo "fuzz-guided: collecting unit-test coverage"
 if ! collect_unit_coverage "$UNIT_COVER" "$COVER_DIR/unit-before.log"; then
+	show_test_failures "$COVER_DIR/unit-before.log"
 	tail -80 "$COVER_DIR/unit-before.log" >&2
 	exit 1
 fi
@@ -87,19 +98,19 @@ run_fuzz ./pkg/transport FuzzDecodePathTableEntries "$(fuzz_time_for transport 2
 run_fuzz ./pkg/transport FuzzShouldUpdateAnnouncePath "$(fuzz_time_for transport 15s)"
 run_fuzz ./pkg/transport FuzzHandlePathRequest "$(fuzz_time_for transport 15s)"
 run_fuzz ./pkg/transport FuzzProcessPathRequest "$(fuzz_time_for transport 15s)"
-run_fuzz ./pkg/transport FuzzParsePathRequestWireExploratory "$(fuzz_time_for transport 10s)"
+run_fuzz ./pkg/transport FuzzParsePathRequestWire "$(fuzz_time_for transport 10s)"
 run_fuzz ./pkg/identity FuzzDecodeKnownDestinations "$(fuzz_time_for identity 25s)"
 run_fuzz ./pkg/identity FuzzIdentitySignVerify "$(fuzz_time_for identity 15s)"
 run_fuzz ./pkg/link FuzzLinkHandleData "$(fuzz_time_for link 20s)"
 run_fuzz ./pkg/link FuzzLinkHandleInbound "$(fuzz_time_for link 15s)"
-run_fuzz ./pkg/link FuzzSelectRequestedPartIndexesExploratory "$(fuzz_time_for link 10s)"
-run_fuzz ./pkg/link FuzzSplitResourceMetadataExploratory "$(fuzz_time_for link 10s)"
+run_fuzz ./pkg/link FuzzSelectRequestedPartIndexes "$(fuzz_time_for link 10s)"
+run_fuzz ./pkg/link FuzzSplitResourceMetadata "$(fuzz_time_for link 10s)"
 run_fuzz ./pkg/announce FuzzHandleAnnounce "$(fuzz_time_for announce 15s)"
 run_fuzz ./pkg/destination FuzzParseName "$(fuzz_time_for destination 10s)"
 run_fuzz ./pkg/resource FuzzUnpackResourceAdvertisement "$(fuzz_time_for resource 15s)"
-run_fuzz ./pkg/resource FuzzPrepareOutboundForLinkLayoutExploratory "$(fuzz_time_for resource 15s)"
-run_fuzz ./pkg/cryptography FuzzRemovePKCS7PaddingExploratory "$(fuzz_time_for cryptography 10s)"
-run_fuzz ./pkg/pageserver FuzzParseNodeStatusAppDataExploratory "$(fuzz_time_for pageserver 10s)"
+run_fuzz ./pkg/resource FuzzPrepareOutboundForLinkLayout "$(fuzz_time_for resource 15s)"
+run_fuzz ./pkg/cryptography FuzzRemovePKCS7Padding "$(fuzz_time_for cryptography 10s)"
+run_fuzz ./pkg/pageserver FuzzParseNodeStatusAppData "$(fuzz_time_for pageserver 10s)"
 run_fuzz ./pkg/ifac FuzzUnmask "$(fuzz_time_for ifac 15s)"
 run_fuzz ./pkg/ifac FuzzMaskRoundTrip "$(fuzz_time_for ifac 15s)"
 run_fuzz ./pkg/backbone FuzzHDLCDecoderFeed "$(fuzz_time_for backbone 15s)"
@@ -107,8 +118,8 @@ run_fuzz ./pkg/discovery FuzzDecodeAppData "$(fuzz_time_for discovery 10s)"
 run_fuzz ./pkg/discovery FuzzEncodeDecodeInfoRoundTrip "$(fuzz_time_for discovery 10s)"
 run_fuzz ./pkg/discovery FuzzStampValid "$(fuzz_time_for discovery 5s)"
 run_fuzz ./pkg/blackhole FuzzDecodeBlackholeMap "$(fuzz_time_for blackhole 10s)"
-run_fuzz ./pkg/buffer FuzzHandleMessageEOFExploratory "$(fuzz_time_for buffer 10s)"
-run_fuzz ./pkg/channel FuzzHandleInboundEnvelopeExploratory "$(fuzz_time_for channel 10s)"
+run_fuzz ./pkg/buffer FuzzHandleMessageEOF "$(fuzz_time_for buffer 10s)"
+run_fuzz ./pkg/channel FuzzHandleInboundEnvelope "$(fuzz_time_for channel 10s)"
 run_fuzz ./pkg/channel FuzzPackHandleInboundRoundTrip "$(fuzz_time_for channel 10s)"
 run_fuzz ./pkg/interfaces FuzzKISSStreamDecoderRoundTrip "$(fuzz_time_for interfaces 10s)"
 run_fuzz ./pkg/protect FuzzParseMode "$(fuzz_time_for protect 10s)"
@@ -121,6 +132,7 @@ run_fuzz ./pkg/librns FuzzValidatePath "$(fuzz_time_for librns 5s)"
 
 echo "fuzz-guided: rechecking unit coverage"
 if ! collect_unit_coverage "$UNIT_AFTER" "$COVER_DIR/unit-after.log"; then
+	show_test_failures "$COVER_DIR/unit-after.log"
 	tail -80 "$COVER_DIR/unit-after.log" >&2
 	exit 1
 fi

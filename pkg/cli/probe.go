@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
@@ -11,9 +11,9 @@ import (
 	"fmt"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
 )
 
 func RunProbe(args []string, opt ...Options) int {
@@ -21,49 +21,57 @@ func RunProbe(args []string, opt ...Options) int {
 	fs := flag.NewFlagSet("rgoprobe", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	configDir := fs.String("config", "", "path to config directory")
+	configDir := fs.String("config", "", "path to config file or directory")
 	size := fs.Int("s", rnsutil.DefaultProbeSize, "probe payload size in bytes")
 	timeoutSec := fs.Float64("t", 0, "per-probe timeout in seconds (0 = adaptive path wait, first-hop based probe)")
 	waitSec := fs.Float64("w", 0, "delay between probes in seconds")
 	count := fs.Int("n", 1, "number of probes")
 	verbose := fs.Bool("v", false, "show next-hop details")
 	jsonOut := fs.Bool("json", false, "emit JSON results")
+	bindFlagUsage(fs, "rgoprobe - path probe tool",
+		"Sends probe packets to a destination and reports loss and RTT.",
+		[]helpLine{
+			{Cmd: "rgoprobe [flags] <full_name> <destination_hash_hex>"},
+			{Cmd: "reticulum-go probe [flags] <full_name> <destination_hash_hex>"},
+		},
+		"rgoprobe example.app probe <dest_hash>",
+	)
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseAll(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 2 {
-		fmt.Fprintln(stderr, "usage: rgoprobe [flags] <full_name> <destination_hash_hex>")
+		usageErr(stderr, "rgoprobe [flags] <full_name> <destination_hash_hex>")
 		return 2
 	}
 	fullName := fs.Arg(0)
 	if _, _, err := destination.ParseName(fullName); err != nil {
-		fmt.Fprintf(stderr, "name: %v\n", err)
+		diagErr(stderr, "name", err)
 		return 2
 	}
 
 	destHash, err := hex.DecodeString(fs.Arg(1))
 	if err != nil || len(destHash) != 16 {
-		fmt.Fprintln(stderr, "destination hash must be 32 hex characters (16 bytes)")
+		_, _ = fmt.Fprintln(stderr, "destination hash must be 32 hex characters (16 bytes)")
 		return 2
 	}
 
 	cfg, err := rnsutil.LoadConfigDir(*configDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "config: %v\n", err)
+		diagErr(stderr, "config", err)
 		return 1
 	}
 
 	n, err := node.New(cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "node: %v\n", err)
+		diagErr(stderr, "node", err)
 		return 1
 	}
 	if err := n.Start(); err != nil {
-		fmt.Fprintf(stderr, "start: %v\n", err)
+		diagErr(stderr, "start", err)
 		return 1
 	}
-	defer n.Stop()
+	defer func() { _ = n.Stop() }()
 
 	tr := n.Transport()
 	var pathTimeout time.Duration
@@ -75,9 +83,9 @@ func RunProbe(args []string, opt ...Options) int {
 
 	pathCtx, cancel := context.WithTimeout(context.Background(), pathTimeout)
 	defer cancel()
-	fmt.Fprintln(stdout, infoMsg(stdout, fmt.Sprintf("Path to %s requested", rnsutil.PrettyHex(destHash))))
+	_, _ = fmt.Fprintln(stdout, infoMsg(stdout, fmt.Sprintf("Path to %s requested", rnsutil.PrettyHex(destHash))))
 	if err := rnsutil.WaitPath(pathCtx, tr, destHash); err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", errMsg(stderr, "path request timed out"), err)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", errMsg(stderr, "path request timed out"), err)
 		report := rnsutil.DiagnoseReachability(tr, destHash)
 		_ = rnsutil.WriteReachReportHuman(stderr, report)
 		return 1
@@ -116,7 +124,7 @@ func RunProbe(args []string, opt ...Options) int {
 			}
 		}
 		if !*jsonOut {
-			fmt.Fprintf(stdout, "Sent probe %d (%d bytes) to %s%s\n", i+1, *size, rnsutil.PrettyHex(destHash), more)
+			_, _ = fmt.Fprintf(stdout, "Sent probe %d (%d bytes) to %s%s\n", i+1, *size, rnsutil.PrettyHex(destHash), more)
 		}
 		sent++
 
@@ -126,7 +134,7 @@ func RunProbe(args []string, opt ...Options) int {
 			if *jsonOut {
 				jsonResults = append(jsonResults, probeJSON{Index: i + 1, Error: err.Error()})
 			} else {
-				fmt.Fprintf(stderr, "%s: %v\n", errMsg(stderr, "probe failed"), err)
+				_, _ = fmt.Fprintf(stderr, "%s: %v\n", errMsg(stderr, "probe failed"), err)
 			}
 			continue
 		}
@@ -134,7 +142,7 @@ func RunProbe(args []string, opt ...Options) int {
 			if *jsonOut {
 				jsonResults = append(jsonResults, probeJSON{Index: i + 1, Delivered: false})
 			} else {
-				fmt.Fprintln(stdout, warnMsg(stdout, "Probe timed out"))
+				_, _ = fmt.Fprintln(stdout, warnMsg(stdout, "Probe timed out"))
 			}
 			continue
 		}
@@ -157,7 +165,7 @@ func RunProbe(args []string, opt ...Options) int {
 		if res.Hops == 1 {
 			hopWord = "hop"
 		}
-		fmt.Fprintf(stdout, "%s %s\nRound-trip time is %s over %d %s\n",
+		_, _ = fmt.Fprintf(stdout, "%s %s\nRound-trip time is %s over %d %s\n",
 			okMsg(stdout, "Valid reply from"), rnsutil.PrettyHex(destHash), rttStr, res.Hops, hopWord)
 	}
 
@@ -189,7 +197,7 @@ func RunProbe(args []string, opt ...Options) int {
 		default:
 			summary = okMsg(stdout, summary)
 		}
-		fmt.Fprintln(stdout, summary)
+		_, _ = fmt.Fprintln(stdout, summary)
 	}
 	if replies == 0 {
 		return 1

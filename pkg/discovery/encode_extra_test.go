@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package discovery
@@ -8,7 +8,7 @@ import (
 	"crypto/sha256"
 	"testing"
 
-	"quad4/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
 )
 
 func TestEncodeInfoRequiresType(t *testing.T) {
@@ -74,6 +74,119 @@ func TestEncodeInfoIncludesRadioFields(t *testing.T) {
 	}
 }
 
+func TestEncodeInfoIncludesOperatorLXMFAddress(t *testing.T) {
+	addr := bytes.Repeat([]byte{0xab}, 16)
+	in := Info{
+		Type:                "BackboneInterface",
+		TransportID:         []byte("transport-id-16b"),
+		OperatorLXMFAddress: addr,
+	}
+	packed, err := EncodeInfo(in)
+	if err != nil {
+		t.Fatalf("EncodeInfo: %v", err)
+	}
+	out, err := DecodeInfo(packed)
+	if err != nil {
+		t.Fatalf("DecodeInfo: %v", err)
+	}
+	if !bytes.Equal(out.OperatorLXMFAddress, addr) {
+		t.Fatalf("OperatorLXMFAddress=%x want %x", out.OperatorLXMFAddress, addr)
+	}
+}
+
+func TestEncodeInfoIncludesOperatorPageAddress(t *testing.T) {
+	page := bytes.Repeat([]byte{0xcd}, 16)
+	in := Info{
+		Type:                "TCPServerInterface",
+		TransportID:         bytes.Repeat([]byte{0x11}, 16),
+		OperatorPageAddress: page,
+	}
+	packed, err := EncodeInfo(in)
+	if err != nil {
+		t.Fatalf("EncodeInfo: %v", err)
+	}
+	out, err := DecodeInfo(packed)
+	if err != nil {
+		t.Fatalf("DecodeInfo: %v", err)
+	}
+	if !bytes.Equal(out.OperatorPageAddress, page) {
+		t.Fatalf("OperatorPageAddress=%x want %x", out.OperatorPageAddress, page)
+	}
+	if out.OperatorLXMFAddress != nil {
+		t.Fatalf("unexpected OperatorLXMFAddress=%x", out.OperatorLXMFAddress)
+	}
+}
+
+func TestDecodeInfoIgnoresUnknownOperatorField(t *testing.T) {
+	var buf bytes.Buffer
+	enc := msgpack.NewEncoder(&buf)
+	if err := enc.EncodeMapLen(3); err != nil {
+		t.Fatal(err)
+	}
+	_ = enc.Encode(byte(FieldInterfaceType))
+	_ = enc.Encode("BackboneInterface")
+	_ = enc.Encode(byte(FieldTransportID))
+	_ = enc.Encode(bytes.Repeat([]byte{0x22}, 16))
+	_ = enc.Encode(byte(0xF2))
+	_ = enc.Encode(bytes.Repeat([]byte{0xee}, 16))
+	out, err := DecodeInfo(buf.Bytes())
+	if err != nil {
+		t.Fatalf("DecodeInfo: %v", err)
+	}
+	if out.Type != "BackboneInterface" {
+		t.Fatalf("Type=%q", out.Type)
+	}
+	if out.OperatorPageAddress != nil || out.OperatorLXMFAddress != nil {
+		t.Fatalf("unknown field should be ignored")
+	}
+}
+
+func TestEncodeInfoIncludesTransportImplVers(t *testing.T) {
+	in := Info{
+		Type:          "TCPServerInterface",
+		TransportID:   bytes.Repeat([]byte{0x11}, 16),
+		Name:          "hub",
+		TransportImpl: "reticulum-go",
+		TransportVers: "1.5.2-test",
+	}
+	packed, err := EncodeInfo(in)
+	if err != nil {
+		t.Fatalf("EncodeInfo: %v", err)
+	}
+	out, err := DecodeInfo(packed)
+	if err != nil {
+		t.Fatalf("DecodeInfo: %v", err)
+	}
+	if out.TransportImpl != in.TransportImpl {
+		t.Fatalf("TransportImpl=%q want %q", out.TransportImpl, in.TransportImpl)
+	}
+	if out.TransportVers != in.TransportVers {
+		t.Fatalf("TransportVers=%q want %q", out.TransportVers, in.TransportVers)
+	}
+}
+
+func TestEncodeInfoDefaultsTransportImplVers(t *testing.T) {
+	in := Info{
+		Type:        "TCPServerInterface",
+		TransportID: bytes.Repeat([]byte{0x22}, 16),
+		Name:        "hub",
+	}
+	packed, err := EncodeInfo(in)
+	if err != nil {
+		t.Fatalf("EncodeInfo: %v", err)
+	}
+	out, err := DecodeInfo(packed)
+	if err != nil {
+		t.Fatalf("DecodeInfo: %v", err)
+	}
+	if out.TransportImpl != ImplementationName {
+		t.Fatalf("TransportImpl=%q want %q", out.TransportImpl, ImplementationName)
+	}
+	if out.TransportVers == "" {
+		t.Fatal("TransportVers should default to non-empty")
+	}
+}
+
 func TestDecodeInfoTooLarge(t *testing.T) {
 	raw := make([]byte, MaxInfoSize+1)
 	if _, err := DecodeInfo(raw); err == nil {
@@ -100,7 +213,7 @@ func TestDecodeInfoUnsupportedValueCode(t *testing.T) {
 
 func TestDecodeInfoTransportIDFromString(t *testing.T) {
 	// Build a map with FieldTransportID as a str instead of bin to exercise
-	// the string->[]byte branch.
+	// the string to []byte branch.
 	packed, err := EncodeInfo(Info{Type: "T", TransportID: []byte("from-bin")})
 	if err != nil {
 		t.Fatalf("EncodeInfo: %v", err)
@@ -166,29 +279,48 @@ func TestStampValueDeterministic(t *testing.T) {
 	v1 := StampValue(wb, stamp)
 	v2 := StampValue(wb, stamp)
 	if v1 != v2 {
-		t.Errorf("StampValue not deterministic: %d vs %d", v1, v2)
+		t.Errorf("StampValue not deterministic: %g vs %g", v1, v2)
 	}
 	// Different stamps must (almost always) yield different values.
 	other := bytes.Repeat([]byte{0xCD}, StampSize)
 	if v2 := StampValue(wb, other); v2 == v1 {
-		t.Logf("note: StampValue collision for distinct stamps (%d)", v1)
+		t.Logf("note: StampValue collision for distinct stamps (%g)", v1)
 	}
 }
 
 func TestStampWorkblockDefaultRounds(t *testing.T) {
-	a, err := StampWorkblock([]byte("material"), 0)
+	material := []byte("material")
+	a, err := StampWorkblock(material, 0)
 	if err != nil {
 		t.Fatalf("StampWorkblock(0): %v", err)
 	}
-	b, err := StampWorkblock([]byte("material"), WorkblockExpandRounds)
+	if !bytes.Equal(a, material) {
+		t.Fatal("expand rounds 0 returns the material itself")
+	}
+	b, err := StampWorkblock(material, WorkblockExpandRoundsLegacy)
 	if err != nil {
-		t.Fatalf("StampWorkblock(default): %v", err)
+		t.Fatalf("StampWorkblock(legacy): %v", err)
 	}
-	if !bytes.Equal(a, b) {
-		t.Fatal("expandRounds<=0 should default to WorkblockExpandRounds")
+	if len(b) != 256*WorkblockExpandRoundsLegacy {
+		t.Errorf("legacy workblock size: got %d, want %d", len(b), 256*WorkblockExpandRoundsLegacy)
 	}
-	if len(a) != 256*WorkblockExpandRounds {
-		t.Errorf("workblock size: got %d, want %d", len(a), 256*WorkblockExpandRounds)
+}
+
+func TestLegacyExpandedDiscoveryStampStillValid(t *testing.T) {
+	id := bytes.Repeat([]byte{0x11}, 16)
+	app, err := BuildAppData(Info{Type: "UDPInterface", Name: "legacy", Transport: true, TransportID: id}, 2, WorkblockExpandRoundsLegacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateAndDecode(app, 2, WorkblockExpandRounds); err != nil {
+		t.Fatal(err)
+	}
+	compact, err := BuildAppData(Info{Type: "UDPInterface", Name: "compact", Transport: true, TransportID: bytes.Repeat([]byte{0x22}, 16)}, 2, WorkblockExpandRounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateAndDecode(compact, 2, 0); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -217,7 +349,7 @@ func TestBuildAppDataAndValidateRoundTrip(t *testing.T) {
 		t.Errorf("name: got %q, want %q", info.Info.Name, in.Name)
 	}
 	if info.StampValue < 2 {
-		t.Errorf("StampValue: got %d, want >= 2", info.StampValue)
+		t.Errorf("StampValue: got %g, want >= 2", info.StampValue)
 	}
 	if len(info.Stamp) != StampSize {
 		t.Errorf("stamp size: got %d", len(info.Stamp))

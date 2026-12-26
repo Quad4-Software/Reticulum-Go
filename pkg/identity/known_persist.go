@@ -1,18 +1,19 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package identity
 
 import (
+	"bytes"
 	"encoding/hex"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/internal/storage"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/storage"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 var (
@@ -28,7 +29,15 @@ var (
 	knownPersistDirty    atomic.Bool
 	knownPersistGen      atomic.Uint64
 	knownPersistSaving   sync.Mutex
+	knownPersistLast     atomic.Int64
 )
+
+// KnownPersistMinInterval is the minimum gap between dirty full-table writes
+// of the legacy known_destinations file. Python Reticulum persists full
+// tables every 12 hours. SQLite write-behind rows use the shorter
+// kd_flush_interval below. Shutdown uses SaveKnownDestinationsSync (force).
+const KnownPersistMinInterval = 12 * time.Hour
+const knownDestDBFlushInterval = 10 * time.Second
 
 // knownDestRecord is a fully-decoded, package-state-independent known
 // destination entry. decodeKnownDestinations produces these without
@@ -41,6 +50,9 @@ type knownDestRecord struct {
 	appData      []byte
 	rememberedAt float64
 	lastUsed     float64
+	stamp        []byte
+	stampValue   float64
+	lrCost       *float64
 }
 
 // decodeKnownDestinations parses a known_destinations snapshot. Both
@@ -48,6 +60,11 @@ type knownDestRecord struct {
 // accepted. Malformed entries are skipped and counted. A structurally
 // invalid top-level payload that is not a msgpack map is returned as an
 // error.
+
+// maxStateFileBytes caps state files loaded from disk so a replaced or
+// oversized file cannot exhaust memory during startup.
+const maxStateFileBytes = 64 << 20
+
 func decodeKnownDestinations(data []byte) (records []knownDestRecord, skipped int, err error) {
 	var loaded map[string]any
 	if err := msgpack.Unmarshal(data, &loaded); err != nil {
@@ -86,6 +103,25 @@ func decodeKnownDestinations(data []byte) (records []knownDestRecord, skipped in
 		if len(entry) >= 5 {
 			lastUsed = asFloat64(entry[4])
 		}
+		// RNS 1.6.0 entries extend to [stamp, stamp_value, lr_cost].
+		// Shorter legacy entries leave these zero/nil, matching the
+		// Python upgrade to [..., 0, None, 0, None].
+		var stamp []byte
+		if len(entry) >= 6 {
+			if raw, ok := entry[5].([]byte); ok && len(raw) > 0 {
+				stamp = append([]byte(nil), raw...)
+			}
+		}
+		stampValue := float64(0)
+		if len(entry) >= 7 {
+			stampValue = asFloat64(entry[6])
+		}
+		var lrCost *float64
+		if len(entry) >= 8 {
+			if c, ok := asFloat64Opt(entry[7]); ok {
+				lrCost = &c
+			}
+		}
 
 		records = append(records, knownDestRecord{
 			destHash:     destHash,
@@ -94,10 +130,29 @@ func decodeKnownDestinations(data []byte) (records []knownDestRecord, skipped in
 			appData:      appData,
 			rememberedAt: rememberedAt,
 			lastUsed:     lastUsed,
+			stamp:        stamp,
+			stampValue:   stampValue,
+			lrCost:       lrCost,
 		})
 	}
 
 	return records, skipped, nil
+}
+
+func asFloat64Opt(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case uint64:
+		return float64(n), true
+	}
+	return 0, false
 }
 
 func asFloat64(v any) float64 {
@@ -117,16 +172,16 @@ func asFloat64(v any) float64 {
 	}
 }
 
-// resolveDestHashKey accepts either a hex-encoded key (native on-disk
-// format) or a raw truncated-hash-length byte string. The msgpack decoder
-// folds bin and str keys into a Go string of equal length regardless of
-// the original wire type.
+// resolveDestHashKey accepts either a raw truncated-hash-length key
+// (Python / current Go on-disk format) or a legacy hex-encoded key. The
+// msgpack decoder folds bin and str keys into a Go string of equal length
+// regardless of the original wire type.
 func resolveDestHashKey(hashKey string) ([]byte, bool) {
-	if decoded, err := hex.DecodeString(hashKey); err == nil && len(decoded) == TruncatedHashLength/8 {
-		return decoded, true
-	}
 	if len(hashKey) == TruncatedHashLength/8 {
 		return []byte(hashKey), true
+	}
+	if decoded, err := hex.DecodeString(hashKey); err == nil && len(decoded) == TruncatedHashLength/8 {
+		return decoded, true
 	}
 	return nil, false
 }
@@ -143,6 +198,7 @@ func InitKnownDestinationsPersistence(configPath string, inMemory bool) {
 	knownPersistDisabled.Store(false)
 	knownPersistDirty.Store(false)
 	knownPersistGen.Store(0)
+	knownPersistLast.Store(0)
 
 	if configPath == "" && os.Getenv("RETICULUM_STORAGE_PATH") == "" {
 		// No config path was resolved: this is either ad-hoc/library use or
@@ -168,7 +224,44 @@ func InitKnownDestinationsPersistence(configPath string, inMemory bool) {
 		_ = os.MkdirAll(dir, 0o700)
 	}
 
-	loadKnownDestinationsFromDisk(configPath)
+	// Rows remembered before persistence initialization would otherwise never
+	// enter SQLite now that normal operation is row-level write-behind rather
+	// than a whole-table rewrite. Snapshot just the pre-existing rows before
+	// opening storage. Rows loaded from the DB must not be written back.
+	type preInitRow struct {
+		key   destMapKey
+		entry knownDestEntry
+		meta  knownDestMeta
+	}
+	var preInitRows []preInitRow
+	knownDestinationsLock.RLock()
+	preInitRows = make([]preInitRow, 0, len(knownDestinations))
+	for key, entry := range knownDestinations {
+		row := preInitRow{key: key, entry: entry, meta: knownDestMetaByKey[key]}
+		row.entry.pktHash = append([]byte(nil), entry.pktHash...)
+		row.entry.pubKey = append([]byte(nil), entry.pubKey...)
+		row.entry.app = append([]byte(nil), entry.app...)
+		row.entry.stamp = append([]byte(nil), entry.stamp...)
+		preInitRows = append(preInitRows, row)
+	}
+	knownDestinationsLock.RUnlock()
+
+	// RNS 1.6.0: SQLite known_destinations.db when the driver is available,
+	// with legacy-file import and automatic fallback.
+	initKnownStore(configPath)
+	if !loadKnownDestinationsFromDB() {
+		loadKnownDestinationsFromDisk(configPath)
+	}
+	if knownStore.Load() != nil {
+		for _, row := range preInitRows {
+			markKnownDestDBDirtyLocked(row.key, row.entry, row.meta)
+		}
+	} else {
+		// Python starts the 12 hour full-table persistence clock at startup.
+		// SQLite keeps a zero clock so its first ten-second write-behind flush
+		// is not artificially delayed.
+		knownPersistLast.Store(time.Now().UnixNano())
+	}
 }
 
 func loadKnownDestinationsFromDisk(configPath string) {
@@ -176,7 +269,7 @@ func loadKnownDestinationsFromDisk(configPath string) {
 	if err != nil {
 		return
 	}
-	data, err := os.ReadFile(path) // #nosec G304 -- operator-controlled storage path
+	data, err := storage.ReadFileCapped(path, maxStateFileBytes)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			debug.Log(debug.DebugInfo, "Known destinations load failed, using in-memory table", "error", err)
@@ -205,16 +298,17 @@ func loadKnownDestinationsFromDisk(configPath string) {
 
 	count := 0
 	for _, rec := range records {
-		id := FromPublicKey(rec.publicKey)
-		if id == nil {
+		if len(rec.publicKey) != KeySize/8 {
 			continue
 		}
 		canonicalKey := knownDestKey(rec.destHash)
 		knownDestinations[canonicalKey] = knownDestEntry{
-			pkt:  rec.packetRaw,
-			hash: rec.destHash,
-			id:   id,
-			app:  rec.appData,
+			pktHash:    append([]byte(nil), rec.packetRaw...),
+			pubKey:     append([]byte(nil), rec.publicKey...),
+			app:        rec.appData,
+			stamp:      rec.stamp,
+			stampValue: rec.stampValue,
+			lrCost:     rec.lrCost,
 		}
 		rememberedAt := int64(rec.rememberedAt)
 		if rememberedAt <= 0 {
@@ -253,12 +347,31 @@ func PersistKnownDestinationsIfDirty() {
 	saveKnownDestinations(false)
 }
 
+// PersistKnownDestinationsNowIfDirty writes pending state without waiting for
+// the periodic interval, but still does nothing when the table is clean. Used
+// when the last local client detaches from a shared instance.
+func PersistKnownDestinationsNowIfDirty() {
+	if knownPersistDirty.Load() {
+		saveKnownDestinations(true)
+	}
+}
+
 func saveKnownDestinations(force bool) {
 	if knownPersistMemory.Load() || knownPersistDisabled.Load() {
 		return
 	}
-	if !force && !knownPersistDirty.Load() {
-		return
+	if !force {
+		if !knownPersistDirty.Load() {
+			return
+		}
+		last := knownPersistLast.Load()
+		interval := KnownPersistMinInterval
+		if knownStore.Load() != nil {
+			interval = knownDestDBFlushInterval
+		}
+		if last != 0 && time.Since(time.Unix(0, last)) < interval {
+			return
+		}
 	}
 	if !knownPersistSaving.TryLock() {
 		return
@@ -267,29 +380,20 @@ func saveKnownDestinations(force bool) {
 
 	gen := knownPersistGen.Load()
 
-	knownDestinationsLock.RLock()
-	export := make(map[string][]any, len(knownDestinations))
-	for hashKey, e := range knownDestinations {
-		if e.id == nil || len(e.hash) == 0 {
-			continue
+	// SQLite backend (RNS 1.6.0) handles the write. Legacy path otherwise.
+	if handled, flushed := saveKnownDestinationsDB(); handled {
+		if flushed {
+			knownPersistLast.Store(time.Now().UnixNano())
+			if knownPersistGen.Load() == gen {
+				knownPersistDirty.Store(false)
+			}
 		}
-		key := hex.EncodeToString(hashKey[:])
-		meta := knownDestMetaByKey[hashKey]
-		rememberedAt := float64(meta.rememberedAt)
-		if rememberedAt == 0 {
-			rememberedAt = float64(time.Now().Unix())
-		}
-		export[key] = []any{
-			rememberedAt,
-			e.pkt,
-			e.id.GetPublicKey(),
-			e.app,
-			float64(meta.lastUsed),
-		}
+		return
 	}
-	knownDestinationsLock.RUnlock()
 
-	encoded, err := msgpack.Marshal(export)
+	export := exportKnownDestinations()
+
+	encoded, err := marshalKnownDestinationsPython(export)
 	if err != nil {
 		debug.Log(debug.DebugInfo, "Known destinations marshal failed", "error", err)
 		return
@@ -308,6 +412,7 @@ func saveKnownDestinations(force bool) {
 		disableKnownDestinationsPersistence(err)
 		return
 	}
+	knownPersistLast.Store(time.Now().UnixNano())
 	// Only clear dirty when no Remember/Retain landed after the snapshot gen.
 	if knownPersistGen.Load() == gen {
 		knownPersistDirty.Store(false)
@@ -320,4 +425,82 @@ func disableKnownDestinationsPersistence(err error) {
 	knownPersistMemory.Store(true)
 	knownPersistDisabled.Store(true)
 	knownPersistDirty.Store(false)
+}
+
+// exportKnownDestinations snapshots the table as Python 1.6.x
+// known_destinations entries keyed by the raw 16-byte destination hash.
+// Used for disk persistence and the shared-instance known_destinations RPC.
+func exportKnownDestinations() map[string][]any {
+	knownDestinationsLock.RLock()
+	defer knownDestinationsLock.RUnlock()
+	export := make(map[string][]any, len(knownDestinations))
+	for hashKey, e := range knownDestinations {
+		if !e.hasPublicKey() {
+			continue
+		}
+		// Python Identity.load_known_destinations keeps keys whose length
+		// equals the truncated hash size (16). Use the raw hash bytes as a
+		// Go string key so msgpack emits a 16-byte str/bin key Python accepts.
+		key := string(hashKey[:])
+		meta := knownDestMetaByKey[hashKey]
+		rememberedAt := float64(meta.rememberedAt)
+		if rememberedAt == 0 {
+			rememberedAt = float64(time.Now().Unix())
+		}
+		// 8-field Python 1.6.0 entry: stamp and lr_cost stay msgpack nil
+		// (Python None) when absent.
+		var stamp any
+		if len(e.stamp) > 0 {
+			stamp = e.stamp
+		}
+		var lrCost any
+		if e.lrCost != nil {
+			lrCost = *e.lrCost
+		}
+		export[key] = []any{
+			rememberedAt,
+			append([]byte(nil), e.pktHash...),
+			e.publicKeyBytes(),
+			e.app,
+			float64(meta.lastUsed),
+			stamp,
+			e.stampValue,
+			lrCost,
+		}
+	}
+	return export
+}
+
+// MarshalKnownDestinationsRPC returns the known destinations table packed the
+// same way Python Reticulum.get_known_destinations answers the shared-instance
+// RPC: a msgpack map of raw 16-byte destination hashes to 8-field entries.
+func MarshalKnownDestinationsRPC() (msgpack.RawMessage, error) {
+	blob, err := marshalKnownDestinationsPython(exportKnownDestinations())
+	if err != nil {
+		return nil, err
+	}
+	return msgpack.RawMessage(blob), nil
+}
+
+// marshalKnownDestinationsPython encodes the table with binary map keys, matching
+// Python umsgpack.dump({dest_hash_bytes: entry}). Go's default string-key
+// encoder emits msgpack str, which umsgpack rejects when the hash is not UTF-8.
+func marshalKnownDestinationsPython(export map[string][]any) ([]byte, error) {
+	enc := msgpack.GetEncoder()
+	defer msgpack.PutEncoder(enc)
+
+	var buf bytes.Buffer
+	enc.Reset(&buf)
+	if err := enc.EncodeMapLen(len(export)); err != nil {
+		return nil, err
+	}
+	for key, entry := range export {
+		if err := enc.EncodeBytes([]byte(key)); err != nil {
+			return nil, err
+		}
+		if err := enc.Encode(entry); err != nil {
+			return nil, err
+		}
+	}
+	return buf.Bytes(), nil
 }

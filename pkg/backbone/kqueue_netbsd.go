@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build netbsd
@@ -6,15 +6,14 @@
 package backbone
 
 import (
-	"net"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 type kqueuePoller struct {
-	fd int
+	fd   int
+	wake *wakePipe
 }
 
 func newKqueuePoller() (poller, error) {
@@ -23,7 +22,14 @@ func newKqueuePoller() (poller, error) {
 		return nil, err
 	}
 	unix.CloseOnExec(fd)
-	return &kqueuePoller{fd: fd}, nil
+	p := &kqueuePoller{fd: fd}
+	w, err := armWake(p)
+	if err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	p.wake = w
+	return p, nil
 }
 
 func (p *kqueuePoller) control(fd int, events int, flags int) error {
@@ -59,9 +65,9 @@ func (p *kqueuePoller) Del(fd int) error {
 }
 
 func (p *kqueuePoller) Wait(timeoutMs int) ([]pollEvent, error) {
-	timespec := unix.NsecToTimespec(int64(timeoutMs) * int64(time.Millisecond))
+	notePollWait()
 	events := make([]unix.Kevent_t, 64)
-	n, err := unix.Kevent(p.fd, nil, events, &timespec)
+	n, err := unix.Kevent(p.fd, nil, events, kqueueTimeout(timeoutMs))
 	if err != nil {
 		if err == syscall.EINTR {
 			return nil, nil
@@ -90,21 +96,13 @@ func (p *kqueuePoller) Wait(timeoutMs int) ([]pollEvent, error) {
 	for _, ev := range byFD {
 		out = append(out, *ev)
 	}
-	return out, nil
+	return dropWake(out, p.wake), nil
 }
 
 func (p *kqueuePoller) Close() error {
-	return unix.Close(p.fd)
-}
-
-func setNonblockConn(conn net.Conn) error {
-	fd, err := connFD(conn)
-	if err != nil {
-		return err
+	if p.wake != nil {
+		p.wake.close()
+		p.wake = nil
 	}
-	return setNonblockFD(fd)
-}
-
-func setNonblockFD(fd int) error {
-	return unix.SetNonblock(fd, true)
+	return unix.Close(p.fd)
 }

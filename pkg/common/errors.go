@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package common
@@ -22,7 +22,7 @@ const (
 	MsgDestAnnounceNoWritable     = "destination: announce sent on 0 interfaces (none online, enabled, and writable)"
 	MsgDestAnnounceRequiresIn     = "destination: only IN destination types can be announced"
 	MsgDestAnnounceThrottled      = "destination: announce throttled (wait before announcing again, do not loop Announce)"
-	MsgDestNoIncomingLinkHandler  = `destination: no incoming link handler (import the link package, e.g. _ "quad4/reticulum-go/pkg/link")`
+	MsgDestNoIncomingLinkHandler  = `destination: no incoming link handler (import the link package, e.g. _ "git.quad4.io/reticulum/Reticulum-Go/pkg/link")`
 	MsgDestAcceptsLinksFalseOnly  = "destination: AcceptsLinks(false) clears the flag only and does not unregister from transport"
 	MsgDestNoPacketCallback       = "destination: packet received but no packet callback set (call SetPacketCallback)"
 	MsgDestNoRequestHandler       = "destination: no request handler registered for path (call RegisterRequestHandler)"
@@ -206,12 +206,10 @@ func IsPortConflict(err error) bool {
 	if errors.Is(err, ErrPortConflict) {
 		return true
 	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok {
 		err = opErr.Err
 	}
-	var sysErr *os.SyscallError
-	if errors.As(err, &sysErr) {
+	if sysErr, ok := errors.AsType[*os.SyscallError](err); ok {
 		err = sysErr.Err
 	}
 	if errors.Is(err, syscall.EADDRINUSE) {

@@ -23,10 +23,8 @@ tasks:
 
   test-race:
     desc: Run tests with race detector
-    env:
-      CGO_ENABLED: "1"
     cmds:
-      - '{{.GOCMD}} run ./scripts/ci/testsummary -race -v ./...'
+      - CGO_ENABLED=1 {{.GOCMD}} run ./scripts/ci/testsummary -race -v ./...
 
   test-fuzz:
     desc: Run fuzz tests for a short duration (legacy alias)
@@ -64,7 +62,7 @@ tasks:
       - sh scripts/ci/run-mutation.sh
 
   test-property:
-    desc: Run property-based tests (quad4/pbt and testing/quick)
+    desc: Run property-based tests (git.quad4.io/libraries/pbt and testing/quick)
     cmds:
       - '{{.GOCMD}} run ./scripts/ci/testsummary -v ./pkg/announce ./pkg/link ./pkg/transport ./pkg/cryptography ./pkg/packet ./pkg/buffer ./pkg/rate ./pkg/resource ./pkg/identity ./pkg/librns ./pkg/destination ./pkg/protect ./pkg/discovery ./pkg/interfaces -run "TestPBT|TestProperty|TestQuick" -timeout 10m'
 
@@ -76,7 +74,7 @@ tasks:
   test-oracle:
     desc: Run oracle-backed suites (crossref vectors, health oracles, adversarial corpus, IFAC goldens, RNS 1.4.0 feature oracles)
     cmds:
-      - '{{.GOCMD}} test ./tests/crossref/ ./pkg/health/ ./pkg/packet/ ./pkg/ifac/ ./pkg/link/ ./pkg/discovery/ ./pkg/identity/ ./pkg/interfaces/ ./pkg/transport/ ./pkg/rnsutil/ ./pkg/rgosh/ -count=1 -run "TestIdentity|TestHKDF|TestHMAC|TestPacket|TestOracle|TestAdversarial|TestTOCTOU|TestHandshake|TestNewMatchesPython|TestMaskMatchesPython|TestSignMatchesPython|TestUnmask|TestDrop|TestCleanKnown|TestBlocked|TestCompatMatches" -timeout 15m'
+      - '{{.GOCMD}} test ./tests/crossref/ ./pkg/health/ ./pkg/packet/ ./pkg/ifac/ ./pkg/link/ ./pkg/discovery/ ./pkg/identity/ ./pkg/interfaces/ ./pkg/protect/ ./pkg/transport/ ./pkg/rnsutil/ ./pkg/rgosh/ ./pkg/zenfix/ -count=1 -run "TestIdentity|TestHKDF|TestHMAC|TestPacket|TestOracle|TestAdversarial|TestGolden|TestTOCTOU|TestHandshake|TestNewMatchesPython|TestMaskMatchesPython|TestSignMatchesPython|TestUnmask|TestDrop|TestCleanKnown|TestBlocked|TestCompatMatches" -timeout 15m'
 
   test-e2e:
     desc: Run daemon and node end-to-end tests
@@ -107,6 +105,41 @@ tasks:
     desc: Build and self-check on Haiku via anyvm Docker (QEMU/KVM)
     cmds:
       - sh scripts/ci/run-haiku-anyvm.sh
+
+  test-bsd-anyvm:
+    desc: Build and self-check on a BSD guest via anyvm Docker (OS=freebsd|openbsd|netbsd|hardenedbsd)
+    requires:
+      vars: [OS]
+    cmds:
+      - sh scripts/ci/run-bsd-anyvm.sh {{.OS}}
+
+  test-freebsd-anyvm:
+    desc: Build and self-check on FreeBSD via anyvm Docker (QEMU/KVM)
+    cmds:
+      - task: test-bsd-anyvm
+        vars:
+          OS: freebsd
+
+  test-openbsd-anyvm:
+    desc: Build and self-check on OpenBSD via anyvm Docker (QEMU/KVM)
+    cmds:
+      - task: test-bsd-anyvm
+        vars:
+          OS: openbsd
+
+  test-netbsd-anyvm:
+    desc: Build and self-check on NetBSD via anyvm Docker (QEMU/KVM)
+    cmds:
+      - task: test-bsd-anyvm
+        vars:
+          OS: netbsd
+
+  test-hardenedbsd-anyvm:
+    desc: Build and self-check on HardenedBSD via anyvm Docker (QEMU/KVM)
+    cmds:
+      - task: test-bsd-anyvm
+        vars:
+          OS: hardenedbsd
 
   test-self-check-qemu:
     desc: Cross-build linux/$GOARCH and run self-check under qemu-user
@@ -198,6 +231,11 @@ tasks:
       # TESTSUMMARY_GOOS/ARCH apply only to the go test child so testsummary itself stays host-native.
       - PATH="$PATH:{{.ROOT_DIR}}/misc/wasm" TESTSUMMARY_GOOS=js TESTSUMMARY_GOARCH=wasm {{.GOCMD}} run ./scripts/ci/testsummary -v ./pkg/wasm/ ./cmd/reticulum-wasm/
       - PATH="$PATH:{{.ROOT_DIR}}/misc/wasm" TESTSUMMARY_GOOS=js TESTSUMMARY_GOARCH=wasm {{.GOCMD}} run ./scripts/ci/testsummary -C examples/wasm -v .
+
+  check-bindings-abi:
+    desc: Check binding wrappers cover every librns ABI function
+    cmds:
+      - sh scripts/check-bindings-abi.sh
 
   test-odin:
     desc: Build librns and run Odin bindings tests (requires odin on PATH)

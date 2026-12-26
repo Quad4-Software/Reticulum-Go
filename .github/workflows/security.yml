@@ -1,16 +1,14 @@
 # Pinned actions (bump tag and SHA together when upgrading):
-#   actions/checkout@v7.0.0            9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-#   actions/upload-artifact@v7.0.1     043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+#   actions/checkout@v7.0.1            3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/upload-artifact@v7.0.2     cf430e030ddbb5b0abf93d22962f4752f3646cd9
 #
 name: Security
 
 on:
   push:
-    branches: [master, dev]
+    branches: [master]
   pull_request:
-    branches: [master, dev]
-  schedule:
-    - cron: "30 12 * * 1"
+    branches: [master]
   workflow_dispatch:
 
 concurrency:
@@ -19,16 +17,50 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
+  actions: read # run/job metadata for harden-runner
 
 env:
-  CI_GO_VERSION: "1.26.6"
-  CI_TASK_VERSION: "3.46.3"
-  CI_TRIVY_VERSION: "0.69.3"
+  # harden-runner egress allowlist (block mode). One union list covers
+  # every job in this workflow.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+    azure.archive.ubuntu.com:80
+    azure.archive.ubuntu.com:443
+    archive.ubuntu.com:80
+    archive.ubuntu.com:443
+    security.ubuntu.com:80
+    security.ubuntu.com:443
+    motd.ubuntu.com:443
+    esm.ubuntu.com:443
+    packages.microsoft.com:443
+    ppa.launchpadcontent.net:443
+    proxy.golang.org:443
+    sum.golang.org:443
+    vuln.go.dev:443
+    ghcr.io:443
+    mirror.gcr.io:443
+    pkg-containers.githubusercontent.com:443
+    public.ecr.aws:443
+    rekor.sigstore.dev:443
+    go.dev:443
+    dl.google.com:443
+    storage.googleapis.com:443
+  CI_GO_VERSION: "1.27.5"
+  CI_TASK_VERSION: "3.55.0"
+  CI_TRIVY_VERSION: "0.77.0"
   GOFLAGS: -mod=vendor
   GOPROXY: "off"
   GOTOOLCHAIN: local
-  RNS_REQUIRED_SIGNER: e46112d44649266d71fe2193e00a4710
+  RNS_REQUIRED_SIGNER: 6947fc2980d273b51a8ff4bc22b290b1
 
 jobs:
   static-scan:
@@ -41,16 +73,24 @@ jobs:
         include:
           - scanner: gosec
             setup: setup-gosec.sh
-            version: v2.24.5
+            version: v2.30.0
             task: scan
           - scanner: govulncheck
             setup: setup-govulncheck.sh
-            version: v1.1.4
+            version: v1.11.0
             task: vulncheck
 
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -59,10 +99,15 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Install ${{ matrix.scanner }}
-        run: sh scripts/ci/${{ matrix.setup }} "${{ matrix.version }}"
+        env:
+          SETUP_SCRIPT: ${{ matrix.setup }}
+          SCANNER_VERSION: ${{ matrix.version }}
+        run: sh "scripts/ci/${SETUP_SCRIPT}" "${SCANNER_VERSION}"
 
       - name: Run ${{ matrix.scanner }}
-        run: task ${{ matrix.task }}
+        env:
+          SCANNER_TASK: ${{ matrix.task }}
+        run: task "${SCANNER_TASK}"
 
       - name: Verify workspace clean
         uses: ./.github/actions/verify-workspace-clean
@@ -72,8 +117,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -85,7 +138,7 @@ jobs:
         run: sh scripts/ci/exec-priv.sh apt-get update -qq
 
       - name: Install Trivy
-        run: sh scripts/ci/setup-trivy.sh "${{ env.CI_TRIVY_VERSION }}"
+        run: sh scripts/ci/setup-trivy.sh "${CI_TRIVY_VERSION}"
 
       - name: Filesystem scan
         run: task trivy:ci
@@ -99,8 +152,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -112,13 +173,13 @@ jobs:
         run: sh scripts/ci/exec-priv.sh apt-get update -qq
 
       - name: Install Trivy
-        run: sh scripts/ci/setup-trivy.sh "${{ env.CI_TRIVY_VERSION }}"
+        run: sh scripts/ci/setup-trivy.sh "${CI_TRIVY_VERSION}"
 
       - name: Generate SBOM
         run: task sbom
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-${{ github.ref_name }}
           path: sbom/

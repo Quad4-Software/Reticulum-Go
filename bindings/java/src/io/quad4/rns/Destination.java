@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package io.quad4.rns;
@@ -63,6 +63,10 @@ public final class Destination implements AutoCloseable {
             throw new RnsException(RnsException.TRUNCATED);
         }
         return out;
+    }
+
+    public void setProofStrategy(int strategy) {
+        Rns.check(RnsLibrary.INSTANCE.rns_destination_set_proof_strategy(handle, strategy));
     }
 
     public void registerRequestHandler(String path) {

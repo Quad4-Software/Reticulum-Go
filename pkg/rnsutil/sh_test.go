@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rnsutil
@@ -6,8 +6,8 @@ package rnsutil
 import (
 	"testing"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 func TestRgoshAppMismatchDetectsRnsh(t *testing.T) {
@@ -36,5 +36,30 @@ func TestRgoshAppMismatchDetectsRnsh(t *testing.T) {
 	compat, app, ok = DetectShellMode(rgosh, id)
 	if !ok || compat || app != RgoshAppName {
 		t.Fatalf("detect rgosh: compat=%v app=%q ok=%v", compat, app, ok)
+	}
+}
+
+func TestParseAllowedIdentityHashForms(t *testing.T) {
+	const bare = "00112233445566778899aabbccddeeff"
+	for _, text := range []string{bare, "<" + bare + ">"} {
+		h, err := parseAllowedIdentityHash(text)
+		if err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		if len(h) != 16 {
+			t.Fatalf("%s decoded len=%d", text, len(h))
+		}
+	}
+}
+
+func TestParseAllowedIdentityHashRejectsTruncated(t *testing.T) {
+	for _, text := range []string{"001122", "<001122...>"} {
+		_, err := parseAllowedIdentityHash(text)
+		if err == nil {
+			t.Fatalf("%s accepted", text)
+		}
+		if err.Error() != "hash truncated, use full 32 hex chars" {
+			t.Fatalf("%s error=%q", text, err)
+		}
 	}
 }

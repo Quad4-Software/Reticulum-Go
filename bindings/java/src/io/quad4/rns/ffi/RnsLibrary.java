@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package io.quad4.rns.ffi;
 
+import com.sun.jna.Callback;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
@@ -16,7 +17,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** Raw JNA mapping of include/rns.h (ABI 1.5). */
+/** Raw JNA mapping of include/rns.h (ABI 1.6). */
 public interface RnsLibrary extends Library {
     int HASH_LEN = 16;
 
@@ -54,11 +55,15 @@ public interface RnsLibrary extends Library {
 
     int rns_node_destroy(long node);
 
+    int rns_node_reload_config(long node);
+
     int rns_node_set_identity(long node, long identity);
 
     int rns_node_resume(long node);
 
     int rns_node_pause(long node);
+
+    int rns_node_refresh_paths(long node, byte[] destHashes, long count);
 
     long rns_identity_generate();
 
@@ -98,6 +103,10 @@ public interface RnsLibrary extends Library {
             byte[] requiredSignerHash,
             long requiredSignerHashLen);
 
+    int rns_rsg_sign_file(long identity, String path, byte[] out, long outLen, LongByReference written);
+
+    int rns_rsg_verify_file(byte[] rsg, long rsgLen, String path, byte[] requiredSignerHash, long requiredSignerHashLen);
+
     int rns_rsm_verify(
             byte[] rsm,
             long rsmLen,
@@ -122,6 +131,13 @@ public interface RnsLibrary extends Library {
 
     int rns_destination_register_request_handler(long destination, String path);
 
+    int rns_destination_set_proof_strategy(long destination, int strategy);
+
+    int rns_destination_encrypt(
+            byte[] destHash, byte[] plaintext, long plaintextLen, byte[] out, long outLen, LongByReference written);
+
+    int rns_packet_send(long node, byte[] destHash, byte[] plaintext, long plaintextLen);
+
     int rns_path_request(long node, byte[] destHash);
 
     int rns_path_table(long node, RnsPathEntry[] out, long outCap, LongByReference written, int maxHops);
@@ -137,6 +153,8 @@ public interface RnsLibrary extends Library {
     int rns_link_close(long link);
 
     int rns_link_id(long link, byte[] idOut, long idOutLen, LongByReference written);
+
+    long rns_link_from_id(long node, byte[] linkId, long linkIdLen);
 
     int rns_link_request(
             long node,
@@ -155,6 +173,12 @@ public interface RnsLibrary extends Library {
             long node, byte[] requestId, long requestIdLen, String filename, byte[] data, long dataLen);
 
     int rns_event_poll(long node, RnsEvent event, int timeoutMs);
+
+    interface RnsEventCallback extends Callback {
+        void invoke(RnsEvent event, Pointer userData);
+    }
+
+    int rns_set_event_callback(long node, RnsEventCallback callback, Pointer userData);
 
     @Structure.FieldOrder({
         "kind",

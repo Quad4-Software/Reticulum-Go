@@ -41,6 +41,9 @@ const (
 	// WTSessionGoneErrorCode is the error code of the WT_SESSION_GONE error.
 	WTSessionGoneErrorCode quic.StreamErrorCode = 0x170d7b68
 
+	// WTFlowControlErrorCode is the error code of the WT_FLOW_CONTROL_ERROR error.
+	WTFlowControlErrorCode quic.StreamErrorCode = 0x045d4487
+
 	// WTRequirementsNotMetErrorCode is the error code of the
 	// WT_REQUIREMENTS_NOT_MET error.
 	WTRequirementsNotMetErrorCode quic.ApplicationErrorCode = 0x212c0d48
@@ -48,6 +51,10 @@ const (
 	// WTALPNErrorCode is the error code of the WT_ALPN_ERROR error.
 	WTALPNErrorCode SessionErrorCode = 0x0817b3dd
 )
+
+// ErrStreamClosed is returned by Write after the stream was closed.
+// It is also the cancellation cause of the stream's Context after Close was called.
+var ErrStreamClosed = quic.ErrStreamClosed
 
 // StreamError is the error that is returned from stream operations (Read, Write) when the stream is canceled.
 type StreamError struct {
@@ -83,7 +90,7 @@ func (e *SessionError) Is(target error) bool {
 }
 
 // RequirementsNotMetError is returned when the peer doesn't advertise
-// the required HTTP/3 or WebTransport capabilities.
+// the required QUIC, HTTP/3 or WebTransport capabilities.
 type RequirementsNotMetError struct {
 	Message string
 }

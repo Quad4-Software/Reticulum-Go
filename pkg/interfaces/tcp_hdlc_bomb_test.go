@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func newTestTCPClient() *TCPClientInterface {
@@ -23,6 +23,7 @@ func newTestTCPClient() *TCPClientInterface {
 		neverConnected: false,
 		packetBuffer:   make([]byte, 0),
 		done:           make(chan struct{}),
+		txFrame:        make([]byte, 0, DefaultMTU*2+4),
 	}
 	tc.MTU = 1064
 	tc.Online = true

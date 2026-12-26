@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -8,12 +8,12 @@ import (
 	"errors"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestRequestPathNoOutgoingInterface(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	dest := bytes.Repeat([]byte{0x22}, 16)
@@ -23,8 +23,8 @@ func TestRequestPathNoOutgoingInterface(t *testing.T) {
 }
 
 func TestRequestPathIfaceNotReady(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	out := newRelayIface("out")

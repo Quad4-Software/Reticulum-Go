@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package common
@@ -10,19 +10,21 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
 )
 
 // IFAC is the subset of pkg/ifac.Identity that interfaces and transport need
 // to authenticate and mask/unmask raw packets. Living in pkg/common avoids an
-// import cycle (pkg/common -> pkg/ifac -> pkg/identity -> pkg/common).
+// import cycle (pkg/common to pkg/ifac to pkg/identity to pkg/common).
 type IFAC interface {
 	// Size returns the per-interface IFAC size in bytes.
 	Size() int
 	// Mask wraps a raw outbound packet with an authenticated Interface Access
 	// Code. The returned buffer is the bytes to write on the wire.
-
 	Mask(raw []byte) ([]byte, error)
+	// MaskInto writes a masked packet into dst when cap(dst) is sufficient.
+	// When cap(dst) is too small a new buffer is allocated.
+	MaskInto(dst, raw []byte) ([]byte, error)
 	// Unmask validates an inbound packet's IFAC. It returns (raw, true) when
 	// the packet had a valid IFAC stripped, (raw, true) unchanged when the
 	// IFAC flag is not set, and (nil, false) when validation failed.
@@ -108,6 +110,10 @@ type BaseInterface struct {
 	// IFACIdentity is set when the interface participates in an IFAC network.
 	IFACIdentity IFAC
 
+	// IFACPrevious accepts inbound frames from the prior access code during
+	// a passphrase roll. Outbound masking uses IFACIdentity only.
+	IFACPrevious IFAC
+
 	// RecursivePRs enables unknown-path discovery on this interface.
 	RecursivePRs bool
 
@@ -122,8 +128,37 @@ type BaseInterface struct {
 	// Gravity is configured pathing affinity (RNS 1.4.1).
 	Gravity int
 
+	// DestinationCost/PRCost are the per-interface stamp requirements
+	// (RNS 1.6.0 destination_cost / pr_cost). *Set false means inherit the
+	// transport default at validation time.
+	DestinationCost    float64
+	DestinationCostSet bool
+	PRCost             float64
+	PRCostSet          bool
+
 	// ReceiveOnly blocks transmit when true (Python outgoing = no).
 	ReceiveOnly bool
+
+	// HopLimiter overrides the global maximum hops for packets received on
+	// this interface (RNS 1.6.1 hop_limiter). HopLimiterSet distinguishes an
+	// explicit value from "use transport default".
+	HopLimit    int
+	HopLimitSet bool
+
+	// Filtered traffic counters (RNS 1.6.1).
+	FilteredRxB  uint64
+	FilteredTxB  uint64
+	FilteredARXC uint64
+	HopLimitHits uint64
+
+	// deferInboundIFAC skips ApplyIFACInbound in ProcessIncoming so transport
+	// inbound preprocessing can apply IFAC once (RNS 1.5.0).
+	deferInboundIFAC bool
+
+	// ifacMu serializes outbound masking: ifacScratch is shared working
+	// memory, so concurrent Sends would otherwise tear frames.
+	ifacMu      sync.Mutex
+	ifacScratch []byte
 }
 
 // NewBaseInterface creates a BaseInterface value for embedding at construction.
@@ -147,6 +182,12 @@ func NewBaseInterface(name string, ifaceType InterfaceType, enabled bool) BaseIn
 func NewBaseInterfacePtr(name string, ifaceType InterfaceType, enabled bool) *BaseInterface {
 	b := NewBaseInterface(name, ifaceType, enabled)
 	return &b
+}
+
+// GetStampCosts reports the per-interface stamp requirements (RNS 1.6.0).
+// A false flag means the value is unset and the transport default applies.
+func (i *BaseInterface) GetStampCosts() (destinationCost float64, prCost float64, destSet, prSet bool) {
+	return i.DestinationCost, i.PRCost, i.DestinationCostSet, i.PRCostSet
 }
 
 // Default implementations for BaseInterface
@@ -249,6 +290,57 @@ func (i *BaseInterface) GetTxBytes() uint64 {
 	return i.TxBytes
 }
 
+// AcceptedRxTally counts wire bytes accepted by transport inbound
+// processing (RNS 1.6.1 rxb).
+func (i *BaseInterface) AcceptedRxTally(n int) {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.RxBytes += uint64(n) // #nosec G115 -- n is a byte count, non-negative
+}
+
+// FilteredRxTally counts bytes dropped by inbound filtering (RNS 1.6.1 frxb).
+func (i *BaseInterface) FilteredRxTally(n int) {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.FilteredRxB += uint64(n) // #nosec G115 -- n is a byte count, non-negative
+}
+
+// FilteredTxTally counts bytes dropped by outbound filtering (RNS 1.6.1 ftxb).
+func (i *BaseInterface) FilteredTxTally(n int) {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.FilteredTxB += uint64(n) // #nosec G115 -- n is a byte count, non-negative
+}
+
+// FilteredAnnounce counts a dropped announce (RNS 1.6.1 farxc/afrxc).
+func (i *BaseInterface) FilteredAnnounce() {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.FilteredARXC++
+}
+
+// HopLimiterHit counts a packet dropped over the hop limiter.
+func (i *BaseInterface) HopLimiterHit() {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.HopLimitHits++
+}
+
+// HopLimiter returns the per-interface hop limiter (RNS 1.6.1 hop_limiter).
+func (i *BaseInterface) HopLimiter() (int, bool) {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	return i.HopLimit, i.HopLimitSet
+}
+
+// SetHopLimiter configures the per-interface hop limiter.
+func (i *BaseInterface) SetHopLimiter(n int) {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.HopLimit = n
+	i.HopLimitSet = n > 0
+}
+
 func (i *BaseInterface) GetRxBytes() uint64 {
 	i.Mutex.RLock()
 	defer i.Mutex.RUnlock()
@@ -279,6 +371,9 @@ func (i *BaseInterface) Enable() {
 	defer i.Mutex.Unlock()
 	i.Enabled = true
 	i.Online = true
+	// Enable resurrects a detached interface. Detach stays the power-down
+	// verb and Enable plus Start must be able to bring it back.
+	i.Detached = false
 }
 
 func (i *BaseInterface) Disable() {
@@ -305,14 +400,13 @@ func (i *BaseInterface) Send(data []byte, address string) error {
 	if err := RejectReceiveOnly(i); err != nil {
 		return err
 	}
-	id := i.GetIFAC()
-	if id != nil {
-		masked, err := id.Mask(data)
-		if err != nil {
-			return err
-		}
-		data = masked
+	i.ifacMu.Lock()
+	masked, err := ApplyIFACOutboundInto(i, i.ifacOutboundScratch(len(data)), data)
+	i.ifacMu.Unlock()
+	if err != nil {
+		return err
 	}
+	data = masked
 	i.Mutex.Lock()
 	i.TxBytes += uint64(len(data))
 	i.TxPackets++
@@ -321,19 +415,47 @@ func (i *BaseInterface) Send(data []byte, address string) error {
 	return i.ProcessOutgoing(data)
 }
 
+func (i *BaseInterface) ifacOutboundScratch(payloadLen int) []byte {
+	id := i.GetIFAC()
+	if id == nil {
+		return nil
+	}
+	need := payloadLen + id.Size() + 2
+	if cap(i.ifacScratch) < need {
+		i.ifacScratch = make([]byte, need)
+	}
+	return i.ifacScratch[:0]
+}
+
+func (i *BaseInterface) SetDeferInboundIFAC(deferIFAC bool) {
+	i.Mutex.Lock()
+	i.deferInboundIFAC = deferIFAC
+	i.Mutex.Unlock()
+}
+
+func (i *BaseInterface) DeferInboundIFAC() bool {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	return i.deferInboundIFAC
+}
+
 func (i *BaseInterface) ProcessIncoming(data []byte) {
 	i.Mutex.Lock()
-	i.RxBytes += uint64(len(data))
 	i.RxPackets++
+	deferInbound := i.deferInboundIFAC
 	i.Mutex.Unlock()
 
-	stripped, ok := ApplyIFACInbound(i, data)
-	if !ok {
-		return
+	payload := data
+	if !deferInbound {
+		var ok bool
+		payload, ok = ApplyIFACInbound(i, data)
+		if !ok {
+			return
+		}
 	}
 
 	if i.PacketCallback != nil {
-		i.PacketCallback(stripped, i)
+		i.PacketCallback(payload, i)
 	}
 }
 
@@ -344,7 +466,7 @@ func (i *BaseInterface) ProcessIncoming(data []byte) {
 // pointer leaking through a callback closure) instead of letting the
 // transport silently swallow every outgoing packet.
 func (i *BaseInterface) ProcessOutgoing(data []byte) error {
-	return fmt.Errorf("ProcessOutgoing not implemented on abstract common.BaseInterface (name=%q, %d bytes); concrete interface type must override it", i.Name, len(data))
+	return fmt.Errorf("ProcessOutgoing not implemented on abstract common.BaseInterface (name=%q, %d bytes). Concrete interface type must override it", i.Name, len(data))
 }
 
 func (i *BaseInterface) SendPathRequest(data []byte) error {
@@ -383,12 +505,46 @@ func (i *BaseInterface) GetIFAC() IFAC {
 	return i.IFACIdentity
 }
 
+// SetIFACPrevious stores the prior access code used only on inbound frames.
+// Pass nil to stop accepting that code. Outbound traffic is unchanged.
+func (i *BaseInterface) SetIFACPrevious(id IFAC) {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.IFACPrevious = id
+}
+
+// GetIFACPrevious returns the prior access code, or nil when unset.
+func (i *BaseInterface) GetIFACPrevious() IFAC {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	return i.IFACPrevious
+}
+
+func previousIFAC(iface NetworkInterface) IFAC {
+	type prev interface {
+		GetIFACPrevious() IFAC
+	}
+	if iface == nil {
+		return nil
+	}
+	p, ok := iface.(prev)
+	if !ok || p == nil {
+		return nil
+	}
+	return p.GetIFACPrevious()
+}
+
 // ApplyIFACOutbound masks raw with the interface's IFAC, if configured. When
 // the interface has no IFAC the input is returned unchanged. Errors are
 // returned to the caller. The caller should typically drop the packet on
 
 // error.
 func ApplyIFACOutbound(iface NetworkInterface, raw []byte) ([]byte, error) {
+	return ApplyIFACOutboundInto(iface, nil, raw)
+}
+
+// ApplyIFACOutboundInto masks raw using dst as the output buffer when possible.
+func ApplyIFACOutboundInto(iface NetworkInterface, dst, raw []byte) ([]byte, error) {
 	if iface == nil {
 		return raw, nil
 	}
@@ -396,7 +552,7 @@ func ApplyIFACOutbound(iface NetworkInterface, raw []byte) ([]byte, error) {
 	if id == nil {
 		return raw, nil
 	}
-	return id.Mask(raw)
+	return id.MaskInto(dst, raw)
 }
 
 // ApplyIFACInbound applies the IFAC policy of Transport.inbound. It
@@ -434,6 +590,11 @@ func ApplyIFACInbound(iface NetworkInterface, raw []byte) ([]byte, bool) {
 		return nil, false
 	}
 	stripped, ok, err := id.Unmask(raw)
+	if (err != nil || !ok) && iface != nil {
+		if prev := previousIFAC(iface); prev != nil && prev.Size() == id.Size() {
+			stripped, ok, err = prev.Unmask(raw)
+		}
+	}
 	if err != nil || !ok {
 		health.Inc(ifaceName, health.KindIFACFail)
 		return nil, false

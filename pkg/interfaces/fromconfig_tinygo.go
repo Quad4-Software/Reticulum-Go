@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build tinygo
@@ -8,8 +8,12 @@ package interfaces
 import (
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 // NewFromConfig constructs a logical interface from a loaded [common.InterfaceConfig].
@@ -28,17 +32,21 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 	)
 	switch cfg.Type {
 	case "UDPInterface":
+		listen := cfg.Address
+		if cfg.Port != 0 {
+			host := cfg.Address
+			if host == "" {
+				host = "0.0.0.0"
+			}
+			if !strings.Contains(host, ":") {
+				listen = net.JoinHostPort(host, strconv.Itoa(cfg.Port))
+			}
+		}
 		target := cfg.TargetAddress
 		if target == "" {
 			target = cfg.TargetHost
 		}
-		iface, err = NewUDPInterfaceWithRetries(
-			name,
-			cfg.Address,
-			target,
-			cfg.Enabled,
-			cfg.MaxReconnTries,
-		)
+		iface, err = NewUDPInterfaceWithRetries(name, listen, target, cfg.Enabled, MaxReconnectTriesFromConfig(cfg))
 	case "AutoInterface":
 		iface, err = NewAutoInterface(name, cfg)
 	case "TCPClientInterface":
@@ -49,14 +57,8 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			cfg.KISSFraming,
 			cfg.I2PTunneled,
 			cfg.Enabled,
-			cfg.MaxReconnTries,
+			MaxReconnectTriesFromConfig(cfg),
 		)
-	case "WebSocketInterface":
-		wsURL := cfg.Address
-		if wsURL == "" {
-			wsURL = cfg.TargetHost
-		}
-		iface, err = NewWebSocketInterface(name, wsURL, cfg.Enabled)
 	case "TCPServerInterface":
 		iface, err = NewTCPServerInterface(
 			name,
@@ -67,30 +69,51 @@ func NewFromConfigWithContext(name string, cfg *common.InterfaceConfig, ctx *Fro
 			cfg.PreferIPv6,
 		)
 	case "SerialInterface":
-		baud := uint32(cfg.Bitrate) // #nosec G115
-		if baud == 0 {
-			baud = SerialDefaultBaud
+		frameIdle := time.Duration(cfg.SerialFrameIdleMs) * time.Millisecond
+		device := cfg.Device
+		if device == "" {
+			device = cfg.Address
 		}
-		iface, err = NewSerialInterface(name, cfg.Interface, baud, cfg.Enabled)
+		if device == "" {
+			device = "uart"
+		}
+		iface, err = NewSerialInterface(name, cfg.Enabled, SerialOptions{
+			Device:            device,
+			Speed:             cfg.Speed,
+			DataBits:          cfg.DataBits,
+			Parity:            cfg.Parity,
+			StopBits:          cfg.StopBits,
+			RTSCTS:            cfg.RTSCTS,
+			DSRDTR:            cfg.DSRDTR,
+			XONXOFF:           cfg.XONXOFF,
+			FrameIdle:         frameIdle,
+			MaxReconnectTries: MaxReconnectTriesFromConfig(cfg),
+			MTU:               cfg.MTU,
+			Bitrate:           cfg.Bitrate,
+		})
 	case "RNodeInterface":
-		baud := uint32(cfg.Bitrate) // #nosec G115
-		if baud == 0 {
-			baud = SerialDefaultBaud
+		port := cfg.Device
+		if port == "" {
+			port = cfg.Address
 		}
-		serial, sErr := NewSerialInterface(name+"_serial", cfg.Interface, baud, cfg.Enabled)
-		if sErr != nil {
-			err = sErr
-		} else {
-			iface, err = NewRNodeInterface(
-				name,
-				serial,
-				cfg.Frequency,
-				uint32(cfg.Bandwidth), // #nosec G115
-				cfg.SF,
-				cfg.CR,
-				cfg.TXPower,
-			)
+		if port == "" {
+			port = "uart"
 		}
+		iface, err = NewRNodeInterface(name, cfg.Enabled, RNodeOptions{
+			Port:                  port,
+			Frequency:             cfg.FrequencyHz,
+			Bandwidth:             cfg.Bandwidth,
+			TXPower:               cfg.TXPower,
+			SF:                    cfg.SpreadingFactor,
+			CR:                    cfg.CodingRate,
+			FlowControl:           cfg.FlowControl,
+			IDInterval:            time.Duration(cfg.IDInterval) * time.Second,
+			Callsign:              cfg.IDCallsign,
+			STAirTimeLock:         rnodeAirtimeFromConfig(cfg.AirtimeLimitShort, cfg.AirtimeLimitShortSet),
+			LTAirTimeLock:         rnodeAirtimeFromConfig(cfg.AirtimeLimitLong, cfg.AirtimeLimitLongSet),
+			MaxReconnectTries:     MaxReconnectTriesFromConfig(cfg),
+			PanicOnInterfaceError: ctx != nil && ctx.PanicOnInterfaceError,
+		})
 	default:
 		return nil, fmt.Errorf("unsupported interface type %q on TinyGo", cfg.Type)
 	}

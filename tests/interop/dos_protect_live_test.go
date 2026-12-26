@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interop
@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/health"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/protect"
-	"quad4/reticulum-go/tests/interop/harness"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/tests/interop/harness"
 )
 
 // TestLiveDoSProtectionQuietNoSpuriousTrips runs under RUN_LIVE_INTEROP=1.
@@ -82,11 +82,11 @@ func TestLiveDoSProtectUDPIfaceQuietAndFlood(t *testing.T) {
 	if err := a.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer a.Stop()
+	defer func() { _ = a.Stop() }()
 	if err := b.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Stop()
+	defer func() { _ = b.Stop() }()
 
 	payload := []byte("quiet-live")
 	for range 20 {
@@ -153,14 +153,17 @@ func TestLiveDoSProtectAutoLearnOnUDP(t *testing.T) {
 	if err := a.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer a.Stop()
+	defer func() { _ = a.Stop() }()
 	if err := b.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer b.Stop()
+	defer func() { _ = b.Stop() }()
 
 	payload := []byte{1, 2, 3, 4, 5, 6, 7, 8}
-	deadline := time.Now().Add(45 * time.Second)
+	// Arming needs AdaptiveWarmupSamples plus AutoStableWindows consecutive
+	// quiet samples. Under suite load a single perturbed window restarts the
+	// stable count, so keep generous headroom over the ~20s minimum.
+	deadline := time.Now().Add(150 * time.Second)
 	for time.Now().Before(deadline) && e.Phase() != protect.AutoArmed {
 		_ = a.ProcessOutgoing(payload)
 		time.Sleep(250 * time.Millisecond)
@@ -174,6 +177,7 @@ func TestLiveDoSProtectAutoLearnOnUDP(t *testing.T) {
 
 	got.Store(0)
 	flood := make([]byte, 48)
+	flood[0] = 0x01
 	for range 500 {
 		_ = a.ProcessOutgoing(flood)
 	}
@@ -246,6 +250,9 @@ func baselineSamples(e *protect.Engine, iface string) int {
 // TestLiveDoSProtectMeshPeersDialQuiet dials real public mesh TCP peers when reachable.
 func TestLiveDoSProtectMeshPeersDialQuiet(t *testing.T) {
 	liveOrSkip(t)
+	if os.Getenv("RUN_PUBLIC_MESH") != "1" {
+		t.Skip("set RUN_PUBLIC_MESH=1 to dial public mesh peers")
+	}
 	t.Cleanup(func() { protect.SetDefault(nil) })
 	health.Default.Reset()
 
@@ -278,7 +285,7 @@ func TestLiveDoSProtectMeshPeersDialQuiet(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
 	var localHeld []net.Conn
 	defer func() {

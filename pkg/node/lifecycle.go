@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package node
@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // OnNetworkAvailable resumes interfaces and refreshes paths after sleep or wake.
@@ -28,6 +28,7 @@ func (n *Node) OnNetworkAvailable() error {
 	}
 	n.networkPaused = false
 	link.SetGlobalPaused(false)
+	interfaces.ResetEndpointQuarantines()
 
 	if !n.ownsInterfaces() {
 		return n.RefreshPathsWithDownDuration(downDuration)
@@ -39,12 +40,15 @@ func (n *Node) OnNetworkAvailable() error {
 		}
 		if !iface.IsOnline() {
 			if err := iface.Start(); err != nil {
-				debug.Log(debug.DebugCritical, "OnNetworkAvailable: start failed", "name", iface.GetName(), "error", err)
+				debug.Log(debug.DebugError, "OnNetworkAvailable: start failed", "name", iface.GetName(), "error", err)
 			} else if ni, ok := iface.(common.NetworkInterface); ok {
 				if err := n.transport.RegisterInterface(iface.GetName(), ni); err != nil {
 					_ = n.transport.ReplaceInterface(iface.GetName(), ni)
 				}
-				if _, ok := n.buffers[iface.GetName()]; !ok {
+				n.wiringMu.Lock()
+				_, hasBuf := n.buffers[iface.GetName()]
+				n.wiringMu.Unlock()
+				if !hasBuf {
 					n.handleInterface(ni)
 				}
 			}

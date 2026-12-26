@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -11,11 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestLinkRobustness_AgeIsNonNegative(t *testing.T) {
@@ -295,17 +294,17 @@ func TestLinkRobustness_IdentifyOverMTUClampedLink(t *testing.T) {
 
 func TestLinkRobustness_RequestResponseOverMTUClampedLink(t *testing.T) {
 	skipHeavyLinkTestsIfShort(t)
-	cfgA := &common.ReticulumConfig{}
+	cfgA := unstampedLinkConfig()
 	trA := transport.NewTransport(cfgA)
-	defer trA.Close()
+	defer func() { _ = trA.Close() }()
 	idA, err := identity.New()
 	if err != nil {
 		t.Fatalf("identity.New A: %v", err)
 	}
 
-	cfgB := &common.ReticulumConfig{}
+	cfgB := unstampedLinkConfig()
 	trB := transport.NewTransport(cfgB)
-	defer trB.Close()
+	defer func() { _ = trB.Close() }()
 
 	pa := NewPipeInterface("rrpipeA")
 	pb := NewPipeInterface("rrpipeB")
@@ -323,7 +322,7 @@ func TestLinkRobustness_RequestResponseOverMTUClampedLink(t *testing.T) {
 		t.Fatalf("destination.New: %v", err)
 	}
 	destA.AcceptsLinks(true)
-	destA.RegisterRequestHandler("echo", func(_ string, data []byte, _ []byte, _ []byte, _ *identity.Identity, _ int64) []byte {
+	_ = destA.RegisterRequestHandler("echo", func(_ string, data []byte, _ []byte, _ []byte, _ *identity.Identity, _ int64) []byte {
 		return append([]byte("echo:"), data...)
 	}, destination.AllowAll, nil)
 
@@ -403,7 +402,7 @@ func TestLinkRobustness_LargeRequestResponseResourceCompletes(t *testing.T) {
 	const maxBody = 8 * 1024
 	bodyLen := max(min(mdu*12+256, maxBody), mdu+64)
 	largeResponse := bytes.Repeat([]byte("L"), bodyLen)
-	respLink.destination.RegisterRequestHandler("echo_large", func(_ string, data []byte, _ []byte, _ []byte, _ *identity.Identity, _ int64) []byte {
+	_ = respLink.destination.RegisterRequestHandler("echo_large", func(_ string, data []byte, _ []byte, _ []byte, _ *identity.Identity, _ int64) []byte {
 		_ = data
 		return largeResponse
 	}, destination.AllowAll, nil)
@@ -437,7 +436,7 @@ func TestLinkRobustness_LargeOutboundRequestAsResourceCompletes(t *testing.T) {
 		t.Fatal("mdu must be positive")
 	}
 	largeReq := bytes.Repeat([]byte("Q"), mdu+128)
-	respLink.destination.RegisterRequestHandler("echo_req", func(_ string, data []byte, _ []byte, _ []byte, _ *identity.Identity, _ int64) []byte {
+	_ = respLink.destination.RegisterRequestHandler("echo_req", func(_ string, data []byte, _ []byte, _ []byte, _ *identity.Identity, _ int64) []byte {
 		return append([]byte("ok:"), data...)
 	}, destination.AllowAll, nil)
 

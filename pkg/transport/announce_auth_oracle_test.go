@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/health"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 type announceAuthSpy struct {
@@ -78,12 +78,15 @@ func signedAnnounceRaw(t *testing.T, tr *Transport, id *identity.Identity) (raw,
 // Guarantee: bad announce signature does not Remember, register path, or notify handlers.
 func TestOracleBadAnnounceSignatureLeavesStateClean(t *testing.T) {
 	health.Default.Reset()
-	tr := NewTransport(common.DefaultConfig())
-	defer tr.Close()
+	cfg := common.DefaultConfig()
+	cfg.Stamps.EnforceStampsSet = true
+	tr := NewTransport(cfg)
+	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}
 	iface.Name = "oracle-announce"
 	iface.Enabled = true
+	iface.Online = true
 	if err := tr.RegisterInterface("oracle-announce", iface); err != nil {
 		t.Fatalf("RegisterInterface: %v", err)
 	}
@@ -109,7 +112,7 @@ func TestOracleBadAnnounceSignatureLeavesStateClean(t *testing.T) {
 	badSig[sigStart] ^= 0x01
 
 	tr.HandlePacket(badSig, iface)
-	time.Sleep(150 * time.Millisecond)
+	waitInboundDrain(t, tr, 200*time.Millisecond)
 
 	if _, err := identity.Recall(destHash); err == nil {
 		t.Fatal("Remember ran after bad announce signature")
@@ -128,12 +131,15 @@ func TestOracleBadAnnounceSignatureLeavesStateClean(t *testing.T) {
 
 // Guarantee: destination hash mismatch after signature tamper still leaves state clean.
 func TestOracleBadAnnounceDestHashLeavesStateClean(t *testing.T) {
-	tr := NewTransport(common.DefaultConfig())
-	defer tr.Close()
+	cfg := common.DefaultConfig()
+	cfg.Stamps.EnforceStampsSet = true
+	tr := NewTransport(cfg)
+	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}
 	iface.Name = "oracle-dest"
 	iface.Enabled = true
+	iface.Online = true
 	if err := tr.RegisterInterface("oracle-dest", iface); err != nil {
 		t.Fatalf("RegisterInterface: %v", err)
 	}
@@ -155,7 +161,7 @@ func TestOracleBadAnnounceDestHashLeavesStateClean(t *testing.T) {
 	tampered[destStart] ^= 0x01
 
 	tr.HandlePacket(tampered, iface)
-	time.Sleep(150 * time.Millisecond)
+	waitInboundDrain(t, tr, 200*time.Millisecond)
 
 	if _, err := identity.Recall(destHash); err == nil {
 		t.Fatal("Remember ran after tampered announce header")
@@ -171,12 +177,15 @@ func TestOracleBadAnnounceDestHashLeavesStateClean(t *testing.T) {
 // Guarantee: dest hash already known under a different public key is rejected
 // and does not replace the stored key, register a path, or notify handlers.
 func TestOracleAnnouncePublicKeyMismatchLeavesStateClean(t *testing.T) {
-	tr := NewTransport(common.DefaultConfig())
-	defer tr.Close()
+	cfg := common.DefaultConfig()
+	cfg.Stamps.EnforceStampsSet = true
+	tr := NewTransport(cfg)
+	defer func() { _ = tr.Close() }()
 
 	iface := &mockInterface{}
 	iface.Name = "oracle-mismatch"
 	iface.Enabled = true
+	iface.Online = true
 	if err := tr.RegisterInterface("oracle-mismatch", iface); err != nil {
 		t.Fatalf("RegisterInterface: %v", err)
 	}
@@ -199,7 +208,7 @@ func TestOracleAnnouncePublicKeyMismatchLeavesStateClean(t *testing.T) {
 	}
 
 	tr.HandlePacket(annRaw, iface)
-	time.Sleep(150 * time.Millisecond)
+	waitInboundDrain(t, tr, 200*time.Millisecond)
 
 	recalled, err := identity.Recall(destHash)
 	if err != nil {

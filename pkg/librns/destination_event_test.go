@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 package librns_test
 
 import (
 	"testing"
 
-	"quad4/reticulum-go/pkg/librns"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/librns"
 )
 
 func TestDestinationCreateSurfacesPacketEvents(t *testing.T) {
@@ -41,7 +41,7 @@ func TestDestinationCreateSurfacesPacketEvents(t *testing.T) {
 	if librns.EventDestinationData != 11 {
 		t.Fatalf("EventDestinationData = %d want 11", librns.EventDestinationData)
 	}
-	if librns.Version() != "1.5" {
-		t.Fatalf("Version = %s want 1.5", librns.Version())
+	if librns.Version() != "1.6" {
+		t.Fatalf("Version = %s want 1.6", librns.Version())
 	}
 }

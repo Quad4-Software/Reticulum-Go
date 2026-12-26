@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build js && wasm
@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 type testAnnounceHandler struct {
@@ -53,6 +53,9 @@ func TestTwoPeersAnnounce(t *testing.T) {
 	tmpDirB, _ := os.MkdirTemp("", "reticulum_peerB")
 	defer os.RemoveAll(tmpDirB)
 
+	if os.Getenv("RETICULUM_LIVE_WS") != "1" {
+		t.Skip("set RETICULUM_LIVE_WS=1 to run tests against socket.quad4.io")
+	}
 	wsURL := "wss://socket.quad4.io/ws"
 
 	os.Setenv("RETICULUM_STORAGE_PATH", tmpDirA)

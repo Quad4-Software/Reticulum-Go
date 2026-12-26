@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package controlapi
@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 // TestBughuntHTTPBodyTooLargeRejectsOversizedJSON ensures HTTP bodies cannot
@@ -37,7 +37,7 @@ func TestBughuntHTTPBodyTooLargeRejectsOversizedJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status=%d body=%s want 413", resp.StatusCode, body)

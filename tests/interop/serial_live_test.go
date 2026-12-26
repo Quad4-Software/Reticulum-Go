@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live serial interop: Go SerialInterface against Python HDLC peer on a PTY.
@@ -14,14 +14,21 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/creack/pty"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	rlink "git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestLiveInteropSerialPythonEcho(t *testing.T) {
@@ -37,7 +44,7 @@ func TestLiveInteropSerialPythonEcho(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pty.Open: %v", err)
 	}
-	defer master.Close()
+	defer func() { _ = master.Close() }()
 	slavePath := slave.Name()
 	_ = slave.Close()
 
@@ -89,7 +96,7 @@ func TestLiveInteropSerialPythonEcho(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSerialInterface: %v", err)
 	}
-	defer si.Stop()
+	defer func() { _ = si.Stop() }()
 
 	var received atomic.Int32
 	var last []byte
@@ -115,5 +122,132 @@ func TestLiveInteropSerialPythonEcho(t *testing.T) {
 	}
 	if !bytes.Equal(last, payload) {
 		t.Fatalf("payload = %x, want %x", last, payload)
+	}
+}
+
+// writePythonSerialConfig writes a Python Reticulum config with a
+// SerialInterface on the given device path.
+func writePythonSerialConfig(t *testing.T, dir, device string) {
+	t.Helper()
+	cfg := strings.Join([]string{
+		"[reticulum]",
+		"enable_transport = false",
+		"share_instance = no",
+		"loglevel = 4",
+		"",
+		"[interfaces]",
+		"",
+		"[[py_serial]]",
+		"type = SerialInterface",
+		"enabled = yes",
+		"port = " + device,
+		"speed = 115200",
+		// Keep the stamped wire shape but cheap to mine on slow runners.
+		"[stamps]",
+		"destination_value = 8",
+		"destination_cost = 8",
+		"lr_cost = 8",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLiveInteropSerialRNSSession runs a full RNS stack over a PTY pair: Go
+// SerialInterface on the master, Python SerialInterface on the slave, with an
+// announce and a link echo.
+func TestLiveInteropSerialRNSSession(t *testing.T) {
+	liveOrSkip(t)
+	if _, err := exec.LookPath(pythonExe()); err != nil {
+		t.Skip("python not available")
+	}
+	if err := exec.Command(pythonExe(), "-c", "import serial").Run(); err != nil {
+		t.Skip("pyserial not available")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), pyProcShortTimeout)
+	defer cancel()
+
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	defer func() { _ = master.Close() }()
+	slavePath := slave.Name()
+	// Keep the slave fd open for the whole test: with no slave open, reads on
+	// the master return EIO and the serial interface tears itself down before
+	// Python can open the device.
+	defer func() { _ = slave.Close() }()
+
+	tr := transport.NewTransport(interopPeerConfig())
+	defer func() { _ = tr.Close() }()
+
+	si, err := interfaces.NewSerialInterface("go_serial", true, interfaces.SerialOptions{
+		Device:    "pty-master",
+		Speed:     115200,
+		FrameIdle: 100 * time.Millisecond,
+		Open: func(interfaces.SerialOptions) (interfaces.SerialPort, error) {
+			return master, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSerialInterface: %v", err)
+	}
+	if err := tr.RegisterInterface("go_serial", si); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := si.Start(); err != nil {
+		t.Fatalf("start serial: %v", err)
+	}
+	if err := tr.InitializePathRequestHandler(); err != nil {
+		t.Fatalf("path handler: %v", err)
+	}
+
+	pyCfg := t.TempDir()
+	writePythonSerialConfig(t, pyCfg, slavePath)
+	cmd, _, pyHash := startPythonEchoPeer(t, ctx, pyCfg)
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	if err := waitPathOn(ctx, tr, pyHash, "go_serial", 45*time.Second); err != nil {
+		t.Fatalf("path to python over serial: %v", err)
+	}
+
+	srvID, err := identity.Recall(pyHash)
+	if err != nil {
+		t.Fatalf("recall: %v", err)
+	}
+	destOut, err := destination.FromHash(pyHash, srvID, destination.Single, tr)
+	if err != nil {
+		t.Fatalf("from hash: %v", err)
+	}
+	established := make(chan struct{})
+	lnk := rlink.NewLink(destOut, tr, si, func(_ *rlink.Link) {
+		close(established)
+	}, nil)
+	defer lnk.Teardown()
+	echoed := make(chan struct{})
+	lnk.SetPacketCallback(func(data []byte, _ *packet.Packet) {
+		close(echoed)
+	})
+	if err := lnk.Establish(); err != nil {
+		t.Fatalf("establish: %v", err)
+	}
+	select {
+	case <-established:
+	case <-time.After(45 * time.Second):
+		t.Fatal("link establish timeout over serial")
+	}
+	lnk.Start()
+	if err := lnk.SendPacket([]byte("serial-echo")); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	select {
+	case <-echoed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no echo from python over serial")
 	}
 }

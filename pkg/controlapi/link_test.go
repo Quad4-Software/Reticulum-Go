@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package controlapi
@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // TestRequestResponseBridgeDirect exercises wireRequestHandler's blocking
@@ -41,7 +41,7 @@ func TestRequestResponseBridgeDirect(t *testing.T) {
 	}
 
 	ws := dialControlAPIWS(t, ts.URL, fmt.Sprintf("/v1/sessions/%s/events", sessionID), authKey)
-	defer ws.conn.Close()
+	defer func() { _ = ws.conn.Close() }()
 
 	sess, ok := srv.session(sessionID)
 	if !ok {
@@ -101,10 +101,10 @@ func TestParseAllowMode(t *testing.T) {
 		t.Errorf("default allow = (%v, %v, %v), want (AllowAll, nil, nil)", allow, list, err)
 	}
 	if allow, _, err := parseAllowMode("all", nil); err != nil || allow != 0x01 {
-		t.Errorf("allow=all -> (%v, %v)", allow, err)
+		t.Errorf("allow=all: (%v, %v)", allow, err)
 	}
 	if allow, _, err := parseAllowMode("none", nil); err != nil || allow != 0x00 {
-		t.Errorf("allow=none -> (%v, %v)", allow, err)
+		t.Errorf("allow=none: (%v, %v)", allow, err)
 	}
 	if _, _, err := parseAllowMode("list", nil); err == nil {
 		t.Error("allow=list with no identities should error")
@@ -112,7 +112,7 @@ func TestParseAllowMode(t *testing.T) {
 	hashHex := hex.EncodeToString(bytes.Repeat([]byte{0xAA}, 16))
 	allow, list, err := parseAllowMode("list", []string{hashHex})
 	if err != nil || allow != 0x02 || len(list) != 1 {
-		t.Errorf("allow=list -> (%v, %v, %v)", allow, list, err)
+		t.Errorf("allow=list: (%v, %v, %v)", allow, list, err)
 	}
 	if _, _, err := parseAllowMode("list", []string{"not-hex"}); err == nil {
 		t.Error("allow=list with invalid hex should error")
@@ -132,7 +132,7 @@ func TestLinkOpenValidation(t *testing.T) {
 	sessionID, _ := session["session_id"].(string)
 
 	ws := dialControlAPIWS(t, ts.URL, fmt.Sprintf("/v1/sessions/%s/events", sessionID), authKey)
-	defer ws.conn.Close()
+	defer func() { _ = ws.conn.Close() }()
 
 	ws.sendText(t, []byte(`{"type":"link.open","destination_hash":"not-hex"}`))
 	raw := ws.recvText(t, 2*time.Second)
@@ -209,15 +209,13 @@ const pipeTestBitrate = 1_000_000
 
 func newPipeInterface(name string) *pipeInterface {
 	return &pipeInterface{
-		BaseInterface: common.BaseInterface{
-			Name:    name,
-			Type:    common.IFTypeUDP,
-			Mode:    common.IFModeFull,
-			Enabled: true,
-			Online:  true,
-			MTU:     common.DefaultMTU,
-			Bitrate: pipeTestBitrate,
-		},
+		Name:    name,
+		Type:    common.IFTypeUDP,
+		Mode:    common.IFModeFull,
+		Enabled: true,
+		Online:  true,
+		MTU:     common.DefaultMTU,
+		Bitrate: pipeTestBitrate,
 	}
 }
 
@@ -250,6 +248,12 @@ func newLinkTestServer(t *testing.T) (*Server, *transport.Transport, []byte) {
 
 	cfg := common.DefaultConfig()
 	cfg.RPCKey = key
+	// These tests announce over an in-process pipe and wait for path
+	// propagation. The 1.6.1 default announce stamp would defer the
+	// announce past the path deadline.
+	cfg.Stamps.StampDestinationsSet = true
+	cfg.Stamps.EnforceStampsSet = true
+	cfg.Stamps.StampLRsSet = true
 
 	tr := transport.NewTransport(cfg)
 	t.Cleanup(func() { _ = tr.Close() })
@@ -316,7 +320,7 @@ func TestLinkAndRequestLifecycle(t *testing.T) {
 	}
 
 	wsA := dialControlAPIWS(t, tsA.URL, fmt.Sprintf("/v1/sessions/%s/events", sessionIDA), authA)
-	defer wsA.conn.Close()
+	defer func() { _ = wsA.conn.Close() }()
 
 	resp, _ = doJSON(t, http.MethodPost, fmt.Sprintf("%s/v1/sessions/%s/destinations/%s/announce", tsA.URL, sessionIDA, destHashA), authA, nil)
 	if resp.StatusCode != http.StatusNoContent {
@@ -336,7 +340,7 @@ func TestLinkAndRequestLifecycle(t *testing.T) {
 	}
 
 	wsB := dialControlAPIWS(t, tsB.URL, fmt.Sprintf("/v1/sessions/%s/events", sessionIDB), authB)
-	defer wsB.conn.Close()
+	defer func() { _ = wsB.conn.Close() }()
 
 	wsB.sendText(t, fmt.Appendf(nil, `{"type":"link.open","destination_hash":%q}`, destHashA))
 

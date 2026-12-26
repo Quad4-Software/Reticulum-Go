@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
+
+//go:build !rns_slim
 
 package interfaces
 
@@ -10,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/i2p"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/i2p"
 )
 
 func liveI2POrSkip(t *testing.T) {
@@ -46,7 +48,7 @@ func TestLiveI2PInterfaceConnectable(t *testing.T) {
 	if err := iface.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer iface.Stop()
+	defer func() { _ = iface.Stop() }()
 
 	deadline := time.Now().Add(2 * time.Minute)
 	for iface.Base32() == "" && time.Now().Before(deadline) {

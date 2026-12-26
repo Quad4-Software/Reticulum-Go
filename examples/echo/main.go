@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 package main
 
@@ -12,13 +12,13 @@ import (
 	"syscall"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // Echo is a small client/server demo. The client sends a
@@ -267,9 +267,15 @@ func clientLoop(destHash []byte, t *transport.Transport, timeout float64) error 
 				continue
 			}
 
+			randomHash, err := identity.GetRandomHash()
+			if err != nil {
+				debug.Log(debug.DebugError, "Failed to get random hash", "error", err)
+				os.Exit(1)
+			}
+
 			echoRequest := packet.NewPacket(
 				destination.Single,
-				identity.GetRandomHash(),
+				randomHash,
 				packet.PacketTypeData,
 				packet.ContextNone,
 				0,

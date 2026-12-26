@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // linkBoundIface is a minimal [LinkInterface] bound to a [common.NetworkInterface].
@@ -40,7 +40,7 @@ func (l *linkBoundIface) LinkedNetworkInterface() common.NetworkInterface { retu
 
 func TestUnregisterInterfaceScrubsRegisteredLinks(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	iface := mockIface("wan", true)
 	if err := tr.RegisterInterface("wan", iface); err != nil {

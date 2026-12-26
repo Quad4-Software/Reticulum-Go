@@ -1,12 +1,14 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
+
+//go:build !rns_slim
 
 package interfaces
 
 import (
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestNewFromConfigI2PInterface(t *testing.T) {
@@ -23,7 +25,7 @@ func TestNewFromConfigI2PInterface(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *I2PInterface, got %T", iface)
 	}
-	defer parent.Stop()
+	defer func() { _ = parent.Stop() }()
 	if parent.bindPort == 0 {
 		t.Fatal("expected bind port")
 	}

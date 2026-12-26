@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Sudo-Ivan / Quad4.io
 
 package transport
@@ -71,12 +71,6 @@ const (
 	MsgpackArray2     byte = 0x92
 	MsgpackBin8       byte = 0xc4
 	MsgpackBin8MaxLen      = 255
-)
-
-// Single-byte boolean wire encoding used in path-request frames.
-const (
-	wireFlagFalse byte = 0x00
-	wireFlagTrue  byte = 0x01
 )
 
 // Tunables for transport bookkeeping.

@@ -10,7 +10,7 @@ import (
 	"net"
 	"sync"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 type UDPInterface struct {

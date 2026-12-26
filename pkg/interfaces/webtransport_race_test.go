@@ -1,6 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
-//go:build !js
+//go:build !js && !rns_slim
 
 package interfaces
 
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestWebTransportRaceStopSend(t *testing.T) {
@@ -24,7 +24,7 @@ func TestWebTransportRaceStopSend(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 	port = listenWTPort(t, srv)
 
 	cli, err := NewWebTransportClientInterfaceWithRetries("wt_race_cli", "127.0.0.1", port, "/rns", true, 20, WebTransportClientOptions{})

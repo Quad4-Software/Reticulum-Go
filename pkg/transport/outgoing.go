@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -8,13 +8,17 @@ import (
 	"fmt"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // ErrInterfaceReceiveOnly is returned when transmit is blocked by outgoing=no.
 var ErrInterfaceReceiveOnly = common.ErrInterfaceReceiveOnly
+
+// ErrIFACOnlyClear is returned when ifac_only refuses origination on an
+// interface that has no Interface Access Code.
+var ErrIFACOnlyClear = errors.New("ifac_only blocks transmit on an interface without IFAC")
 
 // AllowsOutgoing reports whether iface may transmit. Interfaces without an
 // explicit AllowsOutgoing method default to true (tests and minimal mocks).
@@ -57,9 +61,15 @@ func (t *Transport) sendGroupBroadcast(p *packet.Packet) error {
 	}
 
 	sent := 0
+	blockedClear := 0
 	var lastErr error
 	for _, iface := range ifaces {
 		if iface == nil || !iface.IsEnabled() || !iface.IsOnline() {
+			continue
+		}
+		if !t.AllowLocalIFACEgress(iface) {
+			blockedClear++
+			t.noteIFACRelayDrop(nil, iface)
 			continue
 		}
 		if err := sendOnInterface(iface, data, ""); err != nil {
@@ -72,6 +82,9 @@ func (t *Transport) sendGroupBroadcast(p *packet.Packet) error {
 		sent++
 	}
 	if sent == 0 {
+		if blockedClear > 0 && lastErr == nil {
+			return ErrIFACOnlyClear
+		}
 		if lastErr != nil {
 			return lastErr
 		}

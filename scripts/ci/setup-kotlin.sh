@@ -1,14 +1,14 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-Reticulum
 # Copyright (c) 2024-2026 Quad4.io
 #
 # Install a pinned Kotlin compiler for CI. Usage:
 #   sh scripts/ci/setup-kotlin.sh [version] [install_dir]
-# Example version: 2.1.10
+# Example version: 2.5.0
 
 set -eu
 
-VERSION="${1:-${CI_KOTLIN_VERSION:-2.1.10}}"
+VERSION="${1:-${CI_KOTLIN_VERSION:-2.5.0}}"
 INSTALL_DIR="${2:-${KOTLIN_INSTALL_DIR:-$HOME/.local/kotlin}}"
 
 OS="$(uname -s)"
@@ -56,5 +56,10 @@ if [ -n "${GITHUB_ENV:-}" ]; then
 	echo "KOTLIN_HOME=$INSTALL_DIR" >>"$GITHUB_ENV"
 fi
 echo "Kotlin installed: $(command -v kotlinc)"
-kotlinc -version
+GOT="$(kotlinc -version 2>&1 | head -n1)"
+echo "$GOT"
+case "$GOT" in
+	*"$VERSION"*) ;;
+	*) echo "error: resolved Kotlin does not match pinned ${VERSION} (got: $GOT)" >&2; exit 1 ;;
+esac
 echo "KOTLIN_HOME=$INSTALL_DIR"

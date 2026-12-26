@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interop
@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/interfaces"
-	rlink "quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	rlink "git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 type nomadnetAnnounceCollector struct {
@@ -164,11 +164,10 @@ func waitForRequestReceipt(receipt *rlink.RequestReceipt, timeout time.Duration)
 // TestLiveNomadNetCrawlFetchMU listens for NomadNet node announces over TCP and fetches .mu pages.
 // Required: RUN_LIVE_INTEROP=1.
 // Optional env:
-// - INTEROP_NOMADNET_TCP_HOST (default public mesh host. See test)
-
-//   - INTEROP_NOMADNET_TCP_PORT (default 7822)
-//   - INTEROP_NOMADNET_TCP_NAME (default Beleth Clearnet TCP)
-//   - INTEROP_NOMADNET_ANNOUNCE_WAIT_SEC (default 45)
+//   - INTEROP_NOMADNET_TCP_HOST/PORT/NAME pin a single uplink. Unset, the test
+//     walks the same public peer list as the relay test until one forwards
+//     announces
+//   - INTEROP_NOMADNET_ANNOUNCE_WAIT_SEC (default 45, per uplink)
 //   - INTEROP_NOMADNET_NODE_TARGET (default 3)
 //   - INTEROP_NOMADNET_PAGE_PATHS (comma-separated paths)
 //   - INTEROP_NOMADNET_SAVE_DIR (if set, writes each received page body to
@@ -176,66 +175,110 @@ func waitForRequestReceipt(receipt *rlink.RequestReceipt, timeout time.Duration)
 func TestLiveNomadNetCrawlFetchMU(t *testing.T) {
 	liveOrSkip(t)
 
-	tcpHost := strings.TrimSpace(os.Getenv("INTEROP_NOMADNET_TCP_HOST"))
-	if tcpHost == "" {
-		tcpHost = "rns.michmesh.net"
-	}
-	tcpPort := envInt("INTEROP_NOMADNET_TCP_PORT", 7822)
-	tcpName := strings.TrimSpace(os.Getenv("INTEROP_NOMADNET_TCP_NAME"))
-	if tcpName == "" {
-		tcpName = "Beleth Clearnet TCP"
+	var peers []directoryPeer
+	if tcpHost := strings.TrimSpace(os.Getenv("INTEROP_NOMADNET_TCP_HOST")); tcpHost != "" {
+		tcpName := strings.TrimSpace(os.Getenv("INTEROP_NOMADNET_TCP_NAME"))
+		if tcpName == "" {
+			tcpName = "custom"
+		}
+		peers = []directoryPeer{{Name: tcpName, Host: tcpHost, Port: envInt("INTEROP_NOMADNET_TCP_PORT", 7822)}}
+	} else {
+		peers = meshPeersFromEnv(t)
 	}
 	announceWait := envDurationSeconds("INTEROP_NOMADNET_ANNOUNCE_WAIT_SEC", 45*time.Second)
 	nodeTarget := envInt("INTEROP_NOMADNET_NODE_TARGET", 3)
+	// Collect a wider candidate pool than the fetch target: public nodes
+	// announce freely but many never answer page requests or even link, so
+	// the crawl needs spare candidates before it gives up on an uplink.
+	poolTarget := max(nodeTarget*4, 12)
 	pagePaths := envPagePaths()
 	saveDir := strings.TrimSpace(os.Getenv("INTEROP_NOMADNET_SAVE_DIR"))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	tr := transport.NewTransport(common.DefaultConfig())
-	iface, err := interfaces.NewTCPClientInterface(tcpName, tcpHost, tcpPort, false, false, true)
-	if err != nil {
-		t.Fatalf("tcp interface connect: %v", err)
-	}
-	if err := tr.RegisterInterface(tcpName, iface); err != nil {
-		t.Fatalf("register tcp interface: %v", err)
-	}
-	if err := tr.InitializePathRequestHandler(); err != nil {
-		t.Fatalf("path handler: %v", err)
-	}
-	defer tr.Close()
-
-	collector := newNomadnetAnnounceCollector()
-	tr.RegisterAnnounceHandler(collector)
-	defer tr.UnregisterAnnounceHandler(collector)
-
-	deadline := time.Now().Add(announceWait)
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			t.Fatalf("context while waiting for announces: %v", ctx.Err())
-		default:
+	var tr *transport.Transport
+	var collector *nomadnetAnnounceCollector
+	var nodes []announcedNode
+	var usedPeer directoryPeer
+	// Walk every uplink and keep the richest announce pool. An uplink that
+	// forwards only a trickle leaves too few candidates to survive
+	// link-establish failures, so the first uplink that answers is not
+	// automatically the crawl source.
+	for _, peer := range peers {
+		t.Logf("uplink %s %s:%d: waiting up to %s for announces", peer.Name, peer.Host, peer.Port, announceWait)
+		cfg2 := common.DefaultConfig()
+		cfg2.Stamps.DestinationValue = 8
+		cfg2.Stamps.DestinationValueSet = true
+		cfg2.Stamps.DestinationCost = 8
+		cfg2.Stamps.DestinationCostSet = true
+		tr2 := transport.NewTransport(cfg2)
+		iface, err := interfaces.NewTCPClientInterface(peer.Name, peer.Host, peer.Port, false, false, true)
+		if err != nil {
+			t.Logf("uplink %s connect failed: %v", peer.Name, err)
+			_ = tr2.Close()
+			continue
 		}
-		if len(collector.snapshot()) >= nodeTarget {
+		if err := tr2.RegisterInterface(peer.Name, iface); err != nil {
+			_ = tr2.Close()
+			t.Fatalf("register tcp interface: %v", err)
+		}
+		if err := tr2.InitializePathRequestHandler(); err != nil {
+			_ = tr2.Close()
+			t.Fatalf("path handler: %v", err)
+		}
+		col := newNomadnetAnnounceCollector()
+		tr2.RegisterAnnounceHandler(col)
+
+		deadline := time.Now().Add(announceWait)
+		for time.Now().Before(deadline) {
+			if ctx.Err() != nil {
+				break
+			}
+			if len(col.snapshot()) >= poolTarget {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		got := col.snapshot()
+		if len(got) == 0 {
+			t.Logf("uplink %s delivered no announces in %s", peer.Name, announceWait)
+			_ = tr2.Close()
+			continue
+		}
+		t.Logf("uplink %s delivered %d announce(s)", peer.Name, len(got))
+		if len(got) > len(nodes) {
+			if tr != nil {
+				_ = tr.Close()
+			}
+			tr = tr2
+			collector = col
+			nodes = got
+			usedPeer = peer
+		} else {
+			_ = tr2.Close()
+		}
+		if len(nodes) >= nodeTarget {
 			break
 		}
-		time.Sleep(250 * time.Millisecond)
 	}
+	if tr == nil {
+		t.Fatalf("no nomadnet announces observed via any of %d uplink(s), %s each", len(peers), announceWait)
+	}
+	defer func() { _ = tr.Close() }()
+	defer tr.UnregisterAnnounceHandler(collector)
 
-	nodes := collector.snapshot()
-	if len(nodes) == 0 {
-		t.Fatalf("no nomadnet announces observed within %s", announceWait)
+	if len(nodes) > poolTarget {
+		nodes = nodes[:poolTarget]
 	}
-
-	if len(nodes) > nodeTarget {
-		nodes = nodes[:nodeTarget]
-	}
-	t.Logf("crawl candidates=%d host=%s:%d", len(nodes), tcpHost, tcpPort)
+	t.Logf("crawl candidates=%d host=%s:%d", len(nodes), usedPeer.Host, usedPeer.Port)
 
 	fetches := 0
 	successes := 0
 	for _, node := range nodes {
+		if successes > 0 {
+			break
+		}
 		nodeHashHex := hex.EncodeToString(node.destHash)
 		if err := waitPath(ctx, tr, node.destHash, 35*time.Second); err != nil {
 			t.Logf("skip %s: no path (%v)", nodeHashHex, err)

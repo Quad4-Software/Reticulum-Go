@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"time"
 
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
 )
 
 // RunDebug prints effective runtime diagnostics via shared-instance RPC.
@@ -19,17 +19,25 @@ func RunDebug(args []string, opt ...Options) int {
 	stdout, stderr := cliIO(opt)
 	fs := flag.NewFlagSet("debug", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configDir := fs.String("config", "", "path to config directory")
+	configDir := fs.String("config", "", "path to config file or directory")
 	jsonOut := fs.Bool("json", false, "emit JSON")
 	rates := fs.Bool("rates", false, "include rate table")
 	timeout := fs.Duration("timeout", 10*time.Second, "RPC timeout")
-	if err := fs.Parse(args); err != nil {
+	bindFlagUsage(fs, "reticulum-go debug - runtime diagnostics",
+		"Prints effective config, rate table, and RPC dump from a running daemon.",
+		[]helpLine{
+			{Cmd: "reticulum-go debug [flags]"},
+		},
+		"reticulum-go debug",
+		"reticulum-go debug -json -rates",
+	)
+	if err := parseAll(fs, args); err != nil {
 		return 2
 	}
 
 	cfg, err := rnsutil.LoadConfigDir(*configDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "config: %v\n", err)
+		diagErr(stderr, "config", err)
 		return 1
 	}
 
@@ -64,8 +72,8 @@ func RunDebug(args []string, opt ...Options) int {
 			_ = enc.Encode(out)
 			return 1
 		}
-		fmt.Fprintf(stderr, "rpc: %v\n", err)
-		fmt.Fprintf(stdout, "config_path=%s log_level=%d goos=%s goarch=%s\n",
+		diagErr(stderr, "rpc", err)
+		_, _ = fmt.Fprintf(stdout, "config_path=%s log_level=%d goos=%s goarch=%s\n",
 			out.ConfigPath, out.LogLevel, out.GOOS, out.GOARCH)
 		return 1
 	}
@@ -97,26 +105,26 @@ func RunDebug(args []string, opt ...Options) int {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(out); err != nil {
-			fmt.Fprintf(stderr, "json: %v\n", err)
+			diagErr(stderr, "json", err)
 			return 1
 		}
 		return 0
 	}
 
-	fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "config_path "), out.ConfigPath)
-	fmt.Fprintf(stdout, "%s : %d\n", infoMsg(stdout, "log_level   "), out.LogLevel)
-	fmt.Fprintf(stdout, "%s : %d\n", infoMsg(stdout, "debug_level "), out.DebugLevel)
-	fmt.Fprintf(stdout, "%s : %s/%s\n", infoMsg(stdout, "platform    "), out.GOOS, out.GOARCH)
-	fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "rpc_addr    "), out.RPCAddr)
+	_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "config_path "), out.ConfigPath)
+	_, _ = fmt.Fprintf(stdout, "%s : %d\n", infoMsg(stdout, "log_level   "), out.LogLevel)
+	_, _ = fmt.Fprintf(stdout, "%s : %d\n", infoMsg(stdout, "debug_level "), out.DebugLevel)
+	_, _ = fmt.Fprintf(stdout, "%s : %s/%s\n", infoMsg(stdout, "platform    "), out.GOOS, out.GOARCH)
+	_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "rpc_addr    "), out.RPCAddr)
 	if out.Error != "" {
-		fmt.Fprintf(stdout, "%s : %s\n", errMsg(stdout, "rpc_error   "), out.Error)
+		_, _ = fmt.Fprintf(stdout, "%s : %s\n", errMsg(stdout, "rpc_error   "), out.Error)
 		return 1
 	}
-	fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "transport_id"), out.TransportID)
-	fmt.Fprintf(stdout, "%s : %.1f\n", infoMsg(stdout, "uptime_sec  "), out.UptimeSec)
-	fmt.Fprintf(stdout, "%s : %d\n", infoMsg(stdout, "interfaces  "), out.InterfaceN)
+	_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "transport_id"), out.TransportID)
+	_, _ = fmt.Fprintf(stdout, "%s : %.1f\n", infoMsg(stdout, "uptime_sec  "), out.UptimeSec)
+	_, _ = fmt.Fprintf(stdout, "%s : %d\n", infoMsg(stdout, "interfaces  "), out.InterfaceN)
 	if *rates {
-		fmt.Fprintf(stdout, "%s : %d entries\n", infoMsg(stdout, "rate_table  "), out.RateTableLen)
+		_, _ = fmt.Fprintf(stdout, "%s : %d entries\n", infoMsg(stdout, "rate_table  "), out.RateTableLen)
 	}
 	return 0
 }

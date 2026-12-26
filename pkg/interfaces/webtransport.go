@@ -1,7 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
-
-//go:build !js && !tinygo
+//go:build !js && !rns_slim && !tinygo
 
 package interfaces
 
@@ -21,8 +20,9 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
 )
 
 const (
@@ -35,6 +35,44 @@ const (
 	wtHandshakeTimeout = 10 * time.Second
 	wtIdleTimeout      = 60 * time.Second
 )
+
+func init() {
+	registerBuiltinFromConfig("WebTransportClientInterface", newWebTransportClientFromConfig)
+	registerBuiltinFromConfig("WebTransportServerInterface", newWebTransportServerFromConfig)
+}
+
+func newWebTransportClientFromConfig(name string, cfg *common.InterfaceConfig, _ *FromConfigContext) (Interface, error) {
+	return NewWebTransportClientInterfaceWithRetries(
+		name,
+		cfg.TargetHost,
+		cfg.TargetPort,
+		cfg.Path,
+		cfg.Enabled,
+		MaxReconnectTriesFromConfig(cfg),
+		WebTransportClientOptions{
+			CertFile:      cfg.CertFile,
+			KeyFile:       cfg.KeyFile,
+			PeerKey:       cfg.PeerKey,
+			SNI:           cfg.SNI,
+			TransportMode: cfg.TransportMode,
+		},
+	)
+}
+
+func newWebTransportServerFromConfig(name string, cfg *common.InterfaceConfig, _ *FromConfigContext) (Interface, error) {
+	return NewWebTransportServerInterface(
+		name,
+		cfg.Address,
+		cfg.Port,
+		cfg.Path,
+		WebTransportServerOptions{
+			CertFile:      cfg.CertFile,
+			KeyFile:       cfg.KeyFile,
+			PeerKey:       cfg.PeerKey,
+			TransportMode: cfg.TransportMode,
+		},
+	)
+}
 
 // WebTransportClientOptions holds optional TLS and carriage settings for a client.
 type WebTransportClientOptions struct {
@@ -189,6 +227,7 @@ type WebTransportClientInterface struct {
 	txMu              sync.Mutex
 	readBuf           []byte
 	recvCancel        context.CancelFunc
+	readerActive      atomic.Bool
 
 	DatagramsRX    atomic.Uint64
 	DatagramsTX    atomic.Uint64
@@ -232,6 +271,7 @@ func NewWebTransportClientInterfaceWithRetries(name, host string, port int, path
 		txFrame:           make([]byte, 0, DefaultMTU*2+4),
 	}
 	wc.MTU = DefaultMTU
+	wc.Bitrate = BitrateGuess
 	wc.initReconnectDriver()
 	if enabled {
 		wc.startReconnect()
@@ -250,12 +290,12 @@ func (wc *WebTransportClientInterface) initReconnectDriver() {
 func (wc *WebTransportClientInterface) dialSession() (net.Conn, error) {
 	url := fmt.Sprintf("https://%s%s", net.JoinHostPort(wc.targetHost, fmt.Sprintf("%d", wc.targetPort)), wc.path)
 	tlsConf := buildWTClientTLS(wc.sni, wc.peerPin, wc.clientCert)
-	d := &webtransport.Dialer{
+	d := &webtransport.Transport{
 		TLSClientConfig:      tlsConf,
 		QUICConfig:           wtQUICConfig(),
 		ApplicationProtocols: []string{wtAppProtocol},
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), wtDialTimeout)
 	defer cancel()
@@ -353,15 +393,19 @@ func (wc *WebTransportClientInterface) Start() error {
 		recvCtx, recvCancel := context.WithCancel(context.Background())
 		wc.recvCancel = recvCancel
 		mode := wc.mode
+		startReaders := wc.readerActive.CompareAndSwap(false, true)
 		wc.Mutex.Unlock()
-		switch mode {
-		case wtModeStream:
-			go wc.streamReadLoop()
-		case wtModeDual:
-			go wc.datagramRecvLoop(recvCtx)
-			go wc.acceptStreamLoop(recvCtx)
-		default:
-			go wc.datagramRecvLoop(recvCtx)
+		// Repeat Start calls while connected must not stack read loops.
+		if startReaders {
+			switch mode {
+			case wtModeStream:
+				go wc.streamReadLoop()
+			case wtModeDual:
+				go wc.datagramRecvLoop(recvCtx)
+				go wc.acceptStreamLoop(recvCtx)
+			default:
+				go wc.datagramRecvLoop(recvCtx)
+			}
 		}
 		return nil
 	}
@@ -391,6 +435,7 @@ func (wc *WebTransportClientInterface) Stop() error {
 	wc.Online = false
 	cancel := wc.recvCancel
 	wc.recvCancel = nil
+	wc.readerActive.Store(false)
 	conn := wc.conn
 	wc.conn = nil
 	wc.Mutex.Unlock()
@@ -584,7 +629,7 @@ func (wc *WebTransportClientInterface) acceptStreamLoop(ctx context.Context) {
 }
 
 func (wc *WebTransportClientInterface) readHDLCStream(stream *webtransport.Stream) {
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	decoder := newHDLCToggleStreamDecoder(wc.MTU, func(payload []byte) {
 		if len(payload) == 0 {
 			return
@@ -630,6 +675,7 @@ func (wc *WebTransportClientInterface) teardownConn() {
 	wc.Mutex.Lock()
 	cancel := wc.recvCancel
 	wc.recvCancel = nil
+	wc.readerActive.Store(false)
 	conn := wc.conn
 	wc.conn = nil
 	wc.Online = false
@@ -725,6 +771,7 @@ func NewWebTransportServerInterface(name, bindAddr string, bindPort int, path st
 		txFrame:       make([]byte, 0, DefaultMTU*2+4),
 	}
 	ws.MTU = DefaultMTU
+	ws.Bitrate = BitrateGuess
 	return ws, nil
 }
 
@@ -783,12 +830,23 @@ func (ws *WebTransportServerInterface) Start() error {
 	}
 
 	mux.HandleFunc(ws.path, func(w http.ResponseWriter, r *http.Request) {
+		// The only spawned listener must not be the one without admission:
+		// pre-auth sessions each cost a goroutine plus session state.
+		d, release := protect.AdmitConn(ws.Name)
+		if !d.Allow {
+			http.Error(w, "too many connections", http.StatusServiceUnavailable)
+			return
+		}
 		sess, err := srv.Upgrade(w, r)
 		if err != nil {
+			release()
 			debug.Log(debug.DebugVerbose, "WebTransport upgrade failed", "name", ws.Name, "error", err)
 			return
 		}
-		go ws.handleSession(sess)
+		go func() {
+			defer release()
+			ws.handleSession(sess)
+		}()
 	})
 
 	ws.Mutex.Lock()
@@ -891,7 +949,7 @@ func (ws *WebTransportServerInterface) acceptStreamLoop(sess *webtransport.Sessi
 }
 
 func (ws *WebTransportServerInterface) readHDLCStream(stream *webtransport.Stream) {
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	decoder := newHDLCToggleStreamDecoder(ws.MTU, func(payload []byte) {
 		if len(payload) == 0 {
 			return
@@ -976,9 +1034,8 @@ func (ws *WebTransportServerInterface) ProcessOutgoing(data []byte) error {
 		sessions = append(sessions, s)
 	}
 	ws.Mutex.Unlock()
-	if len(sessions) == 0 {
-		return fmt.Errorf("no WebTransport sessions")
-	}
+	// Fan-out to zero sessions is a no-op, matching TCPServerInterface and
+	// Python process_outgoing: an idle listener is not a send error.
 
 	var out []byte
 	if mode == wtModeStream {
@@ -1047,4 +1104,10 @@ func (ws *WebTransportServerInterface) ListenAddr() net.Addr {
 	ws.Mutex.RLock()
 	defer ws.Mutex.RUnlock()
 	return ws.listenAddr
+}
+
+// EndpointStatus reports dial-health for this interface's remote endpoint:
+// dial failures, flaps, and active quarantine remaining.
+func (wc *WebTransportClientInterface) EndpointStatus() EndpointStatus {
+	return wc.reconnect.endpointStatus()
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -6,8 +6,8 @@ package link
 import (
 	"sync"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 type asyncPipeInterface struct {
@@ -29,28 +29,24 @@ type asyncPipePair struct {
 func newAsyncPipe(nameA, nameB string) *asyncPipePair {
 	wg := &sync.WaitGroup{}
 	a := &asyncPipeInterface{
-		BaseInterface: common.BaseInterface{
-			Name:    nameA,
-			Type:    common.IFTypeUDP,
-			Enabled: true,
-			Online:  true,
-		},
-		online: true,
-		wg:     wg,
-		queue:  make(chan []byte, 256),
-		closed: make(chan struct{}),
+		Name:    nameA,
+		Type:    common.IFTypeUDP,
+		Enabled: true,
+		Online:  true,
+		online:  true,
+		wg:      wg,
+		queue:   make(chan []byte, 256),
+		closed:  make(chan struct{}),
 	}
 	b := &asyncPipeInterface{
-		BaseInterface: common.BaseInterface{
-			Name:    nameB,
-			Type:    common.IFTypeUDP,
-			Enabled: true,
-			Online:  true,
-		},
-		online: true,
-		wg:     wg,
-		queue:  make(chan []byte, 256),
-		closed: make(chan struct{}),
+		Name:    nameB,
+		Type:    common.IFTypeUDP,
+		Enabled: true,
+		Online:  true,
+		online:  true,
+		wg:      wg,
+		queue:   make(chan []byte, 256),
+		closed:  make(chan struct{}),
 	}
 	a.peer = b
 	b.peer = a

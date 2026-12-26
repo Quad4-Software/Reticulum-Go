@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestUDPStartPortConflict(t *testing.T) {
@@ -17,7 +17,7 @@ func TestUDPStartPortConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListenUDP: %v", err)
 	}
-	defer holder.Close()
+	defer func() { _ = holder.Close() }()
 
 	addr := holder.LocalAddr().String()
 	ui, err := NewUDPInterface("udp-conflict", addr, "", true)
@@ -35,7 +35,7 @@ func TestTCPServerStartPortConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
-	defer holder.Close()
+	defer func() { _ = holder.Close() }()
 
 	_, portStr, err := net.SplitHostPort(holder.Addr().String())
 	if err != nil {

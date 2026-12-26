@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -34,8 +34,9 @@ func simConvergenceTimeout(diameter int) time.Duration {
 		diameter = 1
 	}
 	if simFastPathActive() {
-		// One hop per announceForwardCheckInterval in the worst case, plus slack.
-		return time.Duration(diameter)*announceForwardCheckInterval*2 + 2*time.Second
+		// One hop per announceForwardCheckInterval in the worst case, plus slack
+		// for goroutine starvation on loaded CI runners.
+		return time.Duration(diameter)*announceForwardCheckInterval*2 + 4*time.Second
 	}
 	return time.Duration(float64(diameter)*PathfinderRW*3)*time.Second + 5*time.Second
 }
@@ -116,16 +117,6 @@ func graphDistanceLine(n, srcIdx, dstIdx int) int {
 		d = -d
 	}
 	return d
-}
-
-func graphDistanceStar(n, srcIdx, dstIdx int) int {
-	if srcIdx == dstIdx {
-		return 0
-	}
-	if srcIdx == 0 || dstIdx == 0 {
-		return 1
-	}
-	return 2
 }
 
 func (s *simNetwork) shortestPath(srcIdx, dstIdx int) (int, bool) {
@@ -211,19 +202,9 @@ func assertNextHopTowardSourceOnLine(t testing.TB, net *simNetwork, nodeIdx, src
 		t.Fatalf("node%d has no next-hop interface toward dest", nodeIdx)
 	}
 	wantNeighbor := net.nodes[nodeIdx-1].name
-	if !containsIfaceToward(net.nodes[nodeIdx], wantNeighbor) {
+	if !strings.Contains(ifName, "_to_"+wantNeighbor) {
 		t.Errorf("node%d nextHopInterface %q does not route toward %s", nodeIdx, ifName, wantNeighbor)
 	}
-}
-
-func containsIfaceToward(node *simNode, peerName string) bool {
-	want := fmt.Sprintf("_to_%s", peerName)
-	for _, ifc := range node.ifaces {
-		if strings.Contains(ifc.GetName(), want) {
-			return true
-		}
-	}
-	return false
 }
 
 func simPathTableLen(tr *Transport) int {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cryptography
@@ -47,5 +47,8 @@ func TestTokenRejectsBadHMAC(t *testing.T) {
 func TestTokenRejectsBadKeySize(t *testing.T) {
 	if _, err := EncryptToken([]byte("short"), []byte("x")); err == nil {
 		t.Fatal("expected key size error")
+	}
+	if _, err := DecryptToken([]byte("short"), make([]byte, TokenOverhead+16)); err == nil {
+		t.Fatal("expected decrypt key size error")
 	}
 }

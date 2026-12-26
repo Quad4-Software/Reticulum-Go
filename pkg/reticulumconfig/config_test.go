@@ -1,16 +1,19 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package reticulumconfig
 
 import (
+	"bytes"
 	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 // TestDefaultConfig sanity-checks the built-in defaults exposed by
@@ -20,8 +23,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg == nil {
 		t.Fatal("DefaultConfig returned nil")
 	}
-	if !cfg.EnableTransport {
-		t.Error("EnableTransport should be true by default")
+	if cfg.EnableTransport {
+		t.Error("EnableTransport should be false by default")
 	}
 	if cfg.LogLevel != DefaultLogLevel {
 		t.Errorf("LogLevel: got %d, want %d", cfg.LogLevel, DefaultLogLevel)
@@ -32,8 +35,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Interfaces == nil {
 		t.Error("Interfaces map must be initialised")
 	}
-	if cfg.DoSProtection != "auto" {
-		t.Errorf("DoSProtection: got %q, want auto", cfg.DoSProtection)
+	if cfg.DoSProtection != "off" {
+		t.Errorf("DoSProtection: got %q, want off", cfg.DoSProtection)
 	}
 	if !cfg.EnableSandbox {
 		t.Error("EnableSandbox should be true by default")
@@ -365,9 +368,27 @@ func TestLoadConfig_MalformedSafe(t *testing.T) {
 	}, "\n") + "\n"
 	writeFile(t, path, body)
 
+	var warnBuf bytes.Buffer
+	prevLevel := debug.GetDebugLevel()
+	debug.SetExtraWriter(&warnBuf)
+	debug.SetDebugLevel(debug.DebugWarning)
+	t.Cleanup(func() {
+		debug.SetExtraWriter(nil)
+		debug.SetDebugLevel(prevLevel)
+	})
+
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatalf("LoadConfig should not error on malformed input: %v", err)
+	}
+	warns := warnBuf.String()
+	if !strings.Contains(warns, "Ignoring invalid config value") {
+		t.Fatalf("LoadConfig did not warn on invalid values: %q", warns)
+	}
+	for _, want := range []string{"not-a-number", "also-bad", "oops"} {
+		if !strings.Contains(warns, want) {
+			t.Fatalf("warning missing offending value %q: %q", want, warns)
+		}
 	}
 
 	if cfg.SharedInstancePort != DefaultSharedInstancePort {
@@ -414,8 +435,8 @@ func TestLoadConfig_EmptyFile(t *testing.T) {
 	if cfg.LogLevel != DefaultLogLevel {
 		t.Errorf("LogLevel: got %d, want %d", cfg.LogLevel, DefaultLogLevel)
 	}
-	if !cfg.EnableTransport {
-		t.Error("EnableTransport should fall back to default")
+	if cfg.EnableTransport {
+		t.Error("EnableTransport should fall back to default (false)")
 	}
 	if len(cfg.Interfaces) != 0 {
 		t.Errorf("Interfaces should be empty, got %d", len(cfg.Interfaces))
@@ -566,7 +587,7 @@ func TestLoadConfig_NodeProfileCoreRouterDoesNotOverrideDos(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_NodeProfileCoreRouterFillsDos(t *testing.T) {
+func TestLoadConfig_NodeProfileCoreRouterLeavesDosOff(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config")
 	writeFile(t, path, `[reticulum]
   node_profile = core_router
@@ -575,8 +596,8 @@ func TestLoadConfig_NodeProfileCoreRouterFillsDos(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if cfg.DoSProtection != "prevent" {
-		t.Fatalf("dos=%q want prevent", cfg.DoSProtection)
+	if cfg.DoSProtection != "off" {
+		t.Fatalf("dos=%q want off", cfg.DoSProtection)
 	}
 	if cfg.MaxPacketHandlers < common.DefaultMaxPacketHandlers {
 		t.Fatalf("handlers=%d", cfg.MaxPacketHandlers)
@@ -1070,6 +1091,53 @@ func TestSetIFACSizeParser(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_BlackholeDiscoveryInterop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	writeFile(t, path, `[reticulum]
+  publish_blackhole = yes
+  blackhole_sources = 9fb6d773498fb3feda407ed8ef2c3229
+  blackhole_update_interval = 1.5
+  autoconnect_discovered_interfaces = 3
+  discover_interfaces = yes
+`)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.PublishBlackhole {
+		t.Fatal("PublishBlackhole")
+	}
+	if len(cfg.BlackholeSources) != 1 {
+		t.Fatalf("sources %d", len(cfg.BlackholeSources))
+	}
+	if cfg.BlackholeUpdateInterval != 2*time.Minute {
+		t.Fatalf("interval %s want 2m floor", cfg.BlackholeUpdateInterval)
+	}
+	if cfg.AutoconnectDiscoveredInterfaces != 3 {
+		t.Fatalf("autoconnect max %d", cfg.AutoconnectDiscoveredInterfaces)
+	}
+	if !cfg.DiscoverInterfaces {
+		t.Fatal("DiscoverInterfaces")
+	}
+}
+
+func TestLoadConfig_QLenInbound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	writeFile(t, path, `[reticulum]
+  qlen_in_data = 8192
+  qlen_in_announce = 512
+  qlen_in_pr = 128
+  qlen_in_il = 64
+`)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.QLenInboundData != 8192 || cfg.QLenInboundAnnounce != 512 || cfg.QLenInboundPR != 128 || cfg.QLenInboundIL != 64 {
+		t.Fatalf("qlen cfg data=%d announce=%d pr=%d il=%d", cfg.QLenInboundData, cfg.QLenInboundAnnounce, cfg.QLenInboundPR, cfg.QLenInboundIL)
+	}
+}
+
 func TestLoadConfig_RemoteManagement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config")
 	writeFile(t, path, `[reticulum]
@@ -1089,5 +1157,106 @@ func TestLoadConfig_RemoteManagement(t *testing.T) {
 	}
 	if hex.EncodeToString(cfg.RemoteManagementAllowed[0]) != "9fb6d773498fb3feda407ed8ef2c3229" {
 		t.Fatalf("first hash %x", cfg.RemoteManagementAllowed[0])
+	}
+}
+
+func TestAwareInterfaceConfigParse(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config")
+	body := `[reticulum]
+  enable_transport = no
+
+[[WiFi Aware]]
+  type = AwareInterface
+  enabled = yes
+  role = subscribe
+  peers = 4
+`
+	writeFile(t, path, body)
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	var ai *common.InterfaceConfig
+	for _, ic := range cfg.Interfaces {
+		ai = ic
+	}
+	if ai == nil || ai.Type != "AwareInterface" {
+		t.Fatalf("aware iface not parsed: %+v", ai)
+	}
+	if ai.AwareRole != "subscribe" {
+		t.Fatalf("role=%q want subscribe", ai.AwareRole)
+	}
+	if ai.AwarePeers != 4 {
+		t.Fatalf("peers=%d want 4", ai.AwarePeers)
+	}
+
+	// mode=publish is accepted for Python AwareInterface config compat.
+	body2 := strings.Replace(body, "role = subscribe", "mode = publish", 1)
+	writeFile(t, path, body2)
+	cfg2, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig mode variant: %v", err)
+	}
+	for _, ic := range cfg2.Interfaces {
+		if ic.Mode != "publish" {
+			t.Fatalf("mode=%q want publish", ic.Mode)
+		}
+	}
+}
+
+// TestLoadConfig_InterfaceManagementAndUnverified covers the RNS 1.5.5 keys
+// enable_interface_management and autoconnect_unverified_implementations.
+func TestLoadConfig_InterfaceManagementAndUnverified(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config")
+	body := `[reticulum]
+enable_interface_management = no
+autoconnect_unverified_implementations = yes
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.DisableInterfaceManagement {
+		t.Fatal("enable_interface_management = no must disable management")
+	}
+	if !cfg.AutoconnectUnverifiedImplementations {
+		t.Fatal("autoconnect_unverified_implementations = yes must parse")
+	}
+}
+
+// TestLoadConfig_IFACNoneIgnored covers the RNS 1.5.5 ambiguous-IFAC rule:
+// a literal "None" value is ignored instead of being applied as the IFAC
+// network name or passphrase.
+func TestLoadConfig_IFACNoneIgnored(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config")
+	body := `[interfaces]
+  [[net]]
+    type = UDPInterface
+    enabled = yes
+    ifac_netname = None
+    ifac_netkey = None
+    network_name = None
+    passphrase = None
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := cfg.Interfaces["net"]
+	if iface == nil {
+		t.Fatal("interface missing")
+	}
+	if iface.IFACNetname != "" || iface.IFACNetkey != "" || iface.NetworkName != "" || iface.Passphrase != "" {
+		t.Fatalf("IFAC None values must be ignored: %+v", iface)
 	}
 }

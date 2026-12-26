@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package resource
@@ -50,8 +50,13 @@ const (
 )
 
 const (
-	Overhead           = 134
-	CollisionGuardSize = 2*WindowMax + 100
+	Overhead = 134
+	// DefaultLinkMDU is Python Link.MDU at Reticulum.MTU 500.
+	DefaultLinkMDU = 431
+	// HashmapMaxLen is Python ResourceAdvertisement.HASHMAP_MAX_LEN at DefaultLinkMDU.
+	HashmapMaxLen = (DefaultLinkMDU - Overhead) / MapHashLen
+	// CollisionGuardSize matches Python 2*WINDOW_MAX + HASHMAP_MAX_LEN.
+	CollisionGuardSize = 2*WindowMax + HashmapMaxLen
 )
 
 // ResourceAdvertisement flag bits packed into the wire f field.
@@ -64,6 +69,7 @@ const (
 	AdvFlagIsRequest   byte = 0x08
 	AdvFlagIsResponse  byte = 0x10
 	AdvFlagHasMetadata byte = 0x20
+	AdvFlagApp         byte = 0x40
 
 	AdvFlagShiftCompressed  = 1
 	AdvFlagShiftSplit       = 2
@@ -87,7 +93,7 @@ const (
 	CompressionRatioText          = 0.4  // .txt, .log, .json, .xml, .html
 	CompressionRatioCSV           = 0.5  // structured but partially compressed
 	CompressionRatioOfficeLegacy  = 0.8  // .doc
-	CompressionRatioOfficeModern  = 0.95 // .docx, .pdf - already zipped
+	CompressionRatioOfficeModern  = 0.95 // .docx, .pdf, already zipped
 	CompressionRatioAlreadyPacked = 0.99 // images, audio, video, archives
 	CompressionRatioUnknown       = 0.7  // fallback for unrecognised extensions
 )

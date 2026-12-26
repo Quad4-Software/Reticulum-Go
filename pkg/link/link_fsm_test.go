@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func newFSMLink(t *testing.T) (*Link, *transport.Transport, func()) {
 	t.Helper()
-	cfg := &common.ReticulumConfig{}
+	cfg := unstampedLinkConfig()
 	tr := transport.NewTransport(cfg)
 	id, err := identity.New()
 	if err != nil {
@@ -173,7 +173,7 @@ func TestLinkFSM_StaleToActiveOnInbound(t *testing.T) {
 		DestinationHash: l.linkID,
 		Data:            []byte{0x00},
 	}
-	_ = l.HandleInbound(pkt)
+	_ = l.processInbound(pkt)
 	if l.GetStatus() != StatusActive {
 		t.Fatalf("status = %d, want Active after inbound on Stale", l.GetStatus())
 	}

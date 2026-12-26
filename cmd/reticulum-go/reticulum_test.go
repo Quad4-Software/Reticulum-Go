@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package main
@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"quad4/reticulum-go/internal/config"
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/config"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestNewReticulum(t *testing.T) {

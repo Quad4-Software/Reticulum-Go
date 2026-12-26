@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interop
@@ -39,15 +39,23 @@ func TestNomadNetPageExpectMatchesIndexMu(t *testing.T) {
 	}
 }
 
-func TestRNS140InteropPins(t *testing.T) {
+func TestRNS154InteropPins(t *testing.T) {
 	root := repoRoot(t)
 	crossref := filepath.Join(root, "tests", "crossref", "run_crossref.sh")
 	body, err := os.ReadFile(crossref)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(body, []byte(`RNS_REF_TAG="${RNS_REF_TAG:-1.4.2}"`)) {
-		t.Fatal("crossref must default RNS_REF_TAG to 1.4.2")
+	if !bytes.Contains(body, []byte(`RNS_REF_TAG="${RNS_REF_TAG:-1.6.1}"`)) {
+		t.Fatal("crossref must default RNS_REF_TAG to 1.6.1")
+	}
+	ci := filepath.Join(root, ".github", "workflows", "ci.yml")
+	ciBody, err := os.ReadFile(ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(ciBody, []byte(`rns==1.6.2`)) {
+		t.Fatal("CI must install rns==1.6.2")
 	}
 	disc := filepath.Join(root, "pkg", "discovery", "discovery.go")
 	discBody, err := os.ReadFile(disc)
@@ -55,7 +63,133 @@ func TestRNS140InteropPins(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Contains(discBody, []byte("DefaultStampValue = 16")) {
-		t.Fatal("discovery DefaultStampValue must be 16 for RNS 1.4.0")
+		t.Fatal("discovery DefaultStampValue must be 16 for RNS 1.4.0+")
+	}
+	if !bytes.Contains(discBody, []byte("FieldTransportImpl   byte = 0xFD")) {
+		t.Fatal("discovery must define TRANSPORT_IMPL 0xFD (RNS 1.5.1+)")
+	}
+	if !bytes.Contains(discBody, []byte("FieldTransportVers   byte = 0xFC")) {
+		t.Fatal("discovery must define TRANSPORT_VERS 0xFC (RNS 1.5.1+)")
+	}
+	queues := filepath.Join(root, "pkg", "transport", "inbound_queues.go")
+	qBody, err := os.ReadFile(queues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{
+		"defaultInboundDataQueueLen     = 1024",
+		"defaultInboundAnnounceQueueLen = 128",
+		"defaultInboundPRQueueLen       = 128",
+		"defaultInboundILQueueLen       = 8",
+	} {
+		if !bytes.Contains(qBody, []byte(n)) {
+			t.Fatalf("inbound queues missing %q (RNS 1.5.1+ defaults)", n)
+		}
+	}
+}
+
+// TestRNS155InteropPins locks the RNS 1.5.5 surface: the manage RPC path,
+// autoconnect criteria, sequential naming, and the new config keys.
+func TestRNS155InteropPins(t *testing.T) {
+	root := repoRoot(t)
+
+	rpcBody, err := os.ReadFile(filepath.Join(root, "pkg", "sharedinstance", "rpc.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"attach_interface", "detach_interface", "reload_interface"} {
+		if !bytes.Contains(rpcBody, []byte(`"`+action+`"`)) {
+			t.Fatalf("sharedinstance RPC missing manage action %q", action)
+		}
+	}
+	if !bytes.Contains(rpcBody, []byte(`call["manage"]`)) {
+		t.Fatal("sharedinstance RPC must serve the manage path")
+	}
+
+	cfgBody, err := os.ReadFile(filepath.Join(root, "pkg", "reticulumconfig", "config.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"enable_interface_management", "autoconnect_unverified_implementations"} {
+		if !bytes.Contains(cfgBody, []byte(`"`+key+`"`)) {
+			t.Fatalf("reticulumconfig missing %q", key)
+		}
+	}
+
+	acBody, err := os.ReadFile(filepath.Join(root, "pkg", "node", "autoconnect.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"autoconnectQualified", "autoconnectInterfaceName"} {
+		if !bytes.Contains(acBody, []byte(s)) {
+			t.Fatalf("autoconnect missing %s (RNS 1.5.5 criteria)", s)
+		}
+	}
+	discBody, err := os.ReadFile(filepath.Join(root, "pkg", "discovery", "discovery.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(discBody, []byte("AutoconnectMinVersions")) {
+		t.Fatal("discovery must carry the autoconnect minimum-version table")
+	}
+
+	statusBody, err := os.ReadFile(filepath.Join(root, "pkg", "cli", "status.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{`"attach"`, `"detach"`, `"reload"`, `"show-stale"`, `"show-unknown"`} {
+		if !bytes.Contains(statusBody, []byte(flag)) {
+			t.Fatalf("rgostatus missing %s flag", flag)
+		}
+	}
+}
+
+// TestHealthObservabilityPins locks the announce reject-reason counters and
+// endpoint-health fields on the interface_stats surface. These are Go-only
+// keys: extra msgpack fields are ignored by Python readers, so interop is
+// unaffected, but removing them would silently break operator tooling.
+func TestHealthObservabilityPins(t *testing.T) {
+	root := repoRoot(t)
+
+	statBody, err := os.ReadFile(filepath.Join(root, "pkg", "transport", "rpc_api.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{
+		"announce_malformed", "announce_dest_type", "announce_blackholed",
+		"announce_key_mismatch", "announce_max_hops", "announce_held",
+		"announce_suppressed",
+		"endpoint_dial_failures", "endpoint_flaps", "endpoint_quarantined",
+		"endpoint_quarantine_s",
+	} {
+		if !bytes.Contains(statBody, []byte(`msgpack:"`+f+`"`)) {
+			t.Fatalf("InterfaceStat missing %s field", f)
+		}
+	}
+
+	kindBody, err := os.ReadFile(filepath.Join(root, "pkg", "health", "kind.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"announce_malformed", "announce_held", "announce_suppressed"} {
+		if !bytes.Contains(kindBody, []byte(`"`+k+`"`)) {
+			t.Fatalf("health kind missing %q", k)
+		}
+	}
+
+	epBody, err := os.ReadFile(filepath.Join(root, "pkg", "interfaces", "endpoint_health.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(epBody, []byte("DefaultEndpointTracker")) {
+		t.Fatal("interfaces must share the DefaultEndpointTracker")
+	}
+	rcBody, err := os.ReadFile(filepath.Join(root, "pkg", "interfaces", "reconnect.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(rcBody, []byte("dialTracked")) {
+		t.Fatal("reconnect driver must route dials through dialTracked")
 	}
 }
 
@@ -77,7 +211,7 @@ func TestWaitStdoutTokenSkipsNoise(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	_, _ = w.WriteString("[Error] SAM API went offline\n")
 	_, _ = w.WriteString("ONLINE\n")
 	_ = w.Close()
@@ -95,7 +229,7 @@ func TestWaitStdoutTokenPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	_, _ = w.WriteString("noise\n")
 	_, _ = w.WriteString("B32=abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst\n")
 	_ = w.Close()

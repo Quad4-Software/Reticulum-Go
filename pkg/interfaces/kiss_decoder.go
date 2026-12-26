@@ -1,7 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
+
+import "bytes"
 
 // kissCmdUnknown matches Python RNS.Interfaces.TCPInterface.KISS.CMD_UNKNOWN.
 const kissCmdUnknown byte = 0xFE
@@ -31,9 +33,50 @@ func newKISSStreamDecoder(mtu int, onFrame func([]byte)) *kissStreamDecoder {
 	}
 }
 
+func (d *kissStreamDecoder) reset() {
+	d.inFrame = false
+	d.escape = false
+	d.haveCmd = false
+	d.command = kissCmdUnknown
+	d.data = d.data[:0]
+}
+
 func (d *kissStreamDecoder) feed(buf []byte) {
-	for _, b := range buf {
-		d.feedByte(b)
+	for len(buf) > 0 {
+		if d.escape {
+			d.feedByte(buf[0])
+			buf = buf[1:]
+			continue
+		}
+		if !d.inFrame || !d.haveCmd || d.command != KISSCmdData {
+			d.feedByte(buf[0])
+			buf = buf[1:]
+			continue
+		}
+		iFend := bytes.IndexByte(buf, KISSFend)
+		iEsc := bytes.IndexByte(buf, KISSFesc)
+		next := len(buf)
+		if iFend >= 0 && iFend < next {
+			next = iFend
+		}
+		if iEsc >= 0 && iEsc < next {
+			next = iEsc
+		}
+		if next > 0 {
+			if len(d.data)+next > d.mtu {
+				// Same bound as feedByte: a frame past MTU is dropped whole.
+				// Skip the run instead of returning so following frames in
+				// the same buffer still decode.
+				d.reset()
+				buf = buf[next:]
+				continue
+			}
+			d.data = append(d.data, buf[:next]...)
+			buf = buf[next:]
+			continue
+		}
+		d.feedByte(buf[0])
+		buf = buf[1:]
 	}
 }
 
@@ -69,6 +112,8 @@ func (d *kissStreamDecoder) feedByte(b byte) {
 		return
 	}
 	if len(d.data) >= d.mtu {
+		// Match HDLC: drop the whole frame instead of delivering a truncated payload.
+		d.reset()
 		return
 	}
 	if b == KISSFesc {

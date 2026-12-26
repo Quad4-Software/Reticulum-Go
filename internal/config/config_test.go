@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package config
@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/reticulumconfig"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/reticulumconfig"
 )
 
 // withTempHome points HOME at an isolated temp directory for the duration of
@@ -34,8 +34,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg == nil {
 		t.Fatal("DefaultConfig returned nil")
 	}
-	if !cfg.EnableTransport {
-		t.Error("DefaultConfig should enable transport")
+	if cfg.EnableTransport {
+		t.Error("DefaultConfig should not enable transport by default")
 	}
 	if cfg.SharedInstancePort != reticulumconfig.DefaultSharedInstancePort {
 		t.Errorf("SharedInstancePort: got %d, want %d",

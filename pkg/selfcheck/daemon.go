@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -21,9 +21,9 @@ import (
 	"syscall"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/reticulumconfig"
-	"quad4/reticulum-go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/reticulumconfig"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
 )
 
 const (
@@ -57,7 +57,7 @@ func checkDaemon(ctx context.Context, opts Options) []Result {
 		fail := result(nameDaemonSmoke, SeverityFail, err.Error())
 		return []Result{fail, result(nameDaemonRPC, SeveritySkip, "setup failed"), result(nameDaemonReload, SeveritySkip, "setup failed")}
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	storage := filepath.Join(dir, "storage")
 	if err := os.MkdirAll(storage, dirModePrivate); err != nil {
@@ -256,6 +256,16 @@ func checkDaemonRPC(ctx context.Context, cfg *common.ReticulumConfig, rpcKey []b
 func checkDaemonReload(ctx context.Context, cmd *exec.Cmd, cfg *common.ReticulumConfig, rpcKey []byte, timeout time.Duration, logPath string) Result {
 	if runtime.GOOS == "windows" {
 		return result(nameDaemonReload, SeveritySkip, "SIGHUP not used on windows")
+	}
+	if runtime.GOOS == "freebsd" {
+		// CapEnter blocks opening the rewritten config and new sockets, and also
+		// blocks syscall.Exec, so neither in-process reload nor re-exec works.
+		return result(nameDaemonReload, SeveritySkip, "CapEnter blocks post-sandbox reload opens")
+	}
+	if runtime.GOOS == "openbsd" {
+		// Sealed unveil+pledge lets the daemon start, but SIGHUP reload drops the
+		// shared-instance RPC listener (auth EOF then connection refused in CI).
+		return result(nameDaemonReload, SeveritySkip, "unveil+pledge blocks reliable post-sandbox SIGHUP reload")
 	}
 
 	ln, err := net.ListenPacket("udp", "127.0.0.1:0")

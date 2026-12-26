@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package protect
@@ -8,10 +8,12 @@ import "time"
 // Default thresholds and adaptive policy for mesh nodes.
 const (
 	// DefaultMaxPPS is the absolute ceiling for per-iface packet rate.
-	DefaultMaxPPS = 2000.0
+	// Sized for a busy public transport, not a quiet endpoint.
+	DefaultMaxPPS = 10000.0
 
 	// DefaultMaxBPS is the absolute ceiling for per-iface byte rate.
-	DefaultMaxBPS = 2 * 1024 * 1024
+	// Sized for a busy public transport, not a quiet endpoint.
+	DefaultMaxBPS = 16 * 1024 * 1024
 
 	// DefaultFloorPPS is the minimum adaptive trip line while learning.
 	DefaultFloorPPS = 50.0
@@ -29,16 +31,16 @@ const (
 	EWMAAlpha = 0.2
 
 	// DefaultMaxConns caps concurrent accepted stream connections per iface.
-	DefaultMaxConns = 256
+	DefaultMaxConns = 1024
 
 	// DefaultMaxResources caps concurrent incoming resources process-wide.
-	DefaultMaxResources = 64
+	DefaultMaxResources = 256
 
 	// DefaultMaxCrypto caps concurrent crypto jobs (decrypt verify HMAC).
-	DefaultMaxCrypto = 256
+	DefaultMaxCrypto = 1024
 
 	// DefaultMaxHandshake caps concurrent link handshake jobs.
-	DefaultMaxHandshake = 32
+	DefaultMaxHandshake = 128
 
 	// BucketCount is the number of sub-buckets in the one-second rate window.
 	BucketCount = 10
@@ -111,4 +113,19 @@ const (
 	// PeerIdleEvictAfter prunes a peer sub-bucket that has been quiet this
 	// long, making room for new peers once MaxTrackedPeersPerIface is hit.
 	PeerIdleEvictAfter = 5 * time.Minute
+
+	// EWMAAlphaUp is the baseline growth rate once adaptive learning is
+	// armed. It is deliberately much smaller than EWMAAlpha so a sustained
+	// flood parked just under the 1.5x learn gate cannot walk the trip
+	// line up to the absolute ceiling in seconds. Baseline decay keeps the
+	// faster alpha so quiet periods re-tighten quickly.
+	EWMAAlphaUp = 0.03
+
+	// EarlyDropStartFraction is where graduated early shedding begins for
+	// shed-first traffic: at this fraction of the adaptive trip line,
+	// packets are dropped with probability ramping linearly to 1.0 at the
+	// line itself (RED-style incipient-congestion response). Prefer-keep
+	// traffic never early-drops. Link payloads are expensive to
+	// re-establish while announces retransmit by design.
+	EarlyDropStartFraction = 0.5
 )

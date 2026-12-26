@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rnsutil
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestWriteStatusHumanShowsBlockedIPs(t *testing.T) {
@@ -24,7 +24,7 @@ func TestWriteStatusHumanShowsBlockedIPs(t *testing.T) {
 			BlockedIPList: []string{"198.51.100.9"},
 		}},
 	}
-	if err := WriteStatusHuman(&buf, stats, nil, StatusOptions{ShowAll: true}); err != nil {
+	if err := WriteStatusHuman(&buf, stats, nil, nil, StatusOptions{ShowAll: true}); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()

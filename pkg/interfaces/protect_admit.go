@@ -1,11 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
 
 import (
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
 )
 
 func ifaceBitrate(iface common.NetworkInterface) int64 {
@@ -21,10 +21,6 @@ func ifaceBitrate(iface common.NetworkInterface) int64 {
 		return int64(br.GetBitrate()) // #nosec G115 -- rate hint only
 	}
 	return 0
-}
-
-func admitIncoming(iface common.NetworkInterface, name string, data []byte) bool {
-	return admitIncomingFrom(iface, name, data, "")
 }
 
 // admitIncomingFrom is admitIncoming plus an optional peerKey identifying

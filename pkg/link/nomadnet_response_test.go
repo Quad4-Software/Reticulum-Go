@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -9,12 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/resource"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func packNomadnetMetadata(t *testing.T, metadata map[string]any, data []byte) []byte {
@@ -143,14 +142,14 @@ func TestCompleteRequestWithResourcePayload_NoMetadataStillUnwrapsEnvelope(t *te
 func TestLinkRequestPassesMapDataAsDict(t *testing.T) {
 	skipHeavyLinkTestsIfShort(t)
 
-	cfgA := &common.ReticulumConfig{}
+	cfgA := unstampedLinkConfig()
 	trA := transport.NewTransport(cfgA)
-	defer trA.Close()
+	defer func() { _ = trA.Close() }()
 	idA, _ := identity.New()
 
-	cfgB := &common.ReticulumConfig{}
+	cfgB := unstampedLinkConfig()
 	trB := transport.NewTransport(cfgB)
-	defer trB.Close()
+	defer func() { _ = trB.Close() }()
 
 	pipeA := NewPipeInterface("pipeA")
 	pipeB := NewPipeInterface("pipeB")
@@ -166,7 +165,7 @@ func TestLinkRequestPassesMapDataAsDict(t *testing.T) {
 
 	var receivedMap map[string]any
 	var receivedRaw any
-	destA.RegisterRequestHandler("/page/index.mu", func(path string, data []byte, requestID []byte, linkID []byte, remoteIdentity *identity.Identity, requestedAt int64) []byte {
+	_ = destA.RegisterRequestHandler("/page/index.mu", func(path string, data []byte, requestID []byte, linkID []byte, remoteIdentity *identity.Identity, requestedAt int64) []byte {
 		var decoded any
 		if err := msgpack.Unmarshal(data, &decoded); err == nil {
 			receivedRaw = decoded
@@ -211,7 +210,7 @@ func TestLinkRequestPassesMapDataAsDict(t *testing.T) {
 	}
 
 	if receivedMap == nil {
-		t.Fatalf("handler did not receive a dict; got %#v (raw type %T)", receivedRaw, receivedRaw)
+		t.Fatalf("handler did not receive a dict. Got %#v (raw type %T)", receivedRaw, receivedRaw)
 	}
 	if receivedMap["var_name"] != "alice" {
 		t.Errorf("var_name mismatch: %#v", receivedMap["var_name"])
@@ -227,17 +226,17 @@ func TestLinkRequestPassesMapDataAsDict(t *testing.T) {
 func TestReportIncomingResourceProgress_UpdatesPendingRequest(t *testing.T) {
 	l := &Link{}
 	req := &RequestReceipt{requestID: []byte("req-progress"), status: StatusPending, totalBytes: 30}
-	l.incomingResourceRequest = req
 
 	rx := &incomingResourceAsm{
 		partSlots:  make([][]byte, 3),
 		totalParts: 3,
+		request:    req,
 	}
 	rx.partSlots[0] = make([]byte, 10)
 	l.reportIncomingResourceProgress(rx)
 
 	if received, total := req.Progress(); received != 10 || total != 30 {
-		t.Fatalf("progress after 1 part = %d/%d; want 10/30", received, total)
+		t.Fatalf("progress after 1 part = %d/%d. Want 10/30", received, total)
 	}
 
 	rx.partSlots[1] = make([]byte, 10)
@@ -245,7 +244,7 @@ func TestReportIncomingResourceProgress_UpdatesPendingRequest(t *testing.T) {
 	l.reportIncomingResourceProgress(rx)
 
 	if received, total := req.Progress(); received != 30 || total != 30 {
-		t.Fatalf("progress after all parts = %d/%d; want 30/30", received, total)
+		t.Fatalf("progress after all parts = %d/%d. Want 30/30", received, total)
 	}
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package debug
@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestConfigureDestinationFile(t *testing.T) {
@@ -20,6 +20,7 @@ func TestConfigureDestinationFile(t *testing.T) {
 		LogLevel:       3,
 	}
 	Init()
+	SetDebugLevel(DebugInfo)
 	if err := ConfigureDestination(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +38,7 @@ func TestConfigureDestinationFile(t *testing.T) {
 func TestSetJSONFormat(t *testing.T) {
 	Init()
 	SetJSONFormat(true)
-	SetDebugLevel(3)
+	SetDebugLevel(DebugInfo)
 	Log(DebugInfo, "json line")
 	SetJSONFormat(false)
 }

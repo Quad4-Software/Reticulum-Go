@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Package protect provides IDS-style detect and IPS-style prevent gates for
@@ -15,8 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/hostcap"
 )
 
 // Decision is the result of an admit check.
@@ -28,23 +29,28 @@ type Decision struct {
 
 // Options configures an Engine.
 type Options struct {
-	Mode                 Mode
-	MaxPPS               float64
-	MaxBPS               float64
-	FloorPPS             float64
-	FloorBPS             float64
-	MaxConns             int
-	MaxResources         int
-	MaxCrypto            int
-	MaxHandshake         int
-	SoftMemoryLimit      int64
-	HeapWatermark        int64
-	WarnWriter           io.Writer
-	WarnInterval         time.Duration
-	Now                  func() time.Time
-	MemorySampleFunc     func() uint64
-	DisableAdaptive      bool
-	DisableCoolDown      bool
+	Mode             Mode
+	MaxPPS           float64
+	MaxBPS           float64
+	FloorPPS         float64
+	FloorBPS         float64
+	MaxConns         int
+	MaxResources     int
+	MaxCrypto        int
+	MaxHandshake     int
+	SoftMemoryLimit  int64
+	HeapWatermark    int64
+	WarnWriter       io.Writer
+	WarnInterval     time.Duration
+	Now              func() time.Time
+	MemorySampleFunc func() uint64
+	DisableAdaptive  bool
+	DisableCoolDown  bool
+	// EnableIfaceCoolDown opts into a 15s hard reject of every packet on
+	// an iface after a burst of trips. Off by default because that blackholes
+	// a shared public UDP or TCP listener. Peer cool-down still isolates one
+	// flooder without taking the iface down.
+	EnableIfaceCoolDown  bool
 	DisablePeerIsolation bool
 	StorePath            string
 	AutoLearnMinDuration time.Duration
@@ -54,14 +60,18 @@ type Options struct {
 }
 
 type ifaceState struct {
-	window       rateWindow
-	adapt        adaptiveState
-	adaptSec     int64
-	adaptPeakPPS float64
-	adaptPeakBPS float64
-	tripAt       []time.Time
-	coolUntil    time.Time
-	peers        map[string]*peerState
+	window         rateWindow
+	adapt          adaptiveState
+	adaptSec       int64
+	adaptPeakPPS   float64
+	adaptPeakBPS   float64
+	stableWindows  int
+	driftWindows   int
+	driftSec       int64
+	driftSecMaxPPS float64
+	tripAt         []time.Time
+	coolUntil      time.Time
+	peers          map[string]*peerState
 }
 
 // peerState is a per-remote-peer rate sub-bucket scoped to one interface.
@@ -103,33 +113,36 @@ type Engine struct {
 	memSample            func() uint64
 	disableAdaptive      bool
 	disableCoolDown      bool
+	enableIfaceCoolDown  bool
 	disablePeerIsolation bool
 	storePath            string
 	autoLearnMinDuration time.Duration
 	autoLearnMinSamples  int
 	transportNode        bool
 
-	mu             sync.Mutex
-	ifaces         map[string]*ifaceState
-	conns          map[string]int
-	resources      int
-	crypto         int
-	handshake      int
-	warns          map[warnKey]*warnState
-	shedMemory     atomic.Bool
-	tripCounts     [reasonCount]atomic.Uint64
-	autoPhase      atomic.Int32
-	fingerprint    string
-	promoted       bool
-	learnStarted   time.Time
-	stableWindows  int
-	driftWindows   int
-	driftSec       int64
-	driftSecMaxPPS float64
-	lastPersist    time.Time
+	mu     sync.Mutex
+	ifaces map[string]*ifaceState
+	conns  map[string]int
+	// offConns counts accepted conns while protection is off. The
+	// backstop below keeps a flood from exhausting fds without
+	// engaging adaptive policy.
+	offConns     map[string]int
+	resources    int
+	crypto       int
+	handshake    int
+	warns        map[warnKey]*warnState
+	shedMemory   atomic.Bool
+	prngState    atomic.Uint64
+	tripCounts   [reasonCount]atomic.Uint64
+	autoPhase    atomic.Int32
+	fingerprint  string
+	promoted     bool
+	learnStarted time.Time
+	lastPersist  time.Time
 
 	memStop chan struct{}
 	memOnce sync.Once
+	memWg   sync.WaitGroup
 	started atomic.Bool
 }
 
@@ -226,6 +239,7 @@ func New(opts Options) *Engine {
 		memSample:            opts.MemorySampleFunc,
 		disableAdaptive:      opts.DisableAdaptive,
 		disableCoolDown:      opts.DisableCoolDown,
+		enableIfaceCoolDown:  opts.EnableIfaceCoolDown,
 		disablePeerIsolation: opts.DisablePeerIsolation,
 		storePath:            opts.StorePath,
 		autoLearnMinDuration: opts.AutoLearnMinDuration,
@@ -238,6 +252,7 @@ func New(opts Options) *Engine {
 		memStop:              make(chan struct{}),
 		learnStarted:         opts.Now(),
 	}
+	e.prngState.Store(uint64(opts.Now().UnixNano()))
 	if opts.Mode == ModeAuto {
 		e.autoPhase.Store(int32(AutoLearning))
 	}
@@ -286,9 +301,16 @@ func (e *Engine) StartMemoryMonitor() {
 	if e == nil || e.mode == ModeOff {
 		return
 	}
+	e.mu.Lock()
+	if e.memStop == nil {
+		e.memStop = make(chan struct{})
+		e.memOnce = sync.Once{}
+	}
+	e.mu.Unlock()
 	if !e.started.CompareAndSwap(false, true) {
 		return
 	}
+	e.memWg.Add(1)
 	go e.memoryLoop()
 }
 
@@ -304,9 +326,19 @@ func (e *Engine) StopMemoryMonitor() {
 	e.memOnce.Do(func() {
 		close(e.memStop)
 	})
+	e.memWg.Wait()
+	// Reset so a later StartMemoryMonitor on this engine actually restarts;
+	// without it the consumed once and closed channel make every subsequent
+	// start exit immediately.
+	e.mu.Lock()
+	e.memStop = make(chan struct{})
+	e.memOnce = sync.Once{}
+	e.mu.Unlock()
 }
 
 func (e *Engine) memoryLoop() {
+	defer e.memWg.Done()
+	defer e.started.Store(false)
 	ticker := time.NewTicker(MemorySampleInterval)
 	defer ticker.Stop()
 	persistEvery := PersistInterval
@@ -355,6 +387,7 @@ func (e *Engine) ObserveMemory() {
 	if heap >= tripAt {
 		e.shedMemory.Store(true)
 		e.recordTrip("", ReasonMemory)
+		hostcap.LogUnderMemoryPressure(heap, uint64(limit))
 	}
 }
 
@@ -420,7 +453,7 @@ func (e *Engine) admitWithOpts(iface string, nbytes int, opts AdmitOpts) Decisio
 	// exhausting the whole interface budget and cooling down every other
 	// peer sharing it.
 	if opts.PeerKey != "" && !e.disablePeerIsolation {
-		if d, deny := e.checkPeer(iface, opts.PeerKey, nbytes, now); deny {
+		if d, deny := e.checkPeer(iface, nbytes, now, opts); deny {
 			return d
 		}
 	}
@@ -438,37 +471,41 @@ func (e *Engine) admitWithOpts(iface string, nbytes int, opts AdmitOpts) Decisio
 	if !e.disableAdaptive {
 		ppsLimit, bpsLimit = st.adapt.tripLine(e.maxPPS, e.maxBPS, floorPPS, floorBPS)
 	}
+	adaptReady := st.adapt.ready
 	e.mu.Unlock()
+
+	// Graduated early drop for shed-first traffic (RED-style incipient
+	// congestion response): once the rate passes EarlyDropStartFraction of
+	// the effective trip line, drop with probability ramping to 1.0 at the
+	// line. This bleeds off an incipient announce flood instead of
+	// alternating between full accept and a hard cliff. Prefer-keep
+	// classes never early-drop: losing a link payload mid-transfer costs
+	// far more to recover than an announce the peer retransmits anyway.
+	// Recorded as its own reason and never arms iface cool-down.
+	if opts.Class == ClassShedFirst && (adaptReady || e.disableAdaptive || e.enforcementMode() == ModePrevent) {
+		if e.earlyDrop(pps, bps, ppsLimit, bpsLimit) {
+			return e.decide(iface, ReasonEarlyDrop)
+		}
+	}
 
 	overPPS := pps > ppsLimit
 	overBPS := bps > bpsLimit
 	if overPPS || overBPS {
 		if opts.Class.preferKeep() {
-			strictPPS := ppsLimit * 2
-			strictBPS := bpsLimit * 2
+			strictPPS, strictBPS := preferKeepCaps(ppsLimit, bpsLimit, e.maxPPS, e.maxBPS, opts.Bitrate)
 			if pps <= strictPPS && bps <= strictBPS {
-				// Claimed link/proof class packets ride out bursts up to 2x the
-				// trip line, but the packet class byte is unauthenticated wire
-				// data any sender controls. Still record the trip and count it
-				// toward interface cool-down so sustained abuse of this
-				// leniency escalates like any other flood instead of being
-				// invisible to health counters and cool-down forever.
 				leniencyReason := ReasonPPS
 				if overBPS && !overPPS {
 					leniencyReason = ReasonBPS
 				}
 				d := e.tripCoolDownOnly(iface, leniencyReason)
-				if d.Allow {
-					if sampled {
-						e.maybePromoteOrDrift(iface, samplePPS, sampleBPS)
-					}
-				} else {
-					e.resetDriftLocked()
+				if sampled {
+					e.maybePromoteOrDrift(iface, samplePPS, sampleBPS)
 				}
 				return d
 			}
 		}
-		e.resetDriftLocked()
+		e.resetDriftLocked(iface)
 		if overPPS {
 			return e.tripWithCoolDown(iface, ReasonPPS)
 		}
@@ -508,12 +545,12 @@ func (st *ifaceState) noteAdaptive(now time.Time, pps, bps float64) (sampled boo
 	return true, samplePPS, sampleBPS
 }
 
-func (e *Engine) resetDriftLocked() {
+func (e *Engine) resetDriftLocked(iface string) {
 	if e == nil {
 		return
 	}
 	e.mu.Lock()
-	e.driftWindows = 0
+	e.ifaceLocked(iface).driftWindows = 0
 	e.mu.Unlock()
 }
 
@@ -558,20 +595,12 @@ func (e *Engine) decideMemory(iface string) Decision {
 	return Decision{Allow: true, Trip: true, Reason: ReasonMemory}
 }
 
-// tripCoolDownOnly records a trip for health counters and interface
-// cool-down accounting without applying decide()'s per-packet enforcement
-// deny. It is used by the prefer-keep leniency band so claimed link/proof
-// traffic can still ride out isolated bursts, while sustained abuse of that
-// leniency still escalates to a full interface cool-down like any other
-// flood, instead of being invisible to metrics and cool-down forever.
+// tripCoolDownOnly records a health trip for prefer-keep traffic that is over
+// the adaptive line but still inside the 2x leniency band. It does not arm
+// iface cool-down. Cooling that band dropped legitimate resource transfers
+// after a quiet baseline. Traffic above 2x still sheds through tripWithCoolDown.
 func (e *Engine) tripCoolDownOnly(iface string, reason Reason) Decision {
 	e.recordTrip(iface, reason)
-	if e.accumulateCoolDownTrip(iface) {
-		e.recordTrip(iface, ReasonCoolDown)
-		if e.enforcementMode() == ModePrevent {
-			return Decision{Allow: false, Trip: true, Reason: ReasonCoolDown}
-		}
-	}
 	return Decision{Allow: true, Trip: true, Reason: reason}
 }
 
@@ -617,34 +646,43 @@ func (e *Engine) evictStalePeerLocked(st *ifaceState, now time.Time) {
 
 // checkPeer enforces a fair-share budget for a single remote peer sharing
 // iface, independent of the interface-wide aggregate check in admitWithOpts.
-// It is what stops one hostile peer on a shared listener from exhausting
-// the whole interface budget and cooling down every other peer on it.
-// Returns deny=true when the caller should return the decision immediately
-// instead of continuing to the interface-wide check.
-func (e *Engine) checkPeer(iface, peerKey string, nbytes int, now time.Time) (Decision, bool) {
+// Announce-class traffic is capped at PeerBudgetFraction of the bitrate-scaled
+// trip line so one hostile sender cannot cool down the rest of a shared
+// listener. Established link-class traffic uses the same prefer-keep
+// headroom as the interface path, otherwise a quiet-learned UDP or TCP peer
+// doing a resource transfer is shed at a few tens of packets per second.
+func (e *Engine) checkPeer(iface string, nbytes int, now time.Time, opts AdmitOpts) (Decision, bool) {
 	e.mu.Lock()
 	st := e.ifaceLocked(iface)
 	if !e.disableCoolDown {
-		if ps := st.peers[peerKey]; ps != nil && now.Before(ps.coolUntil) {
+		if ps := st.peers[opts.PeerKey]; ps != nil && now.Before(ps.coolUntil) {
 			e.mu.Unlock()
 			return e.decide(iface, ReasonCoolDown), true
 		}
 	}
-	ps := e.peerLocked(st, peerKey, now)
+	ps := e.peerLocked(st, opts.PeerKey, now)
 	pps, bps := ps.window.add(now, nbytes)
-	ppsLimit, bpsLimit := st.adapt.tripLine(e.maxPPS, e.maxBPS, e.floorPPS, e.floorBPS)
+	floorPPS, floorBPS := scaledFloors(opts.Bitrate, e.floorPPS, e.floorBPS, e.maxPPS, e.maxBPS)
+	ppsLimit, bpsLimit := e.maxPPS, e.maxBPS
+	if !e.disableAdaptive {
+		ppsLimit, bpsLimit = st.adapt.tripLine(e.maxPPS, e.maxBPS, floorPPS, floorBPS)
+	}
 	e.mu.Unlock()
 
-	peerPPSLimit := ppsLimit * PeerBudgetFraction
-	peerBPSLimit := bpsLimit * PeerBudgetFraction
-	if pps <= peerPPSLimit && bps <= peerBPSLimit {
+	if opts.Class.preferKeep() {
+		ppsLimit, bpsLimit = preferKeepCaps(ppsLimit, bpsLimit, e.maxPPS, e.maxBPS, opts.Bitrate)
+	} else {
+		ppsLimit *= PeerBudgetFraction
+		bpsLimit *= PeerBudgetFraction
+	}
+	if pps <= ppsLimit && bps <= bpsLimit {
 		return Decision{Allow: true}, false
 	}
 	reason := ReasonPPS
-	if bps > peerBPSLimit && pps <= peerPPSLimit {
+	if bps > bpsLimit && pps <= ppsLimit {
 		reason = ReasonBPS
 	}
-	return e.tripPeerCoolDown(iface, peerKey, reason), true
+	return e.tripPeerCoolDown(iface, opts.PeerKey, reason), true
 }
 
 // tripPeerCoolDown mirrors tripWithCoolDown but scopes cool-down state to a
@@ -685,7 +723,7 @@ func (e *Engine) tripPeerCoolDown(iface, peerKey string, reason Reason) Decision
 
 func (e *Engine) tripWithCoolDown(iface string, reason Reason) Decision {
 	d := e.decide(iface, reason)
-	if e.disableCoolDown {
+	if e.disableCoolDown || !e.enableIfaceCoolDown {
 		return d
 	}
 	if e.accumulateCoolDownTrip(iface) {
@@ -706,11 +744,38 @@ func (e *Engine) AdmitHandler(iface string) Decision {
 	return e.decide(iface, ReasonHandler)
 }
 
+// offModeMaxConns is the unconditional accepted-connection ceiling per
+// interface when protect is disabled. Well above any legitimate peer count
+// on a sparse mesh. It exists so an idle-conn flood cannot exhaust fds.
+const offModeMaxConns = 8192
+
 // AdmitConn checks concurrent accepted connections for iface.
 func (e *Engine) AdmitConn(iface string) (Decision, func()) {
 	noop := func() {}
-	if e == nil || e.mode == ModeOff {
+	if e == nil {
 		return Decision{Allow: true}, noop
+	}
+	if e.mode == ModeOff {
+		e.mu.Lock()
+		if e.offConns == nil {
+			e.offConns = make(map[string]int)
+		}
+		if e.offConns[iface] >= offModeMaxConns {
+			e.mu.Unlock()
+			return Decision{Allow: false}, noop
+		}
+		e.offConns[iface]++
+		e.mu.Unlock()
+		var once sync.Once
+		return Decision{Allow: true}, func() {
+			once.Do(func() {
+				e.mu.Lock()
+				if e.offConns[iface] > 0 {
+					e.offConns[iface]--
+				}
+				e.mu.Unlock()
+			})
+		}
 	}
 	if e.shedMemory.Load() {
 		d := e.decideMemory(iface)
@@ -844,6 +909,41 @@ func (e *Engine) admitSlot(iface string, reason Reason, slot *int, limit int) (D
 		return trip, release
 	}
 	return Decision{Allow: true}, release
+}
+
+// earlyDrop returns true when a shed-first packet should be dropped while
+// the rate sits inside the graduated-drop band between
+// EarlyDropStartFraction of the trip line and the line itself.
+func (e *Engine) earlyDrop(pps, bps, ppsLimit, bpsLimit float64) bool {
+	frac := 0.0
+	if start := ppsLimit * EarlyDropStartFraction; ppsLimit > start && pps > start {
+		frac = (pps - start) / (ppsLimit - start)
+	}
+	if start := bpsLimit * EarlyDropStartFraction; bpsLimit > start && bps > start {
+		if f := (bps - start) / (bpsLimit - start); f > frac {
+			frac = f
+		}
+	}
+	if frac <= 0 {
+		return false
+	}
+	if frac > 1 {
+		frac = 1
+	}
+	return e.nextFloat() < frac
+}
+
+// nextFloat returns a pseudo-random value in [0,1) from a process-global
+// splitmix64 stream advanced atomically. Probabilistic shedding needs cheap
+// uniform samples without crypto/rand or a shared mutex on the hot path.
+func (e *Engine) nextFloat() float64 {
+	x := e.prngState.Add(0x9E3779B97F4A7C15)
+	x ^= x >> 30
+	x *= 0xBF58476D1CE4E5B9
+	x ^= x >> 27
+	x *= 0x94D049BB133111EB
+	x ^= x >> 31
+	return float64(x>>11) * (1.0 / (1 << 53))
 }
 
 func (e *Engine) decide(iface string, reason Reason) Decision {

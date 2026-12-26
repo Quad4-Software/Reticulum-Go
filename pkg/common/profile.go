@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package common
@@ -32,9 +32,6 @@ func (c *ReticulumConfig) ApplyNodeProfile() {
 }
 
 func (c *ReticulumConfig) applyCoreRouterProfile() {
-	if !c.DoSProtectionSet && strings.TrimSpace(c.DoSProtection) == "auto" {
-		c.DoSProtection = "prevent"
-	}
 	if !c.BackboneIOSet && strings.TrimSpace(c.BackboneIO) == "" {
 		c.BackboneIO = "auto"
 	}

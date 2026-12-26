@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/bzip2/pkg/bzip2"
-	"quad4/reticulum-go/pkg/resource"
+	"git.quad4.io/libraries/bzip2/pkg/bzip2"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
 )
 
 func bz2Stream(t *testing.T, plaintext []byte) []byte {
@@ -89,7 +89,7 @@ func TestAssembleIncomingPayload_RejectsBz2Bomb(t *testing.T) {
 	if len(bomb) > 4096 {
 		t.Fatalf("bomb stream unexpectedly large: %d bytes", len(bomb))
 	}
-	t.Logf("bomb stream: %d bytes compressed -> %d bytes decompressed (ratio %dx)",
+	t.Logf("bomb stream: %d bytes compressed: %d bytes decompressed (ratio %dx)",
 		len(bomb), actualHugeSize, actualHugeSize/len(bomb))
 
 	randomHash := bytes.Repeat([]byte{0xAB}, resource.RandomHashSize)

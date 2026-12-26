@@ -3,7 +3,7 @@
 # Usage: setup-task.sh [version]
 set -eu
 
-TASK_VERSION="${1:-3.49.1}"
+TASK_VERSION="${1:-3.55.0}"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -67,7 +67,14 @@ case "$OS" in
             echo "SHA256 verification failed for ${ZIP}" >&2
             exit 1
         fi
-        unzip -qo /tmp/task.zip -d /tmp/task-extract
+        # windows-latest images no longer ship unzip in Git Bash. Fall back
+        # to PowerShell's Expand-Archive, which is always present.
+        mkdir -p /tmp/task-extract
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -qo /tmp/task.zip -d /tmp/task-extract
+        else
+            powershell.exe -NoProfile -NonInteractive -Command "try { Expand-Archive -LiteralPath '$(cygpath -w /tmp/task.zip)' -DestinationPath '$(cygpath -w /tmp/task-extract)' -Force -ErrorAction Stop } catch { exit 1 }"
+        fi
         cp /tmp/task-extract/task.exe "$INSTALL_DIR/task.exe"
         rm -rf /tmp/task-extract /tmp/task.zip /tmp/task-checksums.txt
         ;;
@@ -81,12 +88,14 @@ export PATH="${INSTALL_DIR}:$PATH"
 if [ -n "${GITHUB_PATH:-}" ]; then
     echo "$INSTALL_DIR" >> "$GITHUB_PATH"
 fi
-if [ -n "${GITEA_PATH:-}" ]; then
-    echo "$INSTALL_DIR" >> "$GITEA_PATH"
-fi
 
 TASK_BIN="${INSTALL_DIR}/task"
 if [ -f "${INSTALL_DIR}/task.exe" ]; then
     TASK_BIN="${INSTALL_DIR}/task.exe"
 fi
-"$TASK_BIN" --version
+GOT="$("$TASK_BIN" --version 2>&1 | head -n1)"
+echo "$GOT"
+case "$GOT" in
+    *"${TASK_VERSION}"*) ;;
+    *) echo "error: resolved Task does not match pinned v${TASK_VERSION} (got: $GOT)" >&2; exit 1 ;;
+esac

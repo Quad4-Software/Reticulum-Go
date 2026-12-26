@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live utility interop against Python rnsd / rnid and Go shared instance.
@@ -18,9 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
 )
 
 func TestLiveRgostatusAgainstPythonRNSD(t *testing.T) {
@@ -101,7 +102,7 @@ func TestLiveRgostatusAgainstPythonRNSD(t *testing.T) {
 		if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
 			t.Fatal(err)
 		}
-		for _, key := range []string{"interfaces", "rxb", "txb", "transport_id"} {
+		for _, key := range []string{"interfaces", "rxb", "txb", "transport_id", "rxqt", "rxqd"} {
 			if _, ok := parsed[key]; !ok {
 				t.Fatalf("missing json key %s in %s", key, buf.String())
 			}
@@ -117,6 +118,9 @@ func TestLiveRgostatusAgainstPythonRNSD(t *testing.T) {
 			"incoming_pr_frequency",
 			"outgoing_pr_frequency",
 			"held_announces",
+			"protocol_violations",
+			"ifac_violations",
+			"packet_filter_hits",
 		} {
 			if _, ok := first[key]; !ok {
 				t.Fatalf("missing interface field %s", key)
@@ -160,6 +164,7 @@ func TestLiveRgostatusAgainstGoDaemon(t *testing.T) {
 		InstanceControlPort: ctrlPort,
 		SharedInstanceType:  common.SharedInstanceTCP,
 		ConfigPath:          cfgPath,
+		Stamps:              common.StampsConfig{DestinationValue: 8, DestinationValueSet: true, DestinationCost: 8, DestinationCostSet: true, LRCost: 8, LRCostSet: true},
 	}
 	n, err := node.New(goCfg)
 	if err != nil {
@@ -168,7 +173,7 @@ func TestLiveRgostatusAgainstGoDaemon(t *testing.T) {
 	if err := n.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer n.Stop()
+	defer func() { _ = n.Stop() }()
 
 	cfg, err := rnsutil.LoadConfigDir(cfgDir)
 	if err != nil {
@@ -191,6 +196,9 @@ func TestLiveRgostatusAgainstGoDaemon(t *testing.T) {
 	}
 	if !bytes.Contains(buf.Bytes(), []byte("incoming_announce_frequency")) {
 		t.Fatalf("json missing announce rates: %s", buf.String())
+	}
+	if !bytes.Contains(buf.Bytes(), []byte("rxqt")) {
+		t.Fatalf("json missing inbound queue stats: %s", buf.String())
 	}
 }
 
@@ -255,6 +263,23 @@ func repoRoot(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// tests/interop -> repo root
+	// tests/interop to repo root
 	return filepath.Clean(filepath.Join(wd, "../.."))
+}
+
+// waitIdentityFile polls until a spawned daemon has written its identity file.
+// A fixed sleep races daemon startup under suite load.
+func waitIdentityFile(t *testing.T, path string) *identity.Identity {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		id, err := identity.FromFile(path)
+		if err == nil {
+			return id
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("identity file %s never appeared: %v", path, err)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
 }

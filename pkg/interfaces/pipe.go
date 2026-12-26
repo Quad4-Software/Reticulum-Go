@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/sandbox"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/sandbox"
 )
 
 const (
@@ -73,6 +73,9 @@ func NewPipeInterface(name, command string, enabled bool, respawnDelay time.Dura
 	return pi, nil
 }
 
+// SharedMedium reports true per Python PipeInterface.shared_medium.
+func (pi *PipeInterface) SharedMedium() bool { return true }
+
 func (pi *PipeInterface) String() string {
 	return fmt.Sprintf("PipeInterface[%s]", pi.Name)
 }
@@ -84,6 +87,12 @@ func (pi *PipeInterface) Start() error {
 		return nil
 	}
 	enabled := pi.Enabled
+	select {
+	case <-pi.done:
+		pi.done = make(chan struct{})
+		pi.stopOnce = sync.Once{}
+	default:
+	}
 	pi.Mutex.Unlock()
 	if !enabled {
 		return fmt.Errorf("interface not enabled")
@@ -231,6 +240,9 @@ func (pi *PipeInterface) readLoop() {
 		if n == 0 {
 			if err != nil {
 				pi.handleProcessExit()
+				return
+			}
+			if !pauseZeroRead(done) {
 				return
 			}
 			continue

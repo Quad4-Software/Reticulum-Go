@@ -4,10 +4,16 @@ env:
   GOFLAGS: -mod=vendor
   GOPROXY: 'off'
   GOSUMDB: 'off'
+  GOTOOLCHAIN: local
+  # Match release/daemon builds. Real cgo (net/os/user) makes AllThreadsSyscall
+  # return ENOTSUP. Fakecgo under CGO_ENABLED=0 panics and breaks Landlock.
+  CGO_ENABLED: '0'
 
 vars:
   GOCMD: go
-  LIBS_ROOT: '{{default "../../Reticulum-Go-Projects" .LIBS_ROOT}}'
+  GORELEASER:
+    sh: 'command -v goreleaser || echo "$HOME/go/bin/goreleaser"'
+  LIBS_ROOT: '{{default "../Reticulum-Go-Deps" .LIBS_ROOT}}'
   GO_LEGACY_WIN7: '{{default "/usr/local/go-legacy-win7/bin/go" .GO_LEGACY_WIN7}}'
   GO_LEGACY_WINXP: '{{default "/usr/local/go-legacy-winxp/bin/go" .GO_LEGACY_WINXP}}'
   BINARY_NAME: reticulum-go
@@ -74,35 +80,71 @@ tasks:
     cmds:
       - revive -config revive.toml -formatter friendly -exclude './vendor/...' ./pkg/... ./cmd/... ./internal/...
 
+  check-hermetic:
+    desc: Verify CI and tests never reach the public network without opt-in
+    cmds:
+      - sh scripts/ci/check-hermetic.sh
+
+  release-snapshot:
+    desc: Build all release targets locally via goreleaser (snapshot, unpublished)
+    cmds:
+      - '{{.GORELEASER}} release --snapshot --clean --skip=publish,sign'
+
+  release-rngit:
+    desc: Upload release assets to the rngit repository (dry run with TAG and --dry-run)
+    vars:
+      TAG: ''
+      ARGS: ''
+    cmds:
+      - sh scripts/release/rngit-release.sh '{{.TAG}}' {{.ARGS}}
+
+  staticcheck:
+    desc: Run staticcheck on core packages
+    cmds:
+      - staticcheck -tests=false ./pkg/... ./cmd/... ./internal/... ./tests/...
+
+  deadcode:
+    desc: Fail on unused code and dead assignments (U1000, SA4006, SA4010, SA9003)
+    cmds:
+      - staticcheck -checks 'U1000,SA4006,SA4010,SA9003' ./pkg/... ./cmd/... ./internal/... ./tests/...
+
   scan:
     desc: Run gosec security scanner
     cmds:
+      # Vendored code and generated test fixtures are excluded from scanning.
       - gosec -exclude-dir=vendor -exclude-dir=.cache -exclude-dir=testdata {{.SCAN_GO_PACKAGES}}
 
   vulncheck:
     desc: Run govulncheck (Go vulnerability database)
     cmds:
       - |
+        # Bound the scan so a stalled module or database fetch fails the
+        # step with logs instead of hanging until the job timeout.
         if command -v govulncheck >/dev/null 2>&1; then
-          env GOFLAGS= GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org,direct \
+          timeout 20m env GOFLAGS= GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org,direct \
             govulncheck {{.SCAN_GO_PACKAGES}}
         else
-          env GOFLAGS= GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org,direct \
-            go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 {{.SCAN_GO_PACKAGES}}
+          timeout 20m env GOFLAGS= GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org,direct \
+            go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 {{.SCAN_GO_PACKAGES}}
         fi
 
+  prepush:
+    desc: Fast checks before push (fmt-check, vet, lint, test-short)
+    deps: [fmt-check, vet, lint, test-short]
+
   check:
-    desc: Run fmt-check, vet, lint, test-short, scan, vulncheck with summary
+    desc: Run fmt-check, vet, lint, staticcheck, test-short, scan, vulncheck with summary
     cmds:
       - |
         FAILED_TASKS=""
         FAIL_COUNT=0
-        TOTAL_TASKS=6
+        TOTAL_TASKS=7
 
         echo "--- Running all checks ---"
         task fmt-check || { FAILED_TASKS="$FAILED_TASKS fmt-check"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
         task vet || { FAILED_TASKS="$FAILED_TASKS vet"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
         task lint || { FAILED_TASKS="$FAILED_TASKS lint"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+        task staticcheck || { FAILED_TASKS="$FAILED_TASKS staticcheck"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
         task test-short || { FAILED_TASKS="$FAILED_TASKS test-short"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
         task scan || { FAILED_TASKS="$FAILED_TASKS scan"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
         task vulncheck || { FAILED_TASKS="$FAILED_TASKS vulncheck"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
@@ -161,23 +203,90 @@ tasks:
     cmds:
       - sh scripts/ci/verify-tree-rsm.sh
 
-  hooks:install:
-    desc: Enable tracked .githooks (YAML/shellcheck + RSM resign)
+  gitsign:setup:
+    desc: Configure gitsign commit signing (SIGSTORE_* env for private Fulcio/Rekor/OIDC)
     cmds:
-      - sh scripts/ci/install-git-hooks.sh
+      - sh scripts/ci/setup-gitsign.sh
+
+  gittuf:init:
+    desc: Initialize gittuf repository security policy (requires gittuf + signing key)
+    cmds:
+      - sh scripts/ci/gittuf-init.sh
+
+  doctor:
+    desc: Verify dev tools match CI pins
+    cmds:
+      - sh scripts/ci/doctor.sh
+
+  bootstrap:
+    desc: Install pinned Go dev tools (task, revive, staticcheck)
+    cmds:
+      - sh scripts/ci/bootstrap.sh
+
+  changelog-preview:
+    desc: Preview unreleased CHANGELOG section from conventional commits
+    cmds:
+      - sh scripts/ci/changelog-preview.sh
 
   tree-workspace-clean:
     desc: Recheck inventory and fail on unexpected workspace changes
     cmds:
       - sh scripts/ci/verify-workspace-clean.sh "${RNS_INVENTORY_OUT:-/tmp/reticulum-go-tree-inventory.txt}"
 
+  protocols-build:
+    desc: Build the protocols module
+    dir: protocols
+    cmds:
+      - go build ./...
+
+  protocols-test:
+    desc: Test the protocols module
+    dir: protocols
+    cmds:
+      - go test ./...
+
+  check:protocols-vendor:
+    desc: Fail if protocols/vendor is stale relative to the root module
+    cmds:
+      - sh scripts/ci/check-protocols-vendor.sh
+
+  test:protocols:matrix:
+    desc: Hermetic non-short protocols tests (matrix, adversarial, chaos, property)
+    dir: protocols
+    cmds:
+      - go test -count=1 -timeout 15m -run 'TestMatrix_' ./pkg/lxmf
+      - go test -count=1 -timeout 15m -run 'TestAdversarial|TestPBT_|TestChaos|TestStress|TestLeak_' ./pkg/lxmf
+      - go test -count=1 -timeout 10m ./internal/faultproxy
+
+  test:protocols:race:
+    desc: Race-test lxmf, golxmd, and faultproxy
+    dir: protocols
+    cmds:
+      - go test -race -short -count=1 ./pkg/lxmf ./internal/golxmd ./cmd/golxmd ./internal/faultproxy
+
+  test:protocols:live:
+    desc: Live Go/Python LXMF interop suite (needs python venv with rns+lxmf)
+    dir: protocols
+    env:
+      RUN_LIVE_INTEROP: '1'
+    cmds:
+      - go test -p 1 -count=1 -timeout 35m -run 'Interop_Live' ./pkg/lxmf/...
+
+  test:ci:protocols:
+    desc: Aggregate of the CI protocols job steps
+    cmds:
+      - task: protocols-build
+      - sh scripts/ci/check-protocols-vendor.sh
+      - task: test:protocols:race
+      - task: test:protocols:matrix
+
   vendor-sync:
-    desc: Refresh vendor trees from Reticulum-Go-Projects
+    desc: Refresh vendor trees from Reticulum-Go-Deps
     cmds:
       - sh scripts/vendor-sync.sh "{{.LIBS_ROOT}}"
 
   deps:
-    desc: Refresh vendored dependencies from Reticulum-Go-Projects (offline after sync)
+    desc: Refresh vendored dependencies from Reticulum-Go-Deps (offline after sync)
     cmds:
       - task: vendor-sync
 
@@ -193,4 +302,29 @@ tasks:
 
   ci:
     desc: Run the same static checks as the CI lint job
-    deps: [fmt-check, vet, lint]
+    deps: [fmt-check, vet, lint, staticcheck]
+
+  ci:setup:
+    desc: Portable CI prep (toolchain bootstrap, optional tree RSM verify)
+    cmds:
+      - bash scripts/ci/setup.sh
+
+  ci:pr:
+    desc: PR quality gate (local or workflow wrapper)
+    cmds:
+      - bash scripts/ci/run.sh pr
+
+  ci:lint:
+    desc: Portable CI lint job (fmt-check, vet, lint, staticcheck)
+    cmds:
+      - bash scripts/ci/run.sh lint
+
+  ci:list:
+    desc: List portable CI job names
+    cmds:
+      - bash scripts/ci/run.sh list
+
+  ci:docker:
+    desc: PR gate inside Dockerfile.ci (podman or docker)
+    cmds:
+      - bash scripts/ci/run-docker.sh pr

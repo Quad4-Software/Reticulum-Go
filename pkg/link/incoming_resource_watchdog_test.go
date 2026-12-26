@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/resource"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
 )
 
 // TestIncomingResourceWatchdog_RecoversFromDroppedRequestPacket simulates
@@ -81,7 +81,7 @@ func TestIncomingResourceWatchdog_RecoversFromDroppedRequestPacket(t *testing.T)
 			t.Fatalf("payload mismatch: got %d bytes, want %d bytes", len(received), len(payload))
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("timed out waiting for resource despite watchdog retry; incoming resource stall recovery regressed")
+		t.Fatal("timed out waiting for resource despite watchdog retry. Incoming resource stall recovery regressed")
 	}
 
 	mu.Lock()
@@ -211,5 +211,32 @@ func TestTickIncomingResourceWatchdog_RespectsStallGrace(t *testing.T) {
 	}
 	if !rx.waitingForHmu || rx.consecutiveStalls != 0 {
 		t.Fatalf("grace violated: waiting=%v stalls=%d", rx.waitingForHmu, rx.consecutiveStalls)
+	}
+}
+
+func TestStartIncomingWindow(t *testing.T) {
+	if got := startIncomingWindow(0, resource.WindowMin, resource.WindowMaxFast, resource.WindowMaxSlow); got != resource.WindowMaxSlow {
+		t.Fatalf("empty last: got %d want %d", got, resource.WindowMaxSlow)
+	}
+	if got := startIncomingWindow(40, resource.WindowMin, resource.WindowMaxFast, resource.WindowMaxSlow); got != 40 {
+		t.Fatalf("last 40: got %d", got)
+	}
+	if got := startIncomingWindow(200, resource.WindowMin, resource.WindowMaxFast, resource.WindowMaxSlow); got != resource.WindowMaxFast {
+		t.Fatalf("clamp max: got %d", got)
+	}
+	if got := startIncomingWindow(1, resource.WindowMin, resource.WindowMaxFast, resource.WindowMaxSlow); got != resource.WindowMin {
+		t.Fatalf("clamp min: got %d", got)
+	}
+}
+
+func TestGrowIncomingResourceWindow_HealthyRefill(t *testing.T) {
+	rx := &incomingResourceAsm{
+		window:    resource.WindowMaxSlow,
+		windowMin: resource.WindowMin,
+		windowMax: resource.WindowMaxFast,
+	}
+	growIncomingResourceWindow(rx)
+	if rx.window <= resource.WindowMaxSlow {
+		t.Fatalf("healthy refill did not grow window: %d", rx.window)
 	}
 }

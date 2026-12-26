@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package main
@@ -49,7 +49,7 @@ func TestRegression_ReleaseBuildEmbedsDefaultVersion(t *testing.T) {
 				continue
 			}
 			if i+1 < len(lines) && strings.Contains(lines[i+1], "sh: git describe") {
-				t.Error("taskfiles/build.yml: dynamic sh: VERSION overrides CLI/env; use GIT_DESCRIBE instead")
+				t.Error("taskfiles/build.yml: dynamic sh: VERSION overrides CLI/env. Use GIT_DESCRIBE instead")
 			}
 		}
 	}
@@ -64,6 +64,6 @@ func repoRoot(t *testing.T) string {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	// cmd/reticulum-go -> repo root
+	// cmd/reticulum-go to repo root
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }

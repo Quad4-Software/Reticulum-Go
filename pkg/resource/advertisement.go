@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package resource
@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"math"
 
-	"quad4/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
 )
 
 type ResourceAdvertisement struct {
@@ -28,6 +28,7 @@ type ResourceAdvertisement struct {
 	IsRequest     bool
 	IsResponse    bool
 	Flags         byte
+	AppFlag       bool
 }
 
 func NewResourceAdvertisement(res *Resource) *ResourceAdvertisement {
@@ -41,6 +42,9 @@ func NewResourceAdvertisement(res *Resource) *ResourceAdvertisement {
 	}
 	if res.IsResponse() {
 		flags |= AdvFlagIsResponse
+	}
+	if res.AppFlag() {
+		flags |= AdvFlagApp
 	}
 	if res.IsRequest() {
 		flags |= AdvFlagIsRequest
@@ -70,7 +74,7 @@ func NewResourceAdvertisement(res *Resource) *ResourceAdvertisement {
 
 	return &ResourceAdvertisement{
 		TransferSize:  res.GetTransferSize(),
-		DataSize:      res.GetDataSize(),
+		DataSize:      res.GetTotalSize(),
 		Parts:         int(res.GetSegments()),
 		Hash:          res.GetHash(),
 		RandomHash:    randomHash,
@@ -86,6 +90,7 @@ func NewResourceAdvertisement(res *Resource) *ResourceAdvertisement {
 		IsRequest:     res.IsRequest(),
 		IsResponse:    res.IsResponse(),
 		Flags:         flags,
+		AppFlag:       res.AppFlag(),
 	}
 }
 
@@ -94,7 +99,12 @@ func (ra *ResourceAdvertisement) Pack(segment int, linkMDU int) ([]byte, error) 
 	hashmapStart := segment * hashmapMaxLen
 	hashmapEnd := min(hashmapStart+hashmapMaxLen, len(ra.Hashmap)/MapHashLen)
 
-	hashmap := ra.Hashmap[hashmapStart*MapHashLen : hashmapEnd*MapHashLen]
+	var hashmap []byte
+	if segment < 0 || hashmapStart >= len(ra.Hashmap)/MapHashLen {
+		hashmap = []byte{}
+	} else {
+		hashmap = ra.Hashmap[hashmapStart*MapHashLen : hashmapEnd*MapHashLen]
+	}
 
 	dict := map[string]any{
 		"t": packInt64Compact(ra.TransferSize),
@@ -110,7 +120,21 @@ func (ra *ResourceAdvertisement) Pack(segment int, linkMDU int) ([]byte, error) 
 		"m": hashmap,
 	}
 
-	return msgpack.Marshal(dict)
+	packed, err := msgpack.Marshal(dict)
+	if err != nil {
+		return nil, err
+	}
+	// RNS 1.6.0: packed advertisement larger than the link MDU defers the
+	// initial hashmap ("m": b""). The receiver then issues a
+	// HASHMAP_IS_EMPTY (0xFE) request and the sender serves from index 0.
+	if linkMDU > 0 && len(packed) > linkMDU {
+		dict["m"] = []byte{}
+		packed, err = msgpack.Marshal(dict)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return packed, nil
 }
 
 func packInt64Compact(v int64) any {
@@ -252,6 +276,7 @@ func UnpackResourceAdvertisement(data []byte) (*ResourceAdvertisement, error) {
 		ra.Flags = flags
 	}
 
+	ra.AppFlag = ra.Flags&AdvFlagApp != 0
 	ra.Encrypted = ra.Flags&AdvFlagEncrypted != 0
 	ra.Compressed = ra.Flags&AdvFlagCompressed != 0
 	ra.Split = ra.Flags&AdvFlagSplit != 0
@@ -384,7 +409,7 @@ func wireFlagsFromAny(f any) (byte, error) {
 
 func hashmapEntriesPerAdvSegment(linkMDU int) int {
 	if linkMDU <= 0 {
-		linkMDU = 384
+		linkMDU = DefaultLinkMDU
 	}
 	n := (linkMDU - Overhead) / MapHashLen
 	if n <= 0 {

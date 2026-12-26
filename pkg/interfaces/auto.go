@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -15,10 +15,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 type DequeEntry struct {
@@ -57,6 +58,8 @@ type AutoInterface struct {
 	lastRescan              time.Time
 	done                    chan struct{}
 	stopOnce                sync.Once
+	doneGen                 atomic.Uint64
+	netwatchUnsub           func()
 }
 
 type AdoptedInterface struct {
@@ -64,6 +67,11 @@ type AdoptedInterface struct {
 	linkLocalAddr string
 	index         int
 }
+
+// maxAutoPeers bounds discovered LAN peers, and autoPeerEvictAge is the
+// idle age required before pressure evicts an entry.
+const maxAutoPeers = 1024
+const autoPeerEvictAge = 30 * time.Second
 
 type Peer struct {
 	ifaceName    string
@@ -156,7 +164,7 @@ func NewAutoInterface(name string, config *common.InterfaceConfig) (*AutoInterfa
 	var gt strings.Builder
 	gt.WriteString("0")
 	for i := 1; i <= 6; i++ {
-		gt.WriteString(fmt.Sprintf(":%02x%02x", groupHash[i*2], groupHash[i*2+1]))
+		_, _ = fmt.Fprintf(&gt, ":%02x%02x", groupHash[i*2], groupHash[i*2+1])
 	}
 	mcastAddr := fmt.Sprintf("ff%s%s:%s", multicastAddrType, discoveryScope, gt.String())
 
@@ -170,18 +178,6 @@ func NewAutoInterface(name string, config *common.InterfaceConfig) (*AutoInterfa
 	}
 
 	ai := &AutoInterface{
-		BaseInterface: BaseInterface{
-			Name:     name,
-			Mode:     common.IFModeFull,
-			Type:     common.IFTypeAuto,
-			Online:   false,
-			Enabled:  config.Enabled,
-			Detached: false,
-			In:       true,
-			Out:      false,
-			MTU:      HWMTU,
-			Bitrate:  BitrateGuess,
-		},
 		groupID:                 []byte(groupID),
 		groupHash:               groupHash[:],
 		discoveryPort:           discoveryPort,
@@ -209,6 +205,16 @@ func NewAutoInterface(name string, config *common.InterfaceConfig) (*AutoInterfa
 		mifDeque:                make([]DequeEntry, 0, MultiIFDequeLen),
 		done:                    make(chan struct{}),
 	}
+	// Assign the base fields in place. An inline nested literal gets
+	// rewritten by go fix into promoted fields, which need Go 1.27, but
+	// Haiku's bootstrap is Go 1.26. Copying a premade base trips copylocks.
+	ai.Name = name
+	ai.Mode = common.IFModeFull
+	ai.Type = common.IFTypeAuto
+	ai.Enabled = config.Enabled
+	ai.In = true
+	ai.MTU = HWMTU
+	ai.Bitrate = BitrateGuess
 
 	debug.Log(debug.DebugInfo, "AutoInterface configured", "name", name, "group", groupID, "mcast_addr", mcastAddr)
 	return ai, nil
@@ -290,8 +296,22 @@ func (ai *AutoInterface) Start() error {
 	ai.Out = true
 	ai.Mutex.Unlock()
 
-	go ai.peerJobs()
-	go ai.announceLoop()
+	ai.Mutex.Lock()
+	gen := ai.doneGen.Add(1)
+	loopDone := ai.done
+	if ai.netwatchUnsub != nil {
+		// Restart without Stop: do not leak the previous subscription.
+		ai.netwatchUnsub()
+		ai.netwatchUnsub = nil
+	}
+	// Event-driven rescan honors watch_interfaces (same feature as the
+	// periodic poll in maybeRescanLocked, netlink-triggered).
+	if ai.watchInterfaces {
+		ai.netwatchUnsub = netwatchSubscribe(ai.onNetworkChange)
+	}
+	ai.Mutex.Unlock()
+	go ai.peerJobs(gen)
+	go ai.announceLoop(loopDone, gen)
 
 	debug.Log(debug.DebugInfo, "AutoInterface started", "adopted", len(ai.adoptedInterfaces))
 	return nil
@@ -336,19 +356,26 @@ func (ai *AutoInterface) configureInterface(iface *net.Interface) error {
 		linkLocalAddr: linkLocalAddr,
 		index:         iface.Index,
 	}
-	ai.linkLocalAddrs = append(ai.linkLocalAddrs, linkLocalAddr)
+	if !slices.Contains(ai.linkLocalAddrs, linkLocalAddr) {
+		ai.linkLocalAddrs = append(ai.linkLocalAddrs, linkLocalAddr)
+	}
 	ai.multicastEchoes[iface.Name] = time.Now()
 	ai.Mutex.Unlock()
 
+	// Any failure after adoption rolls back fully so the next rescan
+	// retries instead of skipping a half-adopted entry.
 	if err := ai.startDiscoveryListener(iface); err != nil {
+		ai.removeInterface(iface.Name)
 		return fmt.Errorf("failed to start discovery listener: %w", err)
 	}
 
 	if err := ai.startUnicastDiscoveryListener(iface); err != nil {
+		ai.removeInterface(iface.Name)
 		return fmt.Errorf("failed to start unicast discovery listener: %w", err)
 	}
 
 	if err := ai.startDataListener(iface); err != nil {
+		ai.removeInterface(iface.Name)
 		return fmt.Errorf("failed to start data listener: %w", err)
 	}
 
@@ -361,6 +388,7 @@ func (ai *AutoInterface) configureInterface(iface *net.Interface) error {
 	}
 	outboundConn, err := net.ListenUDP("udp6", outboundAddr)
 	if err != nil {
+		ai.removeInterface(iface.Name)
 		return fmt.Errorf("failed to create outbound socket: %w", err)
 	}
 
@@ -378,14 +406,17 @@ func (ai *AutoInterface) startDiscoveryListener(iface *net.Interface) error {
 		Port: ai.discoveryPort,
 		Zone: iface.Name,
 	}
+	// Windows rejects bind() on [::] when sin6_scope_id is set
+	// (WSAEADDRNOTAVAIL). ListenMulticastUDP binds [::] for multicast
+	// groups and joins via ifi.Index, so the zone only reaches the bind
+	// sockaddr. Matches the Python reference, which binds ('', port).
+	if runtime.GOOS == "windows" {
+		addr.Zone = ""
+	}
 
 	conn, err := net.ListenMulticastUDP("udp6", iface, addr)
 	if err != nil {
 		return err
-	}
-
-	if err := conn.SetReadBuffer(1024); err != nil {
-		debug.Log(debug.DebugError, "Failed to set discovery read buffer", "error", err)
 	}
 
 	ai.Mutex.Lock()
@@ -415,10 +446,6 @@ func (ai *AutoInterface) startUnicastDiscoveryListener(iface *net.Interface) err
 		return err
 	}
 
-	if err := conn.SetReadBuffer(1024); err != nil {
-		debug.Log(debug.DebugError, "Failed to set unicast discovery read buffer", "error", err)
-	}
-
 	ai.Mutex.Lock()
 	ai.unicastDiscoveryServers[iface.Name] = conn
 	ai.Mutex.Unlock()
@@ -444,10 +471,6 @@ func (ai *AutoInterface) startDataListener(iface *net.Interface) error {
 	if err != nil {
 		debug.Log(debug.DebugError, "Failed to listen on data port", "addr", addr, "error", err)
 		return err
-	}
-
-	if err := conn.SetReadBuffer(ai.MTU); err != nil {
-		debug.Log(debug.DebugError, "Failed to set data read buffer", "error", err)
 	}
 
 	ai.Mutex.Lock()
@@ -549,18 +572,25 @@ func (ai *AutoInterface) handleData(conn *net.UDPConn, ifaceName string) {
 		}
 
 		// Update RX stats
-		ai.RxBytes += uint64(len(data))
 		ai.RxPackets++
 		ai.lastRx = now
 
 		ai.Mutex.Unlock()
 
-		stripped, ok := common.ApplyIFACInbound(ai, data)
-		if !ok {
-			continue
+		// When registered with transport, IFAC is applied once in
+		// preprocessInboundPacket (RNS 1.5.0). Applying it here too would
+		// strip the IFAC flag and make transport treat a valid packet as a
+		// missing-IFAC violation.
+		payload := data
+		if !ai.DeferInboundIFAC() {
+			var ok bool
+			payload, ok = common.ApplyIFACInbound(ai, data)
+			if !ok {
+				continue
+			}
 		}
 		if callback := ai.GetPacketCallback(); callback != nil {
-			callback(stripped, ai)
+			callback(payload, ai)
 		}
 	}
 }
@@ -583,6 +613,20 @@ func (ai *AutoInterface) handlePeerAnnounce(addr *net.UDPAddr, ifaceName string)
 		peer.lastHeard = time.Now()
 		debug.Log(debug.DebugTrace, "Updated peer", "peer", peerIP, "interface", ifaceName)
 	} else {
+		// Peer keys are attacker-forgeable on the local segment, so the map
+		// needs a bound plus expiry-on-pressure.
+		if len(ai.peers) >= maxAutoPeers {
+			now := time.Now()
+			for k, p := range ai.peers {
+				if now.Sub(p.lastHeard) > autoPeerEvictAge {
+					delete(ai.peers, k)
+				}
+			}
+			if len(ai.peers) >= maxAutoPeers {
+				debug.Log(debug.DebugWarning, "Auto peer table full, dropping announce", "peer", peerIP)
+				return
+			}
+		}
 		ai.peers[peerKey] = &Peer{
 			ifaceName:    ifaceName,
 			lastHeard:    time.Now(),
@@ -593,18 +637,21 @@ func (ai *AutoInterface) handlePeerAnnounce(addr *net.UDPAddr, ifaceName string)
 	}
 }
 
-func (ai *AutoInterface) announceLoop() {
+// announceLoop and peerJobs bind to the done channel and generation captured
+// at Start. Reading ai.done live would let a loop that outlived a Stop+Start
+// adopt the replacement channel and run as a duplicate.
+func (ai *AutoInterface) announceLoop(done <-chan struct{}, gen uint64) {
 	ticker := time.NewTicker(ai.announceInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
-			if !ai.IsOnline() {
+			if !ai.IsOnline() || ai.doneGen.Load() != gen {
 				return
 			}
 			ai.sendPeerAnnounce()
-		case <-ai.done:
+		case <-done:
 			return
 		}
 	}
@@ -664,14 +711,14 @@ func (ai *AutoInterface) reverseAnnounce(peer *Peer) {
 	}
 }
 
-func (ai *AutoInterface) peerJobs() {
+func (ai *AutoInterface) peerJobs(gen uint64) {
 	ticker := time.NewTicker(ai.peerJobInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
-			if !ai.IsOnline() {
+			if !ai.IsOnline() || ai.doneGen.Load() != gen {
 				return
 			}
 
@@ -729,7 +776,7 @@ func (ai *AutoInterface) Send(data []byte, address string) error {
 
 	masked, err := common.ApplyIFACOutbound(ai, data)
 	if err != nil {
-		debug.Log(debug.DebugCritical, "Failed to mask outgoing packet for IFAC", "name", ai.Name, "error", err)
+		debug.Log(debug.DebugError, "Failed to mask outgoing packet for IFAC", "name", ai.Name, "error", err)
 		return err
 	}
 	data = masked
@@ -782,6 +829,15 @@ func (ai *AutoInterface) PeerCount() int {
 	return len(ai.peers)
 }
 
+// Detach marks the interface detached and shuts down all listeners and
+// discovery sockets, matching Python AutoInterface.detach (RNS 1.5.5).
+func (ai *AutoInterface) Detach() {
+	ai.Mutex.Lock()
+	ai.Detached = true
+	ai.Mutex.Unlock()
+	_ = ai.Stop()
+}
+
 func (ai *AutoInterface) Stop() error {
 	ai.Mutex.Lock()
 	ai.Online = false
@@ -789,22 +845,28 @@ func (ai *AutoInterface) Stop() error {
 	ai.Out = false
 
 	for _, server := range ai.interfaceServers {
-		server.Close() // #nosec G104
+		_ = server.Close() // #nosec G104
 	}
 
 	for _, server := range ai.discoveryServers {
-		server.Close() // #nosec G104
+		_ = server.Close() // #nosec G104
 	}
 
 	for _, server := range ai.unicastDiscoveryServers {
-		server.Close() // #nosec G104
+		_ = server.Close() // #nosec G104
 	}
 
 	for _, conn := range ai.outboundConns {
-		conn.Close() // #nosec G104
+		_ = conn.Close() // #nosec G104
 	}
 
+	unsub := ai.netwatchUnsub
+	ai.netwatchUnsub = nil
 	ai.Mutex.Unlock()
+
+	if unsub != nil {
+		unsub()
+	}
 
 	ai.stopOnce.Do(func() {
 		if ai.done != nil {

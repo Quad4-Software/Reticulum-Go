@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package store
@@ -8,8 +8,8 @@ import (
 	"os"
 	"sync"
 
-	"quad4/reticulum-go/internal/storage"
-	"quad4/reticulum-go/pkg/securemem"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/storage"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/securemem"
 )
 
 // FileBackend stores secrets as ordinary files at AttrIdentityPath.
@@ -65,7 +65,13 @@ func NewMemoryBackend() *MemoryBackend {
 }
 
 func memKey(attrs map[string]string) string {
-	return attrs[AttrIdentityPath]
+	k := attrs[AttrIdentityPath]
+	// Mirrors keyDesc: wrap passphrases must not collide with identity
+	// secrets at the same path.
+	if attrs[AttrIdentityKind] == wrapKind {
+		k += "|wrap"
+	}
+	return k
 }
 
 func (m *MemoryBackend) Get(attrs map[string]string) ([]byte, error) {

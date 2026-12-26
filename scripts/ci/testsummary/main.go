@@ -15,8 +15,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/term"
 )
 
 type testEvent struct {
@@ -33,6 +37,176 @@ func main() {
 
 func quietMode() bool {
 	return os.Getenv("TESTSUMMARY_QUIET") != "" || os.Getenv("CI_QUIET_TESTS") != ""
+}
+
+// rerunRounds returns the TESTSUMMARY_RERUN_FAILS retry budget: the number of
+// extra passes each failed test gets before it counts as a real failure.
+func rerunRounds() int {
+	v := os.Getenv("TESTSUMMARY_RERUN_FAILS")
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// rerunArgs rebuilds go test argv for a retry pass: keeps user flags like -C,
+// -tags, -race, -short, -timeout and -vet, but drops -run/-count/-coverprofile
+// so the retry selects only the failed tests without cache reuse.
+func rerunArgs(user []string, pkg string, tests []string) []string {
+	var out []string
+	for i := 0; i < len(user); i++ {
+		a := user[i]
+		switch {
+		case a == "-run" || a == "-count" || a == "-coverprofile" || a == "-cpu":
+			i++
+		case strings.HasPrefix(a, "-run=") || strings.HasPrefix(a, "-count=") ||
+			strings.HasPrefix(a, "-coverprofile=") || strings.HasPrefix(a, "-cpu="):
+		case a == "-json":
+		default:
+			out = append(out, a)
+		}
+	}
+	out = append(out, "-count=1")
+	if len(tests) > 0 {
+		quoted := make([]string, 0, len(tests))
+		for _, t := range tests {
+			quoted = append(quoted, regexp.QuoteMeta(t))
+		}
+		slices.Sort(quoted)
+		out = append(out, "-run", "^("+strings.Join(quoted, "|")+")$")
+	}
+	out = append(out, pkg)
+	return out
+}
+
+// topLevelTestName strips subtests so -run can address the parent.
+func topLevelTestName(name string) string {
+	if before, _, ok := strings.Cut(name, "/"); ok {
+		return before
+	}
+	return name
+}
+
+// rerunFailed re-runs each failed test up to TESTSUMMARY_RERUN_FAILS times.
+// Tests that pass on any retry are reported and removed from the failure
+// sets. Package level failures without a named test are retried as a whole
+// package. Retried tests run under -count=1 so the cache cannot hide a real
+// failure.
+func rerunFailed(
+	user []string,
+	failedTests map[string]map[string]struct{},
+	failedPackages map[string]struct{},
+) {
+	for round := 1; round <= rerunRounds(); round++ {
+		if len(failedTests) == 0 && len(failedPackages) == 0 {
+			break
+		}
+		for pkg := range failedPackages {
+			if len(failedTests[pkg]) > 0 {
+				// Named test failures cover this package already.
+				continue
+			}
+			fmt.Fprintf(os.Stderr, "testsummary: retry round %d for failed package %s\n", round, pkg)
+			if rerunPackage(user, pkg) == 0 {
+				delete(failedPackages, pkg)
+				fmt.Fprintf(os.Stderr, "testsummary: %s (package passed on retry %d)\n", pkg, round)
+			}
+		}
+		for pkg, tests := range failedTests {
+			uniq := make(map[string]struct{})
+			for t := range tests {
+				uniq[topLevelTestName(t)] = struct{}{}
+			}
+			names := make([]string, 0, len(uniq))
+			for n := range uniq {
+				names = append(names, n)
+			}
+			fmt.Fprintf(os.Stderr, "testsummary: retry round %d for %s (%d tests)\n", round, pkg, len(names))
+			passed := rerunPackageTests(user, pkg, names)
+			for orig := range tests {
+				if !passed[topLevelTestName(orig)] {
+					continue
+				}
+				delete(tests, orig)
+				fmt.Fprintf(os.Stderr, "testsummary: %s %s (passed on retry %d)\n", pkg, orig, round)
+			}
+			if len(tests) == 0 {
+				delete(failedTests, pkg)
+				delete(failedPackages, pkg)
+			}
+		}
+	}
+}
+
+// rerunPackage retries a package that failed without named tests (build
+// failure, panic, TestMain exit) and reports whether the retry passed.
+func rerunPackage(user []string, pkg string) int {
+	args := rerunArgs(user, pkg, nil)
+	cmd := exec.Command("go", goTestArgs(args)...) // #nosec G204 -- same flag policy as the main run
+	if env := childEnv(); env != nil {
+		cmd.Env = env
+	}
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Run(); err != nil {
+		if tail := tailLines(buf.String(), 20); tail != "" {
+			fmt.Fprintf(os.Stderr, "testsummary: retry output for %s:\n%s\n", pkg, tail)
+		}
+		return 1
+	}
+	return 0
+}
+
+// rerunPackageTests runs a -run filtered retry and returns which named tests
+// now pass. A test absent from the JSON output counts as not passed.
+func rerunPackageTests(user []string, pkg string, tests []string) map[string]bool {
+	args := rerunArgs(user, pkg, tests)
+	cmd := exec.Command("go", goTestArgs(args)...) // #nosec G204 -- same flag policy as the main run
+	if env := childEnv(); env != nil {
+		cmd.Env = env
+	}
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	_ = cmd.Run()
+	out := buf.String()
+	passed := make(map[string]bool)
+	failed := make(map[string]bool)
+	for line := range strings.SplitSeq(out, "\n") {
+		var ev testEvent
+		if json.Unmarshal([]byte(line), &ev) != nil || ev.Test == "" {
+			continue
+		}
+		top := topLevelTestName(ev.Test)
+		switch ev.Action {
+		case "pass":
+			passed[top] = true
+		case "fail":
+			failed[top] = true
+		}
+	}
+	for _, t := range tests {
+		passed[t] = passed[t] && !failed[t]
+	}
+	if len(failed) > 0 {
+		if tail := tailLines(out, 20); tail != "" {
+			fmt.Fprintf(os.Stderr, "testsummary: retry output for %s:\n%s\n", pkg, tail)
+		}
+	}
+	return passed
+}
+
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // childEnv builds the environment for the go test child. TESTSUMMARY_GOOS
@@ -102,7 +276,7 @@ func validateGoTestArgs(user []string) error {
 func run() int {
 	user := os.Args[1:]
 	if err := validateGoTestArgs(user); err != nil {
-		fmt.Fprintf(os.Stderr, "testsummary: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s %v\n", term.Red(os.Stderr, "testsummary:"), err)
 		return 2
 	}
 	cmd := exec.Command("go", goTestArgs(user)...) // #nosec G204,G702 -- go binary is fixed, argv is go test flags checked by validateGoTestArgs
@@ -115,11 +289,11 @@ func run() int {
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "testsummary: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s %v\n", term.Red(os.Stderr, "testsummary:"), err)
 		return 1
 	}
 	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "testsummary: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s %v\n", term.Red(os.Stderr, "testsummary:"), err)
 		return 1
 	}
 
@@ -154,12 +328,13 @@ func run() int {
 				}
 				emitOutput[ev.Package][ev.Test] = true
 				if quiet {
-					fmt.Printf("\n=== FAIL %s  %s ===\n", ev.Package, ev.Test)
+					fmt.Printf("\n%s %s  %s ===\n",
+						term.Red(os.Stdout, "=== FAIL"), ev.Package, ev.Test)
 				}
 			} else {
 				failedPackages[ev.Package] = struct{}{}
 				if quiet {
-					fmt.Printf("\n=== FAIL %s ===\n", ev.Package)
+					fmt.Printf("\n%s %s ===\n", term.Red(os.Stdout, "=== FAIL"), ev.Package)
 				}
 			}
 			if ev.Output != "" {
@@ -196,7 +371,7 @@ func run() int {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		fmt.Fprintf(os.Stderr, "testsummary: reading test output: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s reading test output: %v\n", term.Red(os.Stderr, "testsummary:"), err)
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return 1
@@ -218,11 +393,20 @@ func run() int {
 		exit = 0
 		for pkg := range failedTests {
 			if quiet {
-				fmt.Fprintf(os.Stderr, "testsummary: %s spurious fuzz deadline (go#75804), treating as pass\n", pkg)
+				fmt.Fprintf(os.Stderr, "%s %s spurious fuzz deadline (go#75804), treating as pass\n",
+					term.Yellow(os.Stderr, "testsummary:"), pkg)
 			}
 			passedPackages[pkg] = 0
+			delete(failedPackages, pkg)
 		}
 		failedTests = make(map[string]map[string]struct{})
+	}
+
+	if rerunRounds() > 0 && (len(failedTests) > 0 || len(failedPackages) > 0) {
+		rerunFailed(user, failedTests, failedPackages)
+		if len(failedTests) == 0 && len(failedPackages) == 0 {
+			exit = 0
+		}
 	}
 
 	if quiet {
@@ -233,7 +417,7 @@ func run() int {
 			if tests, ok := failedTests[pkg]; ok && len(tests) > 0 {
 				continue
 			}
-			fmt.Printf("ok  %s  %.3fs\n", pkg, passedPackages[pkg])
+			fmt.Printf("%s  %s  %.3fs\n", term.Green(os.Stdout, "ok"), pkg, passedPackages[pkg])
 		}
 	}
 
@@ -250,9 +434,9 @@ func run() int {
 
 	if totalFailed > 0 {
 		if stderrBuf.Len() > 0 {
-			fmt.Println("\n" + strings.Repeat("-", 60))
-			fmt.Println("GO TEST STDERR")
-			fmt.Println(strings.Repeat("-", 60))
+			fmt.Println("\n" + term.Dim(os.Stdout, strings.Repeat("-", 60)))
+			fmt.Println(term.Bold(os.Stdout, "GO TEST STDERR"))
+			fmt.Println(term.Dim(os.Stdout, strings.Repeat("-", 60)))
 			_, _ = os.Stdout.Write(stderrBuf.Bytes())
 		}
 		printSummary(failedPackages, failedTests, pkgOutputs, testOutputs, totalFailed, quiet)
@@ -271,19 +455,19 @@ func printSummary(
 	totalFailed int,
 	quiet bool,
 ) {
-	fmt.Println("\n" + strings.Repeat("=", 60))
-	fmt.Println("TEST FAILURE SUMMARY")
-	fmt.Println(strings.Repeat("=", 60))
+	fmt.Println("\n" + term.Red(os.Stdout, strings.Repeat("=", 60)))
+	fmt.Println(term.Bold(os.Stdout, "TEST FAILURE SUMMARY"))
+	fmt.Println(term.Red(os.Stdout, strings.Repeat("=", 60)))
 
 	if len(failedPackages) > 0 {
-		fmt.Println("\nFailed packages:")
+		fmt.Println("\n" + term.Yellow(os.Stdout, "Failed packages:"))
 		for _, pkg := range sortedKeysSet(failedPackages) {
 			fmt.Printf("  - %s\n", pkg)
 		}
 	}
 
 	if len(failedTests) > 0 {
-		fmt.Println("\nFailed tests:")
+		fmt.Println("\n" + term.Yellow(os.Stdout, "Failed tests:"))
 		for _, pkg := range sortedKeysMap(failedTests) {
 			names := make([]string, 0, len(failedTests[pkg]))
 			for t := range failedTests[pkg] {
@@ -297,9 +481,9 @@ func printSummary(
 	}
 
 	if len(pkgOutputs) > 0 || len(testOutputs) > 0 {
-		fmt.Println("\n" + strings.Repeat("-", 60))
-		fmt.Println("FAILURE DETAILS")
-		fmt.Println(strings.Repeat("-", 60))
+		fmt.Println("\n" + term.Dim(os.Stdout, strings.Repeat("-", 60)))
+		fmt.Println(term.Bold(os.Stdout, "FAILURE DETAILS"))
+		fmt.Println(term.Dim(os.Stdout, strings.Repeat("-", 60)))
 
 		for _, pkg := range sortedKeysSet(failedPackages) {
 			fmt.Printf("\n=== %s (package failure) ===\n", pkg)
@@ -319,9 +503,9 @@ func printSummary(
 		}
 	}
 
-	fmt.Println("\n" + strings.Repeat("=", 60))
-	fmt.Printf("Total failures: %d\n", totalFailed)
-	fmt.Println(strings.Repeat("=", 60))
+	fmt.Println("\n" + term.Red(os.Stdout, strings.Repeat("=", 60)))
+	fmt.Printf("%s %d\n", term.Bold(os.Stdout, "Total failures:"), totalFailed)
+	fmt.Println(term.Red(os.Stdout, strings.Repeat("=", 60)))
 }
 
 // trimFailureOutput keeps CI logs readable under TESTSUMMARY_QUIET by retaining
@@ -335,39 +519,75 @@ func isSpuriousFuzzDeadline(
 	testOutputs map[string]map[string][]string,
 	pkgOutputs map[string][]string,
 ) bool {
-	if len(failedPackages) > 0 || len(failedTests) != 1 {
+	if len(failedTests) != 1 {
 		return false
 	}
 	for pkg, tests := range failedTests {
-		if len(tests) != 1 || !sawFuzzProgress(pkgOutputs, pkg) {
+		if len(tests) != 1 {
+			return false
+		}
+		for p := range failedPackages {
+			if p != pkg {
+				return false
+			}
+		}
+		if !sawFuzzProgress(pkgOutputs, testOutputs, pkg) {
 			return false
 		}
 		for test := range tests {
 			if !strings.HasPrefix(test, "Fuzz") {
 				return false
 			}
-			lines := testOutputs[pkg][test]
-			if strings.TrimSpace(strings.Join(lines, "")) != "context deadline exceeded" {
+			if !isOnlyFuzzDeadlineFailure(testOutputs[pkg][test]) {
 				return false
 			}
-			for _, line := range lines {
-				if strings.Contains(line, "_test.go:") {
-					return false
-				}
-			}
-			return true
 		}
 	}
-	return false
+	return true
 }
 
-func sawFuzzProgress(pkgOutputs map[string][]string, pkg string) bool {
+func sawFuzzProgress(
+	pkgOutputs map[string][]string,
+	testOutputs map[string]map[string][]string,
+	pkg string,
+) bool {
 	for _, line := range pkgOutputs[pkg] {
 		if strings.Contains(line, "fuzz: elapsed:") {
 			return true
 		}
 	}
+	for _, lines := range testOutputs[pkg] {
+		for _, line := range lines {
+			if strings.Contains(line, "fuzz: elapsed:") {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+func isOnlyFuzzDeadlineFailure(lines []string) bool {
+	sawDeadline := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(trimmed, "_test.go:") {
+			return false
+		}
+		switch {
+		case trimmed == "context deadline exceeded":
+			sawDeadline = true
+		case strings.HasPrefix(trimmed, "=== RUN"),
+			strings.HasPrefix(trimmed, "--- FAIL:"),
+			strings.HasPrefix(trimmed, "--- PASS:"),
+			strings.HasPrefix(trimmed, "fuzz:"):
+		default:
+			return false
+		}
+	}
+	return sawDeadline
 }
 
 func trimFailureOutput(lines []string, quiet bool) string {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interop
@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func freeTCPPort(t *testing.T) int {
@@ -29,7 +29,7 @@ func freeTCPPort(t *testing.T) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
@@ -90,7 +90,7 @@ func TestLiveInteropBackboneHDLCEchoPython(t *testing.T) {
 	if err := client.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Stop()
+	defer func() { _ = client.Stop() }()
 
 	onlineDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(onlineDeadline) {
@@ -147,7 +147,7 @@ func TestLiveInteropBackboneGoServerPythonHDLC(t *testing.T) {
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer server.Stop()
+	defer func() { _ = server.Stop() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -234,8 +234,7 @@ func TestLiveInteropBackboneRNSAnnounce(t *testing.T) {
 	}
 	defer backbone.Shutdown()
 
-	cfg := &common.ReticulumConfig{}
-	tr := transport.NewTransport(cfg)
+	tr := transport.NewTransport(interopPeerConfig())
 	iface, err := interfaces.NewBackboneClientInterface("interop_bb", &common.InterfaceConfig{
 		Enabled:    true,
 		TargetHost: "127.0.0.1",
@@ -250,7 +249,7 @@ func TestLiveInteropBackboneRNSAnnounce(t *testing.T) {
 	if err := iface.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	if err := tr.InitializePathRequestHandler(); err != nil {
 		t.Fatal(err)

@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 import Foundation
 import CRNS
 
-public let API_VERSION = "1.5"
+public let API_VERSION = "1.6"
 public let HASH_LEN = 16
 
 public enum RNSError: Error, Equatable {

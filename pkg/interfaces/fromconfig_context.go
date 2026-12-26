@@ -6,8 +6,8 @@
 package interfaces
 
 import (
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 // FromConfigContext carries runtime dependencies for interface types that
@@ -27,5 +27,8 @@ type FromConfigContext struct {
 	BackboneHub           *backbone.Hub
 	SpawnBackbone         func(client *BackboneClientInterface)
 	SpawnLocal            LocalSpawnHook
+	SpawnAware            AwareSpawnHook
+	SpawnTCP              func(client *TCPServerClientInterface)
+	AwareDriver           AwareDriver
 	ConfigDir             string
 }

@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: Apache-2.0
+-- SPDX-License-Identifier: LicenseRef-Reticulum
 -- Copyright (c) 2024-2026 Quad4.io
 
 local errors = require("rns.errors")
@@ -13,7 +13,7 @@ local interfaces_mod = require("rns.interfaces")
 local rsg_mod = require("rns.rsg")
 
 local M = {
-	API_VERSION = "1.5",
+	API_VERSION = "1.6",
 	HASH_LEN = 16,
 	Error = errors.Error,
 	version = errors.version,
@@ -37,6 +37,10 @@ local M = {
 	rsg_create = rsg_mod.rsg_create,
 	rsg_validate = rsg_mod.rsg_validate,
 	rsm_verify = rsg_mod.rsm_verify,
+	rsg_sign_file = rsg_mod.rsg_sign_file,
+	rsg_verify_file = rsg_mod.rsg_verify_file,
+	destination_encrypt = Destination.destination_encrypt,
+	link_from_id = link_mod.link_from_id,
 }
 
 return M

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package main
@@ -54,7 +54,7 @@ func TestValidateGoTestArgs(t *testing.T) {
 }
 
 func TestIsSpuriousFuzzDeadline(t *testing.T) {
-	pkg := "quad4/reticulum-go/pkg/packet"
+	pkg := "git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 	failed := map[string]map[string]struct{}{
 		pkg: {"FuzzReadPCAPUDPPayloads": {}},
 	}
@@ -77,6 +77,16 @@ func TestIsSpuriousFuzzDeadline(t *testing.T) {
 	delete(pkgOut, pkg)
 	if isSpuriousFuzzDeadline(failed, nil, outputs, pkgOut) {
 		t.Fatal("missing fuzz progress must not be spurious")
+	}
+
+	outputs[pkg]["FuzzReadPCAPUDPPayloads"] = []string{
+		"=== RUN   FuzzReadPCAPUDPPayloads\n",
+		"fuzz: elapsed: 20s, execs: 100 (0/sec), new interesting: 0 (total: 7)\n",
+		"--- FAIL: FuzzReadPCAPUDPPayloads (21.00s)\n",
+		"    context deadline exceeded\n",
+	}
+	if !isSpuriousFuzzDeadline(failed, map[string]struct{}{pkg: {}}, outputs, nil) {
+		t.Fatal("expected spurious fuzz deadline with package fail and test output progress")
 	}
 
 	failed[pkg]["TestFoo"] = struct{}{}

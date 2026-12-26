@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !haiku
@@ -60,7 +60,7 @@ func TestPropertyPreventBlocksOnlyAfterThreshold(t *testing.T) {
 			}
 		}
 		for i := 0; i < int(extra)+1; i++ {
-			d := e.AdmitPacket("pbt", 1)
+			d := e.admitWithOpts("pbt", 1, AdmitOpts{Class: ClassShedFirst})
 			if d.Allow {
 				return false
 			}

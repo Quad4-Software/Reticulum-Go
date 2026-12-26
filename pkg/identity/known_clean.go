@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package identity
@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"time"
 
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 const (
@@ -55,19 +55,40 @@ func TouchKnownDestination(destHash []byte) {
 		return
 	}
 	key := knownDestKey(destHash)
+	now := time.Now().Unix()
+
+	// Fast path: lastUsed has one-second granularity, so a touch within the
+	// current second is already recorded. Read-lock only and skip the write
+	// lock entirely. Recall storms then cost an RLock instead of a global
+	// write-lock convoy.
+	knownDestinationsLock.RLock()
+	meta, ok := knownDestMetaByKey[key]
+	if !ok {
+		if _, exists := knownDestinations[key]; !exists {
+			knownDestinationsLock.RUnlock()
+			return
+		}
+		meta.rememberedAt = now
+	}
+	if meta.lastUsed < 0 || meta.lastUsed == now {
+		knownDestinationsLock.RUnlock()
+		return
+	}
+	knownDestinationsLock.RUnlock()
+
 	knownDestinationsLock.Lock()
 	defer knownDestinationsLock.Unlock()
-	meta, ok := knownDestMetaByKey[key]
+	meta, ok = knownDestMetaByKey[key]
 	if !ok {
 		if _, exists := knownDestinations[key]; !exists {
 			return
 		}
-		meta.rememberedAt = time.Now().Unix()
+		meta.rememberedAt = now
 	}
-	if meta.lastUsed < 0 {
+	if meta.lastUsed < 0 || meta.lastUsed == now {
 		return
 	}
-	meta.lastUsed = time.Now().Unix()
+	meta.lastUsed = now
 	knownDestMetaByKey[key] = meta
 }
 
@@ -88,6 +109,7 @@ func RetainKnownDestination(destHash []byte) {
 	}
 	meta.lastUsed = -1
 	knownDestMetaByKey[key] = meta
+	markKnownDestDBDirtyLocked(key, knownDestinations[key], meta)
 	markKnownDestinationsDirty()
 }
 
@@ -176,6 +198,7 @@ func CleanKnownDestinations(hasPath func([]byte) bool) CleanKnownDestinationsRes
 		}
 		delete(knownDestinations, key)
 		deleteKnownDestMetaLocked(key)
+		markKnownDestDBDeletedLocked(key)
 		result.Removed++
 	}
 	knownDestinationsLock.Unlock()

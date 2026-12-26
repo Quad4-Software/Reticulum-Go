@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestPrepareFreshPathRequest_ReusesValidPath(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 	out := newRelayIface("out")
 	_ = tr.RegisterInterface("out", out)
@@ -31,8 +31,8 @@ func TestPrepareFreshPathRequest_ReusesValidPath(t *testing.T) {
 }
 
 func TestPrepareFreshPathRequest_NewDestinationEmitsPacket(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 	out := newRelayIface("out")
 	_ = tr.RegisterInterface("out", out)
@@ -47,8 +47,8 @@ func TestPrepareFreshPathRequest_NewDestinationEmitsPacket(t *testing.T) {
 }
 
 func TestPrepareFreshPathRequest_ExpiredTTLDropsAndRefreshes(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 	out := newRelayIface("out")
 	if err := tr.RegisterInterface("out", out); err != nil {
@@ -77,8 +77,8 @@ func TestPrepareFreshPathRequest_ExpiredTTLDropsAndRefreshes(t *testing.T) {
 }
 
 func TestPrepareFreshPathRequest_UnresponsiveDropsAndRefreshes(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 	out := newRelayIface("out")
 	_ = tr.RegisterInterface("out", out)
@@ -97,8 +97,8 @@ func TestPrepareFreshPathRequest_UnresponsiveDropsAndRefreshes(t *testing.T) {
 }
 
 func TestNudgePathRequestHonoursThrottle(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 	out := newRelayIface("out")
 	_ = tr.RegisterInterface("out", out)

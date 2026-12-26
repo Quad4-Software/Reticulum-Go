@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rnsutil
@@ -15,12 +15,12 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/resource"
-	"quad4/reticulum-go/pkg/term"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/term"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 const (
@@ -77,12 +77,15 @@ func LoadAllowedIdentities(extra []string) ([][]byte, error) {
 		seen[k] = struct{}{}
 		out = append(out, h)
 	}
-	candidates := []string{
-		"/etc/rncp/allowed_identities",
-		filepath.Join(os.Getenv("HOME"), ".config", "rncp", "allowed_identities"),
-		filepath.Join(os.Getenv("HOME"), ".rncp", "allowed_identities"),
-		filepath.Join(os.Getenv("HOME"), ".config", "rgocp", "allowed_identities"),
-		filepath.Join(os.Getenv("HOME"), ".rgocp", "allowed_identities"),
+	home, _ := os.UserHomeDir()
+	candidates := []string{"/etc/rncp/allowed_identities"}
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".config", "rncp", "allowed_identities"),
+			filepath.Join(home, ".rncp", "allowed_identities"),
+			filepath.Join(home, ".config", "rgocp", "allowed_identities"),
+			filepath.Join(home, ".rgocp", "allowed_identities"),
+		)
 	}
 	for _, path := range candidates {
 		hashes, err := readAllowedFile(path)
@@ -94,7 +97,7 @@ func LoadAllowedIdentities(extra []string) ([][]byte, error) {
 		}
 	}
 	for _, a := range extra {
-		h, err := ParseDestHash(strings.TrimSpace(a))
+		h, err := parseAllowedIdentityHash(a)
 		if err != nil {
 			return nil, fmt.Errorf("allowed identity %q: %w", a, err)
 		}
@@ -103,12 +106,21 @@ func LoadAllowedIdentities(extra []string) ([][]byte, error) {
 	return out, nil
 }
 
+func parseAllowedIdentityHash(text string) ([]byte, error) {
+	trimmed := strings.TrimSpace(text)
+	unwrapped := strings.TrimSuffix(strings.TrimPrefix(trimmed, "<"), ">")
+	if len(unwrapped) < 32 || strings.Contains(unwrapped, "...") {
+		return nil, fmt.Errorf("hash truncated, use full 32 hex chars")
+	}
+	return ParseDestHash(trimmed)
+}
+
 func readAllowedFile(path string) ([][]byte, error) {
 	f, err := os.Open(path) // #nosec G304,G703 -- operator-configured allow list path
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var out [][]byte
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
@@ -249,11 +261,12 @@ func EstablishRNCPLink(ctx context.Context, tr *transport.Transport, destHash []
 
 // SendFileOverLink pushes a file resource with rncp metadata over an active link.
 func SendFileOverLink(l *link.Link, filePath string, autoCompress bool, progress func(float64, int64, int64)) error {
-	data, err := os.ReadFile(filePath) // #nosec G304 -- operator-selected file path
+	f, err := os.Open(filePath) // #nosec G304 -- operator-selected file path
 	if err != nil {
 		return err
 	}
-	res, err := resource.New(data, autoCompress)
+	defer func() { _ = f.Close() }()
+	res, err := resource.New(f, autoCompress)
 	if err != nil {
 		return err
 	}
@@ -364,7 +377,7 @@ func (p *ProgressPrinter) Update(label string, pct float64, got, total int64, bp
 	clearSeq := term.ProgressClear(p.out)
 	line := fmt.Sprintf("%s%s %.1f%% - %s of %s - %s/s",
 		clearSeq, term.Cyan(p.out, label), pct*100, SizeString(float64(got), "B"), SizeString(float64(total), "B"), SizeString(bps, "b"))
-	fmt.Fprint(p.out, line)
+	_, _ = fmt.Fprint(p.out, line)
 	p.last = line
 }
 
@@ -375,8 +388,8 @@ func (p *ProgressPrinter) Done(msg string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	fmt.Fprint(p.out, term.ProgressClear(p.out))
+	_, _ = fmt.Fprint(p.out, term.ProgressClear(p.out))
 	if msg != "" {
-		fmt.Fprintln(p.out, msg)
+		_, _ = fmt.Fprintln(p.out, msg)
 	}
 }

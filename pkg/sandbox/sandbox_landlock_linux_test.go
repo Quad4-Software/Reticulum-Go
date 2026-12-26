@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build linux
@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 	"golang.org/x/sys/unix"
-	"quad4/reticulum-go/pkg/common"
 )
 
 // TestLandlockFunctional verifies that Landlock actually blocks access to
@@ -42,8 +42,8 @@ func TestLandlockFunctional(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		os.RemoveAll(allowedDir)
-		os.RemoveAll(blockedDir)
+		_ = os.RemoveAll(allowedDir)
+		_ = os.RemoveAll(blockedDir)
 	}()
 
 	allowedFile := filepath.Join(allowedDir, "allowed.txt")
@@ -56,28 +56,28 @@ func TestLandlockFunctional(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	allowedExec := filepath.Join(allowedDir, "copied-true")
+	truePath, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trueData, err := os.ReadFile(truePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(allowedExec, trueData, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	cmd := exec.Command(os.Args[0], "-test.run=TestLandlockHelper", "-test.v")
 	cmd.Env = append(os.Environ(),
 		"SANDBOX_LANDLOCK_TEST=1",
 		"SANDBOX_ALLOWED_DIR="+allowedDir,
 		"SANDBOX_BLOCKED_DIR="+blockedDir,
+		"SANDBOX_ALLOWED_EXEC="+allowedExec,
 	)
 	out, err := cmd.CombinedOutput()
-
-	if err != nil {
-		text := string(out)
-		if strings.Contains(text, "not supported") ||
-			strings.Contains(text, "operation not permitted") ||
-			strings.Contains(text, "AllThreadsSyscall") ||
-			strings.Contains(text, "runtime corrupted") {
-			t.Skip("Landlock not available in test environment")
-		}
-		t.Fatalf("Landlock helper subprocess failed:\n%s", out)
-	}
-
-	if !strings.Contains(string(out), "PASS") {
-		t.Fatalf("Landlock helper did not report PASS:\n%s", out)
-	}
+	requireLandlockHelperOK(t, out, err)
 }
 
 // TestLandlockHelper is executed as a subprocess by TestLandlockFunctional.
@@ -88,8 +88,9 @@ func TestLandlockHelper(t *testing.T) {
 
 	allowedDir := os.Getenv("SANDBOX_ALLOWED_DIR")
 	blockedDir := os.Getenv("SANDBOX_BLOCKED_DIR")
-	if allowedDir == "" || blockedDir == "" {
-		t.Fatal("SANDBOX_ALLOWED_DIR and SANDBOX_BLOCKED_DIR must be set")
+	allowedExec := os.Getenv("SANDBOX_ALLOWED_EXEC")
+	if allowedDir == "" || blockedDir == "" || allowedExec == "" {
+		t.Fatal("SANDBOX_ALLOWED_DIR, SANDBOX_BLOCKED_DIR, and SANDBOX_ALLOWED_EXEC must be set")
 	}
 
 	allowedFile := filepath.Join(allowedDir, "allowed.txt")
@@ -129,6 +130,10 @@ func TestLandlockHelper(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected blocked directory listing to fail, but it succeeded")
 	}
+
+	if err := exec.Command(allowedExec).Run(); err == nil {
+		t.Fatal("expected executable in writable directory to be denied")
+	}
 }
 
 func TestLandlockExtraPathFunctional(t *testing.T) {
@@ -143,7 +148,7 @@ func TestLandlockExtraPathFunctional(t *testing.T) {
 	if err := os.MkdirAll(extraDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(extraDir)
+	defer func() { _ = os.RemoveAll(extraDir) }()
 	extraFile := filepath.Join(extraDir, "extra.txt")
 	if err := os.WriteFile(extraFile, []byte("extra"), 0o644); err != nil {
 		t.Fatal(err)
@@ -154,19 +159,7 @@ func TestLandlockExtraPathFunctional(t *testing.T) {
 		"SANDBOX_EXTRA_FILE="+extraFile,
 	)
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		text := string(out)
-		if strings.Contains(text, "not supported") ||
-			strings.Contains(text, "operation not permitted") ||
-			strings.Contains(text, "AllThreadsSyscall") ||
-			strings.Contains(text, "runtime corrupted") {
-			t.Skip("Landlock not available in test environment")
-		}
-		t.Fatalf("Landlock extra helper failed:\n%s", out)
-	}
-	if !strings.Contains(string(out), "PASS") {
-		t.Fatalf("Landlock extra helper did not report PASS:\n%s", out)
-	}
+	requireLandlockHelperOK(t, out, err)
 }
 
 func TestLandlockExtraHelper(t *testing.T) {
@@ -209,18 +202,31 @@ func TestLandlockRouterOmitsBin(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=TestLandlockRouterHelper", "-test.v")
 	cmd.Env = append(os.Environ(), "SANDBOX_LANDLOCK_ROUTER_TEST=1")
 	out, err := cmd.CombinedOutput()
+	requireLandlockHelperOK(t, out, err)
+}
+
+// requireLandlockHelperOK fails hard on cgo/fakecgo AllThreadsSyscall panics
+// (those used to match a broad skip and hid release crashes). Soft-skips only
+// when Landlock itself is missing or denied by the host.
+func requireLandlockHelperOK(t *testing.T, out []byte, err error) {
+	t.Helper()
+	text := string(out)
+	if strings.Contains(text, "doAllThreadsSyscall not supported") ||
+		strings.Contains(text, "not supported with cgo enabled") ||
+		strings.Contains(text, "landlock restrict panicked") {
+		t.Fatalf("Landlock helper hit cgo/fakecgo AllThreadsSyscall panic "+
+			"(daemon would abort on kernels before Landlock ABI 8):\n%s", out)
+	}
 	if err != nil {
-		text := string(out)
 		if strings.Contains(text, "not supported") ||
 			strings.Contains(text, "operation not permitted") ||
-			strings.Contains(text, "AllThreadsSyscall") ||
 			strings.Contains(text, "runtime corrupted") {
 			t.Skip("Landlock not available in test environment")
 		}
-		t.Fatalf("Landlock router helper failed:\n%s", out)
+		t.Fatalf("Landlock helper subprocess failed:\n%s", out)
 	}
-	if !strings.Contains(string(out), "PASS") {
-		t.Fatalf("Landlock router helper did not report PASS:\n%s", out)
+	if !strings.Contains(text, "PASS") {
+		t.Fatalf("Landlock helper did not report PASS:\n%s", out)
 	}
 }
 

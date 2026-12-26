@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-//go:build !tinygo
+//go:build !rns_slim && !tinygo
 
 package interfaces
 
@@ -13,16 +13,24 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/sdr"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/sdr"
 )
 
 const (
 	sdrDefaultBitrate = 1200
-	sdrRXQueue         = 16
-	sdrTXQueue         = 16
+	sdrRXQueue        = 16
+	sdrTXQueue        = 16
 )
+
+func init() {
+	registerBuiltinFromConfig("SDRInterface", newSDRFromConfig)
+}
+
+func newSDRFromConfig(name string, cfg *common.InterfaceConfig, _ *FromConfigContext) (Interface, error) {
+	return NewSDRInterface(name, cfg.Enabled, SDROptionsFromConfig(cfg))
+}
 
 // SDROptions configures SDRInterface.
 type SDROptions struct {

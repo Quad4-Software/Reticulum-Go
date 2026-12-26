@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestNewBackboneInterfaceDefaults(t *testing.T) {
@@ -130,10 +130,19 @@ func TestBackboneInterfaceHDLCRoundTrip(t *testing.T) {
 
 func TestBackboneInterfaceStartStop(t *testing.T) {
 	hub := testBackboneHub(t)
+	// Reserve a kernel-assigned port: a fixed port collides with any local
+	// rnsd instance listening on the same number.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
 	cfg := &common.InterfaceConfig{
 		Enabled: true,
 		Address: "127.0.0.1",
-		Port:    4242,
+		Port:    port,
 	}
 	bi, err := NewBackboneInterface("bb", cfg, hub, nil)
 	if err != nil {
@@ -629,7 +638,7 @@ func BenchmarkBackboneSend(b *testing.B) {
 	if err := server.Start(); err != nil {
 		b.Fatal(err)
 	}
-	defer server.Stop()
+	defer func() { _ = server.Stop() }()
 
 	client, err := NewBackboneClientInterface("client", &common.InterfaceConfig{
 		Enabled:    true,
@@ -642,7 +651,7 @@ func BenchmarkBackboneSend(b *testing.B) {
 	if err := client.Start(); err != nil {
 		b.Fatal(err)
 	}
-	defer client.Stop()
+	defer func() { _ = client.Stop() }()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -662,5 +671,53 @@ func BenchmarkBackboneSend(b *testing.B) {
 		if err := client.Send(payload, ""); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestBackboneClientSynthesizesTunnelOnConnect(t *testing.T) {
+	hub := testBackboneHub(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	server, err := NewBackboneInterface("server", &common.InterfaceConfig{
+		Enabled: true,
+		Address: "127.0.0.1",
+		Port:    port,
+	}, hub, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatalf("server Start: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Stop() })
+
+	client, err := NewBackboneClientInterface("client", &common.InterfaceConfig{
+		Enabled:    true,
+		TargetHost: "127.0.0.1",
+		TargetPort: port,
+	}, hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Stop() })
+
+	synthCh := make(chan TunnelPeer, 4)
+	client.SetTunnelSynth(func(p TunnelPeer) { synthCh <- p })
+
+	select {
+	case p := <-synthCh:
+		if p != client {
+			t.Fatal("tunnel peer mismatch")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected tunnel synthesis on backbone client connect")
+	}
+	if !client.WantsTunnel() {
+		t.Fatal("client should want a tunnel after connect")
 	}
 }

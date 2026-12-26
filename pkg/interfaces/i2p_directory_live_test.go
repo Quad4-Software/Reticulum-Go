@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
+
+//go:build !rns_slim
 
 package interfaces
 
@@ -14,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/i2p"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/i2p"
 )
 
 const defaultI2PDirectoryURL = "https://directory.rns.recipes/api/directory/submitted?search=&type=i2p&status=online"
@@ -45,6 +47,13 @@ func i2pDirectoryURL() string {
 
 func fetchOnlineI2PPeers(t *testing.T, limit int) []string {
 	t.Helper()
+	// The default directory is a public endpoint. CI must stay hermetic:
+	// require an explicit opt-in (custom directory URL or public-mesh flag).
+	if strings.TrimSpace(os.Getenv("I2P_DIRECTORY_URL")) == "" &&
+		strings.TrimSpace(os.Getenv("INTEROP_DIRECTORY_URL")) == "" &&
+		os.Getenv("RUN_PUBLIC_MESH") != "1" {
+		t.Skip("set RUN_PUBLIC_MESH=1 or a directory URL env to use public directory peers")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, i2pDirectoryURL(), nil)
@@ -55,7 +64,7 @@ func fetchOnlineI2PPeers(t *testing.T, limit int) []string {
 	if err != nil {
 		t.Skipf("directory fetch failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Skipf("directory status %d", resp.StatusCode)
 	}
@@ -134,7 +143,7 @@ func TestLiveI2PPeerStaysOfflineUntilConnect(t *testing.T) {
 	// Synthetic destination that will not have a LeaseSet.
 	dest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b32.i2p"
 	peer := NewI2PInterfacePeer(parent, "offline-truth to "+dest, dest, 1, parent.cfg)
-	defer peer.Stop()
+	defer func() { _ = peer.Stop() }()
 
 	time.Sleep(3 * time.Second)
 	if peer.IsOnline() {

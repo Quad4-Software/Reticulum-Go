@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"time"
 
-	"quad4/reticulum-go/pkg/health"
-	"quad4/reticulum-go/pkg/rnsutil"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // NodeSnapshot is a path and link health dump for operators and porters.
@@ -44,24 +44,33 @@ func RunSnapshot(args []string, opt ...Options) int {
 	stdout, stderr := cliIO(opt)
 	fs := flag.NewFlagSet("rgosnap", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configDir := fs.String("config", "", "path to config directory")
+	configDir := fs.String("config", "", "path to config file or directory")
 	maxHops := fs.Int("max-hops", 0, "omit paths with more hops than this (0 means no filter)")
 	timeout := fs.Duration("timeout", 10*time.Second, "RPC timeout")
 	quiet := fs.Bool("q", false, "quiet: suppress stderr hints")
-	if err := fs.Parse(args); err != nil {
+	bindFlagUsage(fs, "rgosnap - path table and health snapshot",
+		"Emits path table, link count, and health JSON via shared-instance RPC.",
+		[]helpLine{
+			{Cmd: "rgosnap [flags]"},
+			{Cmd: "reticulum-go snapshot [flags]"},
+		},
+		"rgosnap",
+		"rgosnap -max-hops 8",
+	)
+	if err := parseAll(fs, args); err != nil {
 		return 2
 	}
 
 	cfg, err := rnsutil.LoadConfigDir(*configDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "config: %v\n", err)
+		diagErr(stderr, "config", err)
 		return 1
 	}
 	client, err := rnsutil.DialRPC(cfg, nil)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", errMsg(stderr, "rpc"), err)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", errMsg(stderr, "rpc"), err)
 		if !*quiet {
-			fmt.Fprintln(stderr, warnMsg(stderr, "hint: point -config at the daemon config dir"))
+			_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "hint: point -config at the daemon config dir"))
 		}
 		return 1
 	}
@@ -69,7 +78,7 @@ func RunSnapshot(args []string, opt ...Options) int {
 
 	stats, err := client.GetInterfaceStats()
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", errMsg(stderr, "interface stats"), err)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", errMsg(stderr, "interface stats"), err)
 		return 1
 	}
 
@@ -79,13 +88,13 @@ func RunSnapshot(args []string, opt ...Options) int {
 	}
 	paths, err := client.GetPathTable(mh)
 	if err != nil {
-		fmt.Fprintf(stderr, "path table: %v\n", err)
+		diagErr(stderr, "path table", err)
 		return 1
 	}
 
 	linkCount, err := client.GetLinkCount()
 	if err != nil {
-		fmt.Fprintf(stderr, "link count: %v\n", err)
+		diagErr(stderr, "link count", err)
 		return 1
 	}
 
@@ -125,7 +134,7 @@ func RunSnapshot(args []string, opt ...Options) int {
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(snap); err != nil {
-		fmt.Fprintf(stderr, "json: %v\n", err)
+		diagErr(stderr, "json", err)
 		return 1
 	}
 	return 0

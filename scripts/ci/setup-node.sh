@@ -5,7 +5,7 @@ set -eu
 
 . "$(dirname "$0")/priv.sh"
 
-NODE_MAJOR="${1:-24}"
+NODE_MAJOR="${1:-26}"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -46,16 +46,15 @@ rm -f /tmp/node.tar.xz /tmp/node-shasums.txt
 if [ -n "${GITHUB_ENV:-}" ]; then
     echo "PATH=/usr/local/bin:$PATH" >> "$GITHUB_ENV"
 fi
-if [ -n "${GITEA_ENV:-}" ]; then
-    echo "PATH=/usr/local/bin:$PATH" >> "$GITEA_ENV"
-fi
 if [ -n "${GITHUB_PATH:-}" ]; then
     echo "/usr/local/bin" >> "$GITHUB_PATH"
-fi
-if [ -n "${GITEA_PATH:-}" ]; then
-    echo "/usr/local/bin" >> "$GITEA_PATH"
 fi
 
 export PATH="/usr/local/bin:$PATH"
 node --version
 npm --version
+GOT="$(node --version 2>&1 | head -n1)"
+case "$GOT" in
+    "v${NODE_MAJOR}."*) ;;
+    *) echo "error: resolved Node does not match pinned major v${NODE_MAJOR} (got: $GOT)" >&2; exit 1 ;;
+esac

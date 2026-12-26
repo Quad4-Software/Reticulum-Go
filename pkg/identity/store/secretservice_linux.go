@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-//go:build linux
+//go:build linux && !tinygo
 
 package store
 
@@ -35,7 +35,7 @@ func NewSecretServiceBackend() (*SecretServiceBackend, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrLocked, err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	obj := conn.Object(ssDest, ssPath)
 	var output dbus.Variant
 	var sessionPath dbus.ObjectPath
@@ -50,7 +50,7 @@ func (SecretServiceBackend) withSession(fn func(conn *dbus.Conn, session dbus.Ob
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrLocked, err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	obj := conn.Object(ssDest, ssPath)
 	var output dbus.Variant
 	var sessionPath dbus.ObjectPath

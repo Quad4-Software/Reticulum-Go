@@ -1,5 +1,5 @@
 /*
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: LicenseRef-Reticulum
  * Copyright (c) 2024-2026 Quad4.io
  *
  * NomadNet-style page fetch over librns.
@@ -91,7 +91,7 @@ static void usage(const char *argv0) {
 		"\n"
 		"Options:\n"
 		"  -c path   Reticulum config file (required for network interfaces)\n"
-		"  -t sec    Overall timeout in seconds (default %d)\n"
+		"  -t sec    Total timeout in seconds (default %d)\n"
 		"\n"
 		"Example:\n"
 		"  %s -c config.example 92798ea245a0afcfa559348e42d628c6:/page/index.mu\n",

@@ -1,11 +1,9 @@
 # Pinned first-party actions (bump tag and SHA together when upgrading):
-#   actions/checkout@v7.0.0            9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+#   actions/checkout@v7.0.1            3d3c42e5aac5ba805825da76410c181273ba90b1
 #
 name: Preview Release
 
 on:
-  schedule:
-    - cron: "0 6 * * 0"
   workflow_dispatch:
 
 concurrency:
@@ -15,18 +13,40 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # harden-runner egress allowlist (block mode): checkout + gh api only.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+
 jobs:
   metadata:
     name: Prepare preview tag
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag_name: ${{ steps.meta.outputs.tag_name }}
       commit_sha: ${{ steps.meta.outputs.commit_sha }}
       skip_release: ${{ steps.meta.outputs.skip_release }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
           ref: master
           fetch-depth: 0
 
@@ -56,9 +76,11 @@ jobs:
             fi
           fi
 
-          echo "tag_name=${tag}" >> "$GITHUB_OUTPUT"
-          echo "commit_sha=${full_sha}" >> "$GITHUB_OUTPUT"
-          echo "skip_release=${skip_release}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag_name=${tag}"
+            echo "commit_sha=${full_sha}"
+            echo "skip_release=${skip_release}"
+          } >> "$GITHUB_OUTPUT"
           echo "Preview tag: ${tag} @ ${full_sha} (skip_release=${skip_release})"
 
   release:
@@ -66,10 +88,14 @@ jobs:
     needs: metadata
     if: needs.metadata.outputs.skip_release != 'true'
     permissions:
-      contents: write
+      contents: write # publishes the preview GitHub release
+      id-token: write # OIDC token for sigstore signing
+      attestations: write # build provenance attestation
     uses: ./.github/workflows/release-assets.yml
     with:
       tag_name: ${{ needs.metadata.outputs.tag_name }}
       prerelease: true
       target_commitish: ${{ needs.metadata.outputs.commit_sha }}
-    secrets: inherit
+    secrets:
+      COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}

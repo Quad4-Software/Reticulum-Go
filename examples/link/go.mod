@@ -1,23 +1,38 @@
 module example-link
 
-go 1.26.6
+go 1.27.5
 
-require quad4/reticulum-go v0.0.0
+require git.quad4.io/reticulum/Reticulum-Go v1.6.3
 
 require (
-	github.com/quic-go/quic-go v0.60.0 // indirect
-	golang.org/x/crypto v0.52.0 // indirect
-	golang.org/x/net v0.56.0 // indirect
-	golang.org/x/sys v0.45.0 // indirect
-	quad4/bzip2 v0.0.0 // indirect
-	quad4/msgpack/v5 v5.8.1 // indirect
-	quad4/tagparser v0.0.0 // indirect
+	git.quad4.io/libraries/bzip2 v1.0.2 // indirect
+	git.quad4.io/libraries/msgpack/v5 v5.9.3 // indirect
+	git.quad4.io/libraries/tagparser/v2 v2.2.2 // indirect
+	github.com/dunglas/httpsfv v1.1.2 // indirect
+	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/godbus/dbus/v5 v5.2.4 // indirect
+	github.com/google/uuid v1.6.0 // indirect
+	github.com/landlock-lsm/go-landlock v0.11.2 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
+	github.com/mdlayher/socket v0.8.0 // indirect
+	github.com/mdlayher/vsock v1.4.0 // indirect
+	github.com/ncruces/go-strftime v1.2.2 // indirect
+	github.com/quic-go/qpack v0.6.0 // indirect
+	github.com/quic-go/quic-go v0.66.0 // indirect
+	github.com/quic-go/webtransport-go v0.14.0 // indirect
+	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	go.bug.st/serial v1.8.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/term v0.49.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	kernel.org/pub/linux/libs/security/libcap/psx v1.2.78 // indirect
+	modernc.org/libc v1.83.3 // indirect
+	modernc.org/mathutil v1.7.1 // indirect
+	modernc.org/memory v1.13.2 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
 )
 
-replace (
-	quad4/bzip2 => ../../../../Reticulum-Go-Projects/bzip2
-	quad4/msgpack/v5 => ../../../../Reticulum-Go-Projects/msgpack
-	quad4/pbt => ../../../../Reticulum-Go-Projects/pbt
-	quad4/reticulum-go => ../..
-	quad4/tagparser => ../../../../Reticulum-Go-Projects/tagparser
-)
+replace git.quad4.io/reticulum/Reticulum-Go => ../..

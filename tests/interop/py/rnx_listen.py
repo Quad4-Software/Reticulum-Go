@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python rnx.execute listener for Go↔Python interop tests."""
+"""Python rnx.execute listener for Go-to-Python interop tests."""
 
 import os
 import sys
@@ -11,6 +11,9 @@ if _reticulum_path:
     sys.path.insert(0, os.path.abspath(_reticulum_path))
 
 import RNS
+RNS.Transport.DESTINATION_VALUE = float(os.environ.get("DEST_VALUE", "8"))
+RNS.Transport.DESTINATION_COST = float(os.environ.get("DEST_COST", "8"))
+
 from RNS.Utilities import rnx as rnx_mod
 
 

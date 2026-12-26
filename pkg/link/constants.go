@@ -1,7 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
+
+import "git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 
 const (
 	Curve = "Curve25519"
@@ -12,11 +14,11 @@ const (
 	MTUByteMask  = 0xFFFFFF
 	ModeByteMask = 0xE0
 
-	EstablishmentTimeoutPerHop = 20
-	KeepaliveTimeoutFactor     = 4
-	StaleGrace                 = 2
-	Keepalive                  = 360
-	StaleTime                  = 720
+	EstablishmentTimeoutPerHop = common.EstablishmentTimeoutPerHop
+	KeepaliveTimeoutFactor     = common.KeepaliveTimeoutFactor
+	StaleGrace                 = common.StaleGrace
+	Keepalive                  = common.Keepalive
+	StaleTime                  = common.StaleTime
 	TrafficTimeoutFactor       = 6
 
 	AcceptNone = 0x00
@@ -29,6 +31,12 @@ const (
 	StatusStale     = 0x03
 	StatusClosed    = 0x04
 	StatusFailed    = 0x05
+
+	// StatusReceiving is a RequestReceipt-only status: the response is
+	// arriving as an incoming resource transfer. The request timeout no
+	// longer applies and the resource watchdog owns the transfer lifecycle
+	// (Python RequestReceipt.RECEIVING).
+	StatusReceiving = 0x06
 
 	ProveNone = 0x00
 	ProveAll  = 0x01
@@ -44,8 +52,11 @@ const (
 	DestTypeLink = 0x03
 
 	MaxPendingRequests = 8
-	MinRequestDataLen  = 3
-	MinResponseDataLen = 2
+	// MaxPendingResourceSends bounds goroutines parked inside SendResource.
+	// each retains a full resource copy.
+	MaxPendingResourceSends = 8
+	MinRequestDataLen       = 3
+	MinResponseDataLen      = 2
 
 	// RequestTimestampMaxSkewPast is the maximum age of a request's
 	// requested_at field before it is rejected as a potential replay.

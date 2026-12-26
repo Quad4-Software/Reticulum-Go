@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interop
@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/reticulumconfig"
-	"quad4/reticulum-go/pkg/transport"
-	"quad4/reticulum-go/tests/interop/harness"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/reticulumconfig"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/tests/interop/harness"
 )
 
 func preparePageServerIdentity(t *testing.T, homeDir string) []byte {
@@ -39,7 +39,10 @@ func preparePageServerIdentity(t *testing.T, homeDir string) []byte {
 		t.Fatalf("write identity: %v", err)
 	}
 
-	tr := transport.NewTransport(common.DefaultConfig())
+	cfg := common.DefaultConfig()
+	cfg.Stamps.DestinationValue = 8
+	cfg.Stamps.DestinationValueSet = true
+	tr := transport.NewTransport(cfg)
 	dest, err := destination.New(id, destination.In, destination.Single, "nomadnetwork", tr, "node")
 	if err != nil {
 		t.Fatalf("destination hash derive: %v", err)
@@ -59,6 +62,11 @@ func writePageServerInteropReticulumConfig(t *testing.T, home string, goListen, 
 	cfg.EnableTransport = true
 	cfg.ShareInstance = false
 	cfg.EnableSandbox = false
+	// Keep the stamped wire shape but cheap to mine on slow runners.
+	cfg.Stamps.DestinationValue = 8
+	cfg.Stamps.DestinationValueSet = true
+	cfg.Stamps.DestinationCost = 8
+	cfg.Stamps.DestinationCostSet = true
 	cfg.Interfaces = map[string]*common.InterfaceConfig{
 		"UDP": {
 			Name:       "UDP",
@@ -101,7 +109,8 @@ func runPythonPageRequest(
 	probe.WaitExact(t, ctx, "REQUEST_OK", 120*time.Second, harness.KindRequest)
 	sess.Emit("request_ok", harness.KindRequest, reqPath)
 	select {
-	case <-probe.Done():
+	case err := <-probe.Done():
+		_ = err
 	case <-ctx.Done():
 		probe.Kill(3 * time.Second)
 		t.Fatalf("pageserver client did not exit: %v", ctx.Err())

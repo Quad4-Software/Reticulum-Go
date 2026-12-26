@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // TestProcessPathRequest_doesNotAnswerWhenNextHopEqualsRequestorTransportID
 // guards against relaying a path answer that would send traffic back toward
 // the requester (the failure mode described for stale path_table + path request).
 func TestProcessPathRequest_doesNotAnswerWhenNextHopEqualsRequestorTransportID(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	wan := mockIface("wan", true)
 	if err := tr.RegisterInterface("wan", wan); err != nil {
@@ -44,7 +44,7 @@ func TestProcessPathRequest_doesNotAnswerWhenNextHopEqualsRequestorTransportID(t
 	tr.announceTable[destKey(dest)] = oldEntry
 	tr.mutex.Unlock()
 
-	tr.processPathRequest(dest, wan, append([]byte(nil), requestorTID...), tag)
+	tr.processPathRequest(dest, wan, append([]byte(nil), requestorTID...), tag, nil)
 
 	tr.mutex.RLock()
 	cur := tr.announceTable[destKey(dest)]
@@ -61,8 +61,8 @@ func TestProcessPathRequest_doesNotAnswerWhenNextHopEqualsRequestorTransportID(t
 // when the cached next hop is not the requestor, a path request may refresh the
 // announce queue entry from the cached announce payload.
 func TestProcessPathRequest_rewritesAnnounceWhenNextHopIsNotRequestor(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	wan := mockIface("wan", true)
 	if err := tr.RegisterInterface("wan", wan); err != nil {
@@ -91,11 +91,13 @@ func TestProcessPathRequest_rewritesAnnounceWhenNextHopIsNotRequestor(t *testing
 		HopCount:    2,
 		LastUpdated: time.Now(),
 	}
-	tr.announcePacketCache[destKey(dest)] = &cachedAnnounce{pkt: oldPkt, at: time.Now()}
+	oldCA1 := newCachedAnnounce(oldPkt)
+	oldCA1.at = time.Now()
+	tr.announcePacketCache[destKey(dest)] = oldCA1
 	tr.announceTable[destKey(dest)] = oldEntry
 	tr.mutex.Unlock()
 
-	tr.processPathRequest(dest, wan, append([]byte(nil), requestorTID...), tag)
+	tr.processPathRequest(dest, wan, append([]byte(nil), requestorTID...), tag, nil)
 
 	tr.mutex.RLock()
 	cur := tr.announceTable[destKey(dest)]
@@ -119,8 +121,8 @@ func TestProcessPathRequest_rewritesAnnounceWhenNextHopIsNotRequestor(t *testing
 // a path cache hit without a cached announce does not fall through to discovery
 // (no synthetic answer and no discoveryPathRequests row).
 func TestProcessPathRequest_knownPathWithoutAnnounceDoesNotStartDiscovery(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	wan := mockIface("wan", true)
 	if err := tr.RegisterInterface("wan", wan); err != nil {
@@ -139,7 +141,7 @@ func TestProcessPathRequest_knownPathWithoutAnnounceDoesNotStartDiscovery(t *tes
 	}
 	tr.mutex.Unlock()
 
-	tr.processPathRequest(dest, wan, nil, tag)
+	tr.processPathRequest(dest, wan, nil, tag, nil)
 
 	tr.mutex.RLock()
 	_, pending := tr.discoveryPathRequests[destKey(dest)]
@@ -153,8 +155,8 @@ func TestProcessPathRequest_knownPathWithoutAnnounceDoesNotStartDiscovery(t *tes
 // relay rule that avoids forwarding HeaderType2 back out the same interface the
 // packet arrived on (prevents trivial bounce / asymmetry at this hop).
 func TestForwardTransportPacket_dropsWhenEgressInterfaceEqualsIngress(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	id := mustIdentity(t)
 	tr.SetIdentity(id)
 
@@ -180,8 +182,8 @@ func TestForwardTransportPacket_dropsWhenEgressInterfaceEqualsIngress(t *testing
 // PATHFINDER_E / Expires like HasPath: an expired path row is dropped and the
 // request falls through to discovery.
 func TestProcessPathRequest_expiredPathStartsDiscovery(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	wan := mockIface("wan", true)
@@ -204,7 +206,7 @@ func TestProcessPathRequest_expiredPathStartsDiscovery(t *testing.T) {
 	}
 	tr.mutex.Unlock()
 
-	tr.processPathRequest(dest, wan, nil, tag)
+	tr.processPathRequest(dest, wan, nil, tag, nil)
 
 	tr.mutex.RLock()
 	_, ok := tr.discoveryPathRequests[destKey(dest)]
@@ -217,8 +219,8 @@ func TestProcessPathRequest_expiredPathStartsDiscovery(t *testing.T) {
 // TestProcessPathRequest_pathRequestTTLStillAnswers ensures paths older than
 // PathRequestTTL but within PATHFINDER_E remain answerable (Python has_path).
 func TestProcessPathRequest_pathRequestTTLStillAnswers(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	wan := mockIface("wan", true)
@@ -239,14 +241,14 @@ func TestProcessPathRequest_pathRequestTTLStillAnswers(t *testing.T) {
 		LastUpdated: now.Add(-time.Duration(PathRequestTTL+30) * time.Second),
 		Expires:     now.Add(time.Duration(PathfinderE) * time.Second),
 	}
-	tr.announcePacketCache[destKey(dest)] = &cachedAnnounce{pkt: &packet.Packet{
-		DestinationHash: append([]byte(nil), dest...),
-		Data:            []byte{0x01},
-		Raw:             []byte{0x01, 0x00},
-	}, at: time.Now()}
+	tr.announcePacketCache[destKey(dest)] = &cachedAnnounce{
+		data: []byte{0x01},
+		raw:  []byte{0x01, 0x00},
+		at:   time.Now(),
+	}
 	tr.mutex.Unlock()
 
-	tr.processPathRequest(dest, wan, nil, tag)
+	tr.processPathRequest(dest, wan, nil, tag, nil)
 
 	tr.mutex.RLock()
 	_, discovering := tr.discoveryPathRequests[destKey(dest)]
@@ -266,8 +268,8 @@ func TestProcessPathRequest_pathRequestTTLStillAnswers(t *testing.T) {
 // interface has IFModeFull (which is NOT in DiscoverPathsFor). This matches
 // Python RNS Transport.path_request "elif is_from_local_client" branch.
 func TestProcessPathRequest_fromLocalClientForwardsOnAllInterfaces(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	// localClient simulates a spawned LocalClientInterface on the shared-instance
@@ -289,7 +291,7 @@ func TestProcessPathRequest_fromLocalClientForwardsOnAllInterfaces(t *testing.T)
 	dest := bytes.Repeat([]byte{0x99}, 16)
 	tag := bytes.Repeat([]byte{0x77}, 16)
 
-	tr.processPathRequest(dest, localClient, nil, tag)
+	tr.processPathRequest(dest, localClient, nil, tag, nil)
 
 	if n := len(wan.snapshot()); n != 1 {
 		t.Fatalf("expected 1 PR forwarded to wan, got %d", n)
@@ -304,8 +306,8 @@ func TestProcessPathRequest_fromLocalClientForwardsOnAllInterfaces(t *testing.T)
 // even when transport is disabled (matching Python's
 // "(transport_enabled() or is_from_local_client) and has_path" condition).
 func TestProcessPathRequest_fromLocalClientKnownPathBypassesTransportDisabled(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	localClient := newRelayIface("local-client")
@@ -329,12 +331,14 @@ func TestProcessPathRequest_fromLocalClientKnownPathBypassesTransportDisabled(t 
 		HopCount:    1,
 		LastUpdated: time.Now(),
 	}
-	tr.announcePacketCache[destKey(dest)] = &cachedAnnounce{pkt: oldPkt, at: time.Now()}
+	oldCA3 := newCachedAnnounce(oldPkt)
+	oldCA3.at = time.Now()
+	tr.announcePacketCache[destKey(dest)] = oldCA3
 	tr.mutex.Unlock()
 
 	// With transport disabled, a normal (non-local-client) PR would be
 	// rejected. A local-client PR must still be answered.
-	tr.processPathRequest(dest, localClient, nil, tag)
+	tr.processPathRequest(dest, localClient, nil, tag, nil)
 
 	if n := countSends(localClient); n < 1 {
 		t.Fatalf("local-client PR with known path must emit path response, got %d sends", n)
@@ -346,8 +350,8 @@ func TestProcessPathRequest_fromLocalClientKnownPathBypassesTransportDisabled(t 
 // an unknown destination is still dropped (the old behavior is preserved for
 // regular relayed PRs).
 func TestProcessPathRequest_nonLocalClientDropsUnknownPathWithFullMode(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	fullIface := newRelayIface("full")
@@ -364,7 +368,7 @@ func TestProcessPathRequest_nonLocalClientDropsUnknownPathWithFullMode(t *testin
 	dest := bytes.Repeat([]byte{0x33}, 16)
 	tag := bytes.Repeat([]byte{0x55}, 16)
 
-	tr.processPathRequest(dest, fullIface, nil, tag)
+	tr.processPathRequest(dest, fullIface, nil, tag, nil)
 
 	if n := len(wan.snapshot()); n != 0 {
 		t.Fatalf("non-local-client PR with Full mode must NOT be forwarded, got %d sends", n)

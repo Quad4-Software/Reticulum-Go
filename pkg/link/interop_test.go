@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // PipeInterface simulates a direct connection between two nodes
@@ -24,6 +24,10 @@ type PipeInterface struct {
 	peer   *PipeInterface
 	tr     *transport.Transport
 	online atomic.Bool
+
+	// delivered counts frames handed to the peer transport. Flood tests
+	// use it to measure outbound amplification.
+	delivered atomic.Int64
 
 	// dropOnce, if set, is consulted for every outbound packet. Returning
 
@@ -42,12 +46,10 @@ type dropFn func(data []byte) bool
 
 func NewPipeInterface(name string) *PipeInterface {
 	p := &PipeInterface{
-		BaseInterface: common.BaseInterface{
-			Name:    name,
-			Type:    common.IFTypeUDP,
-			Enabled: true,
-			Online:  true,
-		},
+		Name:    name,
+		Type:    common.IFTypeUDP,
+		Enabled: true,
+		Online:  true,
 	}
 	p.online.Store(true)
 	return p
@@ -130,6 +132,7 @@ func (p *PipeInterface) deliver(data []byte) {
 	if !p.online.Load() || p.peer == nil || !p.peer.online.Load() || p.peer.tr == nil {
 		return
 	}
+	p.delivered.Add(1)
 	dataCopy := make([]byte, len(data))
 	copy(dataCopy, data)
 	p.peer.tr.HandlePacket(dataCopy, p.peer)
@@ -179,15 +182,15 @@ func (p *PipeInterface) Detach()         {}
 func TestNodeInterop(t *testing.T) {
 	skipHeavyLinkTestsIfShort(t)
 	// Create Node A
-	cfgA := &common.ReticulumConfig{}
+	cfgA := unstampedLinkConfig()
 	trA := transport.NewTransport(cfgA)
-	defer trA.Close()
+	defer func() { _ = trA.Close() }()
 	idA, _ := identity.New()
 
 	// Create Node B
-	cfgB := &common.ReticulumConfig{}
+	cfgB := unstampedLinkConfig()
 	trB := transport.NewTransport(cfgB)
-	defer trB.Close()
+	defer func() { _ = trB.Close() }()
 	idB, _ := identity.New()
 	_ = idB // Use idB to avoid unused error
 
@@ -386,14 +389,14 @@ func TestNodeInterop(t *testing.T) {
 func TestLinkRequestResponseInterop(t *testing.T) {
 	skipHeavyLinkTestsIfShort(t)
 	// Create Nodes
-	cfgA := &common.ReticulumConfig{}
+	cfgA := unstampedLinkConfig()
 	trA := transport.NewTransport(cfgA)
-	defer trA.Close()
+	defer func() { _ = trA.Close() }()
 	idA, _ := identity.New()
 
-	cfgB := &common.ReticulumConfig{}
+	cfgB := unstampedLinkConfig()
 	trB := transport.NewTransport(cfgB)
-	defer trB.Close()
+	defer func() { _ = trB.Close() }()
 	idB, _ := identity.New()
 	_ = idB // Use idB to avoid unused error
 
@@ -412,11 +415,11 @@ func TestLinkRequestResponseInterop(t *testing.T) {
 	destA.AcceptsLinks(true)
 
 	// Register multiple handlers to test routing
-	destA.RegisterRequestHandler("test/1", func(path string, data []byte, requestID []byte, linkID []byte, remoteIdentity *identity.Identity, requestedAt int64) []byte {
+	_ = destA.RegisterRequestHandler("test/1", func(path string, data []byte, requestID []byte, linkID []byte, remoteIdentity *identity.Identity, requestedAt int64) []byte {
 		return []byte("resp 1")
 	}, destination.AllowAll, nil)
 
-	destA.RegisterRequestHandler("test/2", func(path string, data []byte, requestID []byte, linkID []byte, remoteIdentity *identity.Identity, requestedAt int64) []byte {
+	_ = destA.RegisterRequestHandler("test/2", func(path string, data []byte, requestID []byte, linkID []byte, remoteIdentity *identity.Identity, requestedAt int64) []byte {
 		return append([]byte("resp 2: "), data...)
 	}, destination.AllowAll, nil)
 

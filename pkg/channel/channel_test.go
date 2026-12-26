@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package channel
@@ -7,23 +7,35 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 type mockLink struct {
 	status    byte
+	statusMu  sync.RWMutex
 	rtt       float64
 	sent      [][]byte
 	timeouts  map[any]func(any)
 	delivered map[any]func(any)
 }
 
-func (m *mockLink) GetStatus() byte   { return m.status }
+func (m *mockLink) GetStatus() byte {
+	m.statusMu.RLock()
+	defer m.statusMu.RUnlock()
+	return m.status
+}
+
+func (m *mockLink) setStatus(s byte) {
+	m.statusMu.Lock()
+	m.status = s
+	m.statusMu.Unlock()
+}
 func (m *mockLink) GetRTT() float64   { return m.rtt }
 func (m *mockLink) RTT() float64      { return m.rtt }
 func (m *mockLink) GetMDU() int       { return 512 }
@@ -60,17 +72,12 @@ func (m *testMessage) Pack() ([]byte, error)    { return m.data, nil }
 func (m *testMessage) Unpack(data []byte) error { m.data = data; return nil }
 func (m *testMessage) GetType() uint16          { return 1 }
 
-func TestNewChannel(t *testing.T) {
-	link := &mockLink{}
+func TestChannelSend(t *testing.T) {
+	link := &mockLink{status: 1} // StatusActive
 	c := NewChannel(link)
 	if c == nil {
 		t.Fatal("NewChannel returned nil")
 	}
-}
-
-func TestChannelSend(t *testing.T) {
-	link := &mockLink{status: 1} // StatusActive
-	c := NewChannel(link)
 	defer func() { _ = c.Close() }()
 
 	msg := &testMessage{data: []byte("test")}
@@ -179,7 +186,9 @@ func TestGenericMessage(t *testing.T) {
 	if !bytes.Equal(p, []byte("test")) {
 		t.Error("Pack failed")
 	}
-	msg.Unpack([]byte("new"))
+	if err := msg.Unpack([]byte("new")); err != nil {
+		t.Fatalf("Unpack: %v", err)
+	}
 	if !bytes.Equal(msg.Data, []byte("new")) {
 		t.Error("Unpack failed")
 	}
@@ -273,7 +282,7 @@ func deliverOne(link *mockLink) {
 }
 
 func TestIsReadyToSendWindowFull(t *testing.T) {
-	link := &mockLink{status: transport.StatusActive, rtt: 2.0}
+	link := &mockLink{status: transport.StatusActive, rtt: 0.5}
 	c := NewChannel(link)
 	defer func() { _ = c.Close() }()
 	if !c.IsReadyToSend() {
@@ -295,7 +304,7 @@ func TestIsReadyToSendWindowFull(t *testing.T) {
 }
 
 func TestWaitReadyTimeout(t *testing.T) {
-	link := &mockLink{status: transport.StatusActive, rtt: 2.0}
+	link := &mockLink{status: transport.StatusActive, rtt: 0.5}
 	c := NewChannel(link)
 	defer func() { _ = c.Close() }()
 	_ = c.Send(&testMessage{data: []byte("a")})
@@ -335,8 +344,8 @@ func TestWindowStaysSlowOnHighRTT(t *testing.T) {
 		}
 		deliverOne(link)
 	}
-	if c.WindowMax() != WindowMaxSlow {
-		t.Fatalf("windowMax=%d want slow %d", c.WindowMax(), WindowMaxSlow)
+	if c.WindowMax() != 1 || c.Window() != 1 {
+		t.Fatalf("window=%d max=%d want 1 (Python RTT_SLOW)", c.Window(), c.WindowMax())
 	}
 }
 

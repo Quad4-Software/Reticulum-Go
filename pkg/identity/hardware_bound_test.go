@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package identity
@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"quad4/reticulum-go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
 )
 
 func TestHardwareBoundRoundTripMatchesSoftwareIdentity(t *testing.T) {

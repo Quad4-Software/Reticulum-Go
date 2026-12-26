@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: Apache-2.0
+-- SPDX-License-Identifier: LicenseRef-Reticulum
 -- Copyright (c) 2024-2026 Quad4.io
 
 local ffi_mod = require("rns.ffi")
@@ -33,6 +33,18 @@ function Link.open(node, dest_hash)
 	local h = lib.rns_link_open(node:handle(), buf)
 	if h == 0 then
 		errors.raise(errors.Error.INTERNAL)
+	end
+	return wrap(h)
+end
+
+function Link.from_id(node, link_id)
+	if type(link_id) ~= "string" or link_id == "" then
+		errors.raise(errors.Error.INVALID_ARG)
+	end
+	local idbuf, n = ffi_mod.to_uint8(link_id)
+	local h = lib.rns_link_from_id(node:handle(), idbuf, n)
+	if h == 0 then
+		errors.raise(errors.Error.NOT_FOUND)
 	end
 	return wrap(h)
 end
@@ -115,6 +127,7 @@ end
 
 return {
 	Link = Link,
+	link_from_id = Link.from_id,
 	request_respond = request_respond,
 	request_respond_file = request_respond_file,
 }

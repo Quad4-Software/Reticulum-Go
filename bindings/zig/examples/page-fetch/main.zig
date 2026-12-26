@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 //
 // NomadNet-style page fetch over the Zig librns bindings.
@@ -21,7 +21,7 @@ fn usage(argv0: []const u8) void {
         \\
         \\Options:
         \\  -c path   Reticulum config file (required for network interfaces)
-        \\  -t sec    Overall timeout in seconds (default {d})
+        \\  -t sec    Total timeout in seconds (default {d})
         \\
         \\Example:
         \\  {s} -c config.example 92798ea245a0afcfa559348e42d628c6:/page/index.mu

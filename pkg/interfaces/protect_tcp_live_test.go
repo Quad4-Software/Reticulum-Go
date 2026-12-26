@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/health"
-	"quad4/reticulum-go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
 )
 
 // TestLiveTCPConnCapPrevent sheds excess real TCP accepts.
@@ -42,7 +42,7 @@ func TestLiveTCPConnCapPrevent(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
 	var held []net.Conn
 	defer func() {
@@ -109,7 +109,7 @@ func TestLiveTCPDetectConnStormAllowsAccepts(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	var held []net.Conn

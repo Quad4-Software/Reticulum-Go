@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package packet
@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 type adversarialManifest struct {
@@ -103,7 +103,9 @@ func TestAdversarialCorpus(t *testing.T) {
 					if err != nil {
 						t.Fatalf("identity.New: %v", err)
 					}
-					ann, err = announce.New(id, make([]byte, 16), "advapp", nil, false, &common.ReticulumConfig{})
+					cfg := &common.ReticulumConfig{}
+					cfg.Stamps.EnforceStampsSet = true
+					ann, err = announce.New(id, make([]byte, 16), "advapp", nil, false, cfg)
 					if err != nil {
 						t.Fatalf("announce.New: %v", err)
 					}

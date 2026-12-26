@@ -1,7 +1,12 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package common
+
+import (
+	"strings"
+	"time"
+)
 
 type ConfigProvider interface {
 	GetConfigPath() string
@@ -11,22 +16,27 @@ type ConfigProvider interface {
 
 // InterfaceConfig is per-interface settings (announce_* / ic_* and related keys).
 type InterfaceConfig struct {
-	Name              string
-	Type              string
-	Enabled           bool
-	Address           string
-	Port              int
-	TargetHost        string
-	TargetPort        int
-	TargetAddress     string
-	Interface         string
-	KISSFraming       bool
-	I2PTunneled       bool
-	I2PPeers          []string
-	I2PConnectable    bool
-	I2PSAMAddress     string
-	PreferIPv6        bool
-	MaxReconnTries    int
+	Name           string
+	Type           string
+	Enabled        bool
+	Address        string
+	Port           int
+	TargetHost     string
+	TargetPort     int
+	TargetAddress  string
+	Interface      string
+	KISSFraming    bool
+	I2PTunneled    bool
+	I2PPeers       []string
+	I2PConnectable bool
+	I2PSAMAddress  string
+	PreferIPv6     bool
+	MaxReconnTries int
+	// MaxReconnTriesSet distinguishes an explicit max_reconnect_tries = 0
+	// (never reconnect) from an unset value (unlimited). Explicit zero
+	// semantics matter: conflating the two silently changes operator
+	// intent, the same class as Tailscale's checkPeriod zero-default bug.
+	MaxReconnTriesSet bool
 	Bitrate           int64
 	MTU               int
 	GroupID           string
@@ -65,6 +75,13 @@ type InterfaceConfig struct {
 	IFACNetkey  string
 	PublishIFAC bool
 
+	// PreviousPassphrase and PreviousNetworkName accept inbound IFAC from the
+	// prior access code while a passphrase is rolled. Outbound traffic uses
+	// the current passphrase only. An empty previous network name keeps the
+	// current network name. Both empty means there is no previous code.
+	PreviousPassphrase  string
+	PreviousNetworkName string
+
 	// PipeInterface subprocess command and respawn delay (seconds).
 	Command      string
 	RespawnDelay int
@@ -80,12 +97,6 @@ type InterfaceConfig struct {
 	DSRDTR            bool
 	XONXOFF           bool
 	SerialFrameIdleMs int
-
-	// LoRa / RNode radio settings used by the TinyGo serial path.
-	Frequency uint32
-	SF        uint8
-	CR        uint8
-	TXPower   uint8
 
 	// LocalInterface unix socket settings (interface block).
 	SharedInstanceType string
@@ -115,6 +126,14 @@ type InterfaceConfig struct {
 	// LongPollSec is HTTPS long-poll timeout seconds (default 25).
 	LongPollSec int
 
+	// AwareRole selects the WiFi Aware session role: publish or subscribe.
+	// mode = publish|subscribe is also accepted for config compatibility
+	// with the Python AwareInterface.
+	AwareRole string
+
+	// AwarePeers caps concurrent data paths (default 4, max 8).
+	AwarePeers int
+
 	// Mode is the interface operational mode (full, gateway, internal, ...).
 	// Empty means full.
 	Mode string
@@ -125,9 +144,25 @@ type InterfaceConfig struct {
 	Gravity    int
 	GravitySet bool
 
+	// HopLimiter overrides the transport hop limiter for packets received on
+	// this interface (RNS 1.6.1 interface hop_limiter). 0 means use the
+	// transport value. Python clamps to [0, PATHFINDER_M].
+	HopLimiter    int
+	HopLimiterSet bool
+
 	// RecursivePRs enables path discovery for unknown destinations on this
 	// interface.
 	RecursivePRs bool
+
+	// DestinationCost is the per-interface required announce stamp cost
+	// (RNS 1.6.0 destination_cost). Unset inherits the transport default.
+	DestinationCost    float64
+	DestinationCostSet bool
+
+	// PRCost is the per-interface required path-request stamp cost
+	// (RNS 1.6.0 pr_cost). Unset inherits the transport default.
+	PRCost    float64
+	PRCostSet bool
 
 	// AnnouncesFromInternal controls whether announces learned via an
 	// internal-mode next hop are rebroadcast. Default true when unset.
@@ -144,6 +179,13 @@ type InterfaceConfig struct {
 	Outgoing    bool
 	OutgoingSet bool
 
+	// KeepaliveSec is the directed-interface persistent keepalive interval
+	// in seconds (WireGuard PersistentKeepalive / nebula punchy pattern).
+	// When > 0 the interface emits a minimal hold-open datagram toward its
+	// configured target while idle so NAT/firewall mappings stay fresh.
+	// Zero disables it. Only UDPInterface consumes this today.
+	KeepaliveSec int
+
 	// Discoverable enables rnstransport interface discovery announces.
 	Discoverable bool
 	// DiscoveryName is the human-readable name published in discovery announces.
@@ -158,6 +200,12 @@ type InterfaceConfig struct {
 	DiscoveryStampValue int
 	// DiscoveryEncrypt encrypts announces with the network identity.
 	DiscoveryEncrypt bool
+	// DiscoveryLXMFAddress is an optional operator LXMF address published in
+	// discovery announces (RNS 1.5.0 OP_ADDR field).
+	DiscoveryLXMFAddress []byte
+	// DiscoveryNomadNetPage is an optional NomadNet page destination hash
+	// published in discovery announces (provisional OP_PAGE 0xF1 field).
+	DiscoveryNomadNetPage []byte
 	// DiscoveryLocationCmd is an optional executable that prints
 	// "lat,lon,height" used for discovery geo fields.
 	DiscoveryLocationCmd string
@@ -174,6 +222,9 @@ type InterfaceConfig struct {
 	FastFlappingThreshold    float64 // seconds connected under this counts as a flap
 	FastFlappingGrace        int     // flaps allowed before block
 	FastFlappingBlockTimeMin float64 // block duration in minutes
+	// ClientLimit caps spawned client interfaces on a backbone listener
+	// (RNS 1.6.1, default 500).
+	ClientLimit int
 
 	// Modem73Interface control socket and modem policy.
 	ControlHost       string
@@ -199,6 +250,25 @@ type InterfaceConfig struct {
 	TXGain      float64
 	Modem       string
 	SerialNum   string
+
+	// RNodeInterface / RNodeMultiInterface radio settings.
+	TXPower              int
+	SpreadingFactor      int
+	CodingRate           int
+	FlowControl          bool
+	IDInterval           int
+	IDCallsign           string
+	AirtimeLimitShort    float64
+	AirtimeLimitShortSet bool
+	AirtimeLimitLong     float64
+	AirtimeLimitLongSet  bool
+
+	// VPort is the virtual radio index for an RNodeMulti subinterface.
+	VPort    int
+	VPortSet bool
+
+	// SubInterfaces holds nested [[[name]]] blocks under an RNodeMultiInterface.
+	SubInterfaces map[string]*InterfaceConfig
 }
 
 // SharedInstanceType values for [reticulum] shared_instance_type.
@@ -209,22 +279,63 @@ const (
 	SharedInstanceUnix = "unix"
 )
 
+// IFAC bridge policies for [reticulum] ifac_policy. The wire format does not
+// change. segment is the default. open is what Python transport does.
+const (
+	IFACPolicySegment = "segment"
+	IFACPolicyOpen    = "open"
+	IFACPolicySame    = "same"
+)
+
+// NormalizeIFACPolicy returns the canonical policy. The bool is false when
+// value is not one of the known policies. An empty value is segment.
+func NormalizeIFACPolicy(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", IFACPolicySegment:
+		return IFACPolicySegment, true
+	case IFACPolicyOpen:
+		return IFACPolicyOpen, true
+	case IFACPolicySame:
+		return IFACPolicySame, true
+	default:
+		return IFACPolicySegment, false
+	}
+}
+
 // ReticulumConfig represents the main configuration structure
 type ReticulumConfig struct {
-	ConfigPath          string
-	EnableTransport     bool
-	ShareInstance       bool
-	SharedInstancePort  int
-	InstanceControlPort int
-	SharedInstanceType  string
-	InstanceName        string
-	RPCKey              []byte
-	PanicOnInterfaceErr bool
-	LogLevel            int
-	Interfaces          map[string]*InterfaceConfig
-	AppName             string
-	AppAspect           string
-	EnableSandbox       bool
+	ConfigPath      string
+	EnableTransport bool
+
+	// IFACPolicy selects how this instance bridges interfaces after the
+	// access code is checked. Empty means segment. open forwards IFAC
+	// ingress onto interfaces with no IFAC, matching Python. same bridges
+	// only interfaces that share the current IFAC key.
+	IFACPolicy string
+
+	// IFACOnly keeps packets this instance originates off interfaces that
+	// have no IFAC, once any non-local interface has one. Default false.
+	// Relayed traffic that arrived in the clear is not origination.
+	IFACOnly bool
+
+	ShareInstance bool
+
+	// EnablePacketProfiling turns on per-packet-job live profiling spans
+	// (profiler_results RPC). Off by default: the capture costs a few
+	// hundred ns plus allocations per inbound packet, which is measurable
+	// under load. Python RNS does not instrument its packet path at all.
+	EnablePacketProfiling bool
+	SharedInstancePort    int
+	InstanceControlPort   int
+	SharedInstanceType    string
+	InstanceName          string
+	RPCKey                []byte
+	PanicOnInterfaceErr   bool
+	LogLevel              int
+	Interfaces            map[string]*InterfaceConfig
+	AppName               string
+	AppAspect             string
+	EnableSandbox         bool
 
 	// EnableSeccomp installs a Linux seccomp denylist after Landlock when the
 	// sandbox is enabled. Default true. Soft-fails if the kernel rejects the filter.
@@ -246,6 +357,41 @@ type ReticulumConfig struct {
 	// AutoconnectAnnouncesToInternal sets announces_to_internal on autoconnect peers.
 	AutoconnectAnnouncesToInternal    bool
 	AutoconnectAnnouncesToInternalSet bool
+
+	// AutoconnectDiscoveredInterfaces is the max number of concurrent
+	// autoconnected discovery peers from rnstransport (Backbone, TCP, I2P).
+	// Zero disables autoconnect (Python autoconnect_discovered_interfaces).
+	AutoconnectDiscoveredInterfaces int
+
+	// AutoconnectDisableCaps opts out of the RNS 1.6.1 warn/cap on the
+	// autoconnect target (Python
+	// autoconnect_discovered_interfaces_disable_caps).
+	AutoconnectDisableCaps bool
+
+	// AutoconnectUnverifiedImplementations allows auto-connecting discovered
+	// interfaces whose announces carry no implementation/version info or that
+	// fail the implementation/version criteria (RNS 1.5.5
+	// autoconnect_unverified_implementations). Default false.
+	AutoconnectUnverifiedImplementations bool
+
+	// DisableInterfaceManagement turns off attach/detach/reload of interfaces
+	// over the shared instance RPC (RNS 1.5.5 enable_interface_management).
+	// Interface management is enabled by default. The negative flag keeps the
+	// zero value matching Python's default.
+	DisableInterfaceManagement bool
+
+	// PublishBlackhole registers rnstransport.info.blackhole with a /list
+	// request handler so peers can fetch this instance's blackhole table.
+	PublishBlackhole bool
+
+	// BlackholeSources lists remote transport identity hashes to pull blackhole
+	// lists from (Python blackhole_sources).
+	BlackholeSources [][]byte
+
+	// BlackholeUpdateInterval is how often to pull each blackhole source.
+	// Zero means the Python default of 60 minutes. Values below 2 minutes are
+	// raised to 2 minutes when parsed from config.
+	BlackholeUpdateInterval time.Duration
 
 	// AllowLinkPathRebalance enables LRPROOF-based hop rebalancing (RNS 1.4.1).
 	// Default true. Go adds dampening and gravity-aware refusals on top.
@@ -283,9 +429,11 @@ type ReticulumConfig struct {
 	SoftMemoryLimitBytes int64
 
 	// DoSProtection selects IDS/IPS style flood and OOM gates off detect prevent or auto.
-	// Go-only. Default auto. Detect warns on stdout and increments health counters.
-	// Prevent also sheds ingress refuses excess accepts and drops overloaded handlers.
-	// Auto learns quietly persists baselines via msgpack then arms prevent and relearns on change.
+	// Go-only. Default off until the gates are proven not to drop legitimate
+	// public-mesh path requests and resource transfers. Detect warns on stdout
+	// and increments health counters. Prevent also sheds ingress refuses excess
+	// accepts and drops overloaded handlers. Auto learns quietly persists
+	// baselines via msgpack then arms prevent and relearns on change.
 	DoSProtection string
 
 	// DoSProtectionSet is true when dos_protection appeared in the config file.
@@ -326,6 +474,19 @@ type ReticulumConfig struct {
 	MaxPacketHashlist    int
 	MaxPacketHashlistSet bool
 
+	// MaxSeenAnnounces caps the seen-announce dedup table. Zero uses
+	// DefaultMaxSeenAnnounces. Negative disables eviction (unbounded).
+	MaxSeenAnnounces int
+
+	// MaxReverseEntries caps the reverse proof relay table. Zero uses the
+	// built-in default. Negative disables eviction (unbounded).
+	MaxReverseEntries int
+
+	// MaxAnnounceCache caps cached announce packets kept for path
+	// responses. Zero uses the path-table-derived default. Negative
+	// disables the cap.
+	MaxAnnounceCache int
+
 	// MaxPacketHandlers is the HandlePacket worker count and queue depth.
 	// Zero uses DefaultMaxPacketHandlers (512).
 	MaxPacketHandlers    int
@@ -365,6 +526,13 @@ type ReticulumConfig struct {
 	// instance sockets: auto, epoll, kqueue, io_uring, or go.
 	BackboneIO    string
 	BackboneIOSet bool
+
+	// Stamps carries the parsed [stamps] section (RNS 1.6.0). Resolve with
+	// StampsSettings().
+	Stamps StampsConfig
+
+	// Filter carries the parsed [filter] section (RNS 1.6.0).
+	Filter FilterConfig
 
 	// DiscoverInterfaces enables rnstransport discovery listening and
 	// AutoInterface NIC rescan when supported.
@@ -409,12 +577,22 @@ type ReticulumConfig struct {
 
 	// LogFormat is text or json for structured logs.
 	LogFormat string
+
+	// RedactLogs shortens destination hashes in structured logs to a prefix.
+	// Off by default so a local console still shows the full hash.
+	RedactLogs bool
+
+	// Inbound queue lengths (RNS 1.5.0 qlen_in_*). Zero uses transport defaults.
+	QLenInboundData     int
+	QLenInboundAnnounce int
+	QLenInboundPR       int
+	QLenInboundIL       int
 }
 
 // NewReticulumConfig creates a new ReticulumConfig with default values
 func NewReticulumConfig() *ReticulumConfig {
 	return &ReticulumConfig{
-		EnableTransport:     true,
+		EnableTransport:     false,
 		ShareInstance:       true,
 		SharedInstancePort:  DefaultSharedInstancePort,
 		InstanceControlPort: DefaultInstanceControlPort,
@@ -480,7 +658,7 @@ func (c *ReticulumConfig) GetInterfaces() map[string]InterfaceConfig {
 // DefaultConfig returns a ReticulumConfig with built-in defaults.
 func DefaultConfig() *ReticulumConfig {
 	return &ReticulumConfig{
-		EnableTransport:     true,
+		EnableTransport:     false,
 		ShareInstance:       true,
 		SharedInstancePort:  DefaultSharedInstancePort,
 		InstanceControlPort: DefaultInstanceControlPort,

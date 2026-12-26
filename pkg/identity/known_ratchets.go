@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package identity
@@ -11,10 +11,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/internal/storage"
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/storage"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rate"
 )
 
 type knownRatchetEntry struct {
@@ -28,6 +29,7 @@ type knownRatchetFile struct {
 }
 
 // RatchetPublicBytes returns the X25519 public key for a 32-byte ratchet private key.
+
 func RatchetPublicBytes(private []byte) ([]byte, error) {
 	if len(private) != RatchetSize/8 {
 		return nil, errors.New("invalid ratchet key size")
@@ -59,13 +61,19 @@ func RememberRatchet(destHash, ratchet []byte) {
 	entry := knownRatchets[key]
 	ratchetPersistLock.Unlock()
 
-	debug.Log(debug.DebugTrace, "Remembering ratchet",
-		"ratchet_id", hex.EncodeToString(TruncatedHash(ratchet)[:NameHashLength/8]),
-		"destination", hex.EncodeToString(destHash))
+	if debug.Enabled(debug.DebugTrace) {
+		debug.Log(debug.DebugTrace, "Remembering ratchet",
+			"ratchet_id", hex.EncodeToString(TruncatedHash(ratchet)[:NameHashLength/8]),
+			"destination", hex.EncodeToString(destHash))
+	}
 
 	if knownPersistMemory.Load() || knownPersistDisabled.Load() {
 		return
 	}
+	// Ratchet writes are write-behind in the sqlite store. Mark dirty so the
+	// periodic known-destinations flush persists them even when no
+	// destination-table entry changed (Python flushes every 10s).
+	markKnownDestinationsDirty()
 	persistKnownRatchet(destHash, entry)
 }
 
@@ -108,7 +116,9 @@ func CopyRatchet(destHash, dst []byte) int {
 
 	loaded := loadKnownRatchetFromDisk(destHash)
 	if loaded == nil {
-		debug.Log(debug.DebugTrace, "Could not load ratchet", "destination", hex.EncodeToString(destHash))
+		if debug.Enabled(debug.DebugTrace) {
+			debug.Log(debug.DebugTrace, "Could not load ratchet", "destination", hex.EncodeToString(destHash))
+		}
 		return 0
 	}
 	return copy(dst, loaded)
@@ -164,7 +174,7 @@ func CleanKnownRatchets() {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		data, err := os.ReadFile(path) // #nosec G304 -- operator storage path
+		data, err := storage.ReadFileCapped(path, maxStateFileBytes)
 		if err != nil {
 			continue
 		}
@@ -199,7 +209,24 @@ func CleanKnownRatchets() {
 	}
 }
 
+// ratchetPersistLimiter bounds disk writes driven by inbound announces.
+// Every valid signed announce carrying a ratchet triggers one file write;
+// without a ceiling on write rate an announce drip becomes a sustained
+// disk-fill and iops vector. 16/s sustained with a 64 burst is far above
+// any legitimate destination-churn rate.
+var ratchetPersistLimiter = rate.NewLimiter(16.0, 64.0)
+
 func persistKnownRatchet(destHash []byte, entry knownRatchetEntry) {
+	// RNS 1.6.0: ratchets live in known_destinations.db when sqlite is on.
+	if s := knownStore.Load(); s != nil {
+		s.MarkRatchetDirty(destHash, entry.key)
+		return
+	}
+	if !ratchetPersistLimiter.Allow() {
+		debug.Log(debug.DebugTrace, "Ratchet persist rate limited",
+			"destination", hex.EncodeToString(destHash))
+		return
+	}
 	dir, err := knownRatchetsDir()
 	if err != nil || dir == "" {
 		return
@@ -233,12 +260,25 @@ func persistKnownRatchet(destHash []byte, entry knownRatchetEntry) {
 }
 
 func loadKnownRatchetFromDisk(destHash []byte) []byte {
+	ensureKnownStoreReadable()
+	if s := knownStore.Load(); s != nil {
+		if r, err := s.FetchRatchet(destHash); err == nil && len(r) == RatchetSize/8 {
+			key := knownDestKey(destHash)
+			ratchetPersistLock.Lock()
+			knownRatchets[key] = knownRatchetEntry{key: append([]byte(nil), r...), received: time.Now().Unix()}
+			evictKnownRatchetsLocked(key)
+			out := append([]byte(nil), r...)
+			ratchetPersistLock.Unlock()
+			return out
+		}
+		return nil
+	}
 	dir, err := knownRatchetsDir()
 	if err != nil || dir == "" {
 		return nil
 	}
 	path := filepath.Join(dir, hex.EncodeToString(destHash))
-	data, err := os.ReadFile(path) // #nosec G304 -- operator storage path
+	data, err := storage.ReadFileCapped(path, maxStateFileBytes)
 	if err != nil {
 		return nil
 	}
@@ -269,16 +309,6 @@ func knownRatchetsDir() (string, error) {
 	cfg := knownPersistConfig
 	knownPersistMu.Unlock()
 	return storage.RatchetsDir(cfg)
-}
-
-func ratchetMapKey(id string) destMapKey {
-	raw, err := hex.DecodeString(id)
-	if err == nil && len(raw) >= TruncatedHashLength/8 {
-		return knownDestKey(raw)
-	}
-	var k destMapKey
-	copy(k[:], id)
-	return k
 }
 
 func evictKnownRatchetsLocked(keep destMapKey) {

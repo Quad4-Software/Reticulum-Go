@@ -1,77 +1,29 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-//go:build (linux || darwin || freebsd || openbsd || windows) && !js && !tinygo
+//go:build !js
 
 package interfaces
 
 import (
 	"fmt"
-	"io"
 	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"go.bug.st/serial"
-
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
-
-const (
-	serialHWMTU            = 564
-	serialDefaultSpeed     = 9600
-	serialDefaultDataBits  = 8
-	serialDefaultStopBits  = 1
-	serialDefaultFrameIdle = 100 * time.Millisecond
-	serialDefaultReconnect = 5 * time.Second
-	serialReadChunk        = 4096
-)
-
-// SerialPort is the byte stream behind SerialInterface. Tests inject pipes or
-// PTYs. Production opens use go.bug.st/serial.
-type SerialPort interface {
-	io.ReadWriteCloser
-}
-
-// SerialOpenFunc opens a serial device from options.
-type SerialOpenFunc func(opts SerialOptions) (SerialPort, error)
-
-// SerialOptions configures SerialInterface beyond the Python baseline.
-type SerialOptions struct {
-	Device            string
-	Speed             int
-	DataBits          int
-	Parity            string
-	StopBits          int
-	RTSCTS            bool
-	DSRDTR            bool
-	XONXOFF           bool
-	FrameIdle         time.Duration
-	ReconnectDelay    time.Duration
-	MaxReconnectTries int
-	MTU               int
-	Bitrate           int64
-	Open              SerialOpenFunc
-}
-
-// SerialStats is atomic traffic and health counters for operators.
-type SerialStats struct {
-	FramesRX      atomic.Uint64
-	FramesTX      atomic.Uint64
-	BytesRX       atomic.Uint64
-	BytesTX       atomic.Uint64
-	FramingErrors atomic.Uint64
-	Reconnects    atomic.Uint64
-	OpenFailures  atomic.Uint64
-}
 
 // SerialInterface carries HDLC-framed Reticulum packets over a serial port.
 // Beyond Python SerialInterface it adds chunked reads, configurable flow
 // control, inter-byte frame idle drops, reconnect limits, IFAC, receive-only,
 // injectable ports for tests, and live stats.
+//
+// Native TTY open works on Linux (including Android), macOS, Windows, FreeBSD,
+// and OpenBSD. Other GOOS builds still accept an injected Open for tests or
+// platform bridges.
 type SerialInterface struct {
 	BaseInterface
 	opts     SerialOptions
@@ -109,9 +61,14 @@ func NewSerialInterface(name string, enabled bool, opts SerialOptions) (*SerialI
 	si.Bitrate = opts.Bitrate
 	if enabled {
 		if err := si.openPort(); err != nil {
-			return nil, err
+			// RNS 1.5.5: a failed initial open keeps the interface registered
+			// and retries in the background instead of failing the bring-up.
+			debug.Log(debug.DebugError, "Could not open serial port, will retry periodically",
+				"name", si.Name, "device", si.opts.Device, "error", err)
+			go si.reconnectLoop()
+		} else {
+			si.startReadLoop()
 		}
-		si.startReadLoop()
 	}
 	return si, nil
 }
@@ -147,27 +104,9 @@ func normalizeSerialOptions(opts SerialOptions) SerialOptions {
 	return opts
 }
 
-func openHardwareSerial(opts SerialOptions) (SerialPort, error) {
-	mode := &serial.Mode{
-		BaudRate: opts.Speed,
-		DataBits: opts.DataBits,
-		StopBits: serial.StopBits(opts.StopBits),
-	}
-	switch strings.ToLower(opts.Parity) {
-	case "e", "even":
-		mode.Parity = serial.EvenParity
-	case "o", "odd":
-		mode.Parity = serial.OddParity
-	default:
-		mode.Parity = serial.NoParity
-	}
-	p, err := serial.Open(opts.Device, mode)
-	if err != nil {
-		return nil, err
-	}
-	_ = p.SetReadTimeout(50 * time.Millisecond)
-	return p, nil
-}
+// SharedMedium reports true: serial links are a shared medium per
+// Python SerialInterface.shared_medium.
+func (si *SerialInterface) SharedMedium() bool { return true }
 
 func (si *SerialInterface) String() string {
 	return fmt.Sprintf("SerialInterface[%s/%s]", si.Name, si.opts.Device)
@@ -180,15 +119,39 @@ func (si *SerialInterface) Start() error {
 		return nil
 	}
 	enabled := si.Enabled
+	// A closed done means a previous Stop. Restart needs a fresh channel and
+	// a fresh once or the new readLoop exits immediately.
+	select {
+	case <-si.done:
+		si.done = make(chan struct{})
+		si.stopOnce = sync.Once{}
+	default:
+	}
 	si.Mutex.Unlock()
 	if !enabled {
 		return fmt.Errorf("interface not enabled")
 	}
 	if err := si.openPort(); err != nil {
-		return err
+		debug.Log(debug.DebugError, "Could not open serial port, will retry periodically",
+			"name", si.Name, "device", si.opts.Device, "error", err)
+		go si.reconnectLoop()
+		return nil
 	}
 	si.startReadLoop()
 	return nil
+}
+
+// Detach marks the interface detached and closes the port, stopping the
+// reconnect loop (RNS 1.5.5 SerialInterface.detach).
+func (si *SerialInterface) Detach() {
+	si.Mutex.Lock()
+	si.Detached = true
+	si.Online = false
+	si.Mutex.Unlock()
+	si.closePort()
+	si.stopOnce.Do(func() {
+		close(si.done)
+	})
 }
 
 func (si *SerialInterface) Stop() error {
@@ -329,15 +292,17 @@ func (si *SerialInterface) readLoop() {
 			return
 		}
 		if n == 0 {
+			timer := time.NewTimer(si.opts.FrameIdle)
 			select {
 			case <-done:
+				timer.Stop()
 				return
-			case <-idle.C:
+			case <-timer.C:
 				if decoder.dropPartial() {
 					si.Stats.FramingErrors.Add(1)
 				}
+				drainTimer(idle)
 				idle.Reset(si.opts.FrameIdle)
-			case <-time.After(10 * time.Millisecond):
 			}
 		}
 	}

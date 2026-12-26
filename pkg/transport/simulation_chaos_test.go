@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
 )
 
 // delaySimIface injects per-packet latency (and optional jitter) before
@@ -112,11 +112,6 @@ func (d *delaySimIface) Send(data []byte, addr string) error {
 		}
 	})
 	return nil
-}
-
-func (d *delaySimIface) stop() {
-	d.simIface.stop()
-	d.wg.Wait()
 }
 
 // flapSimIface drops all packets while the interface is marked down.
@@ -308,25 +303,6 @@ func (c *corruptSimIface) Send(data []byte, addr string) error {
 	return nil
 }
 
-func (c *corruptSimIface) flushReorderLocked() {
-	if len(c.queue) == 0 {
-		return
-	}
-	batch := c.queue
-	c.queue = nil
-	c.rng.Shuffle(len(batch), func(i, j int) { batch[i], batch[j] = batch[j], batch[i] })
-	for _, frame := range batch {
-		c.deliver(frame)
-	}
-}
-
-func (c *corruptSimIface) stop() {
-	c.rngMu.Lock()
-	c.flushReorderLocked()
-	c.rngMu.Unlock()
-	c.simIface.stop()
-}
-
 // TestSimChaosCorruptFrames bit-flips and truncates frames on a line and
 // asserts announce flood does not deadlock or leak goroutines. Health
 // oracles must observe either path learning or integrity-fail growth.
@@ -337,7 +313,7 @@ func TestSimChaosCorruptFrames(t *testing.T) {
 	runtime.GC()
 	time.Sleep(20 * time.Millisecond)
 	baseG := runtime.NumGoroutine()
-	oracleBefore := health.Default.TransportOracle()
+	oracleBefore := health.Default.TransportCounters()
 
 	const n = 5
 	net := newSimNetwork(t, n)
@@ -356,7 +332,7 @@ func TestSimChaosCorruptFrames(t *testing.T) {
 		t.Fatal("corrupt frames: zero paths learned (possible deadlock or total drop)")
 	}
 
-	delta := oracleBefore.Delta(health.Default.TransportOracle())
+	delta := oracleBefore.Delta(health.Default.TransportCounters())
 	if ok > 0 && delta.AnnounceOK == 0 && delta.RxOK == 0 && delta.IntegrityFails() == 0 {
 		t.Fatalf("health oracle flat after corrupt chaos: delta=%+v", delta)
 	}

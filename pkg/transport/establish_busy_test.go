@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -8,12 +8,12 @@ import (
 	"errors"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestOutboundEstablishOccupancy(t *testing.T) {
 	tr := NewTransport(common.DefaultConfig())
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	dest := bytes.Repeat([]byte{0x11}, 16)
 	if err := tr.TryBeginOutboundEstablish(dest); err != nil {
 		t.Fatalf("first begin: %v", err)
@@ -29,7 +29,7 @@ func TestOutboundEstablishOccupancy(t *testing.T) {
 
 func TestRequestPathRejectsShortHash(t *testing.T) {
 	tr := NewTransport(common.DefaultConfig())
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	err := tr.RequestPath([]byte{0x01}, "", nil, false)
 	if !errors.Is(err, common.ErrTransportEmptyDestinationHash) {
 		t.Fatalf("short RequestPath = %v, want ErrTransportEmptyDestinationHash", err)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -10,10 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // buildValidAnnounceForReceiver produces a valid announce wire payload that
@@ -26,6 +27,9 @@ func buildValidAnnounceForReceiver(t testing.TB) ([]byte, *Transport, *simIface)
 		t.Fatalf("identity.New: %v", err)
 	}
 	cfg := &common.ReticulumConfig{EnableTransport: true}
+	// The ingest budget measures parse, verify, and path update. Production
+	// defaults drop an unstamped announce before that work.
+	cfg.Stamps.EnforceStampsSet = true
 	tr := NewTransport(cfg)
 	tr.SetIdentity(id)
 
@@ -63,7 +67,7 @@ func benchHandleAnnounce(b *testing.B, level int) {
 	b.Cleanup(func() { debug.SetDebugLevel(prev) })
 
 	pkt, tr, iface := buildValidAnnounceForReceiver(b)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	defer iface.stop()
 
 	b.ReportAllocs()
@@ -109,7 +113,7 @@ func BenchmarkHandlePacketCopy(b *testing.B) {
 // path request fan-out.
 func BenchmarkSnapshotRegisteredInterfaces(b *testing.B) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	for i := range 8 {
 		iface := newSimIface(fmt.Sprintf("i%d", i))
 		if err := tr.RegisterInterface(iface.GetName(), iface); err != nil {
@@ -166,21 +170,33 @@ func TestAnnounceIngestNoGrowth(t *testing.T) {
 		t.Skip("Skipping leak-growth test in short mode")
 	}
 	enableSimFastPath(t)
+	prev := debug.GetDebugLevel()
 	debug.SetDebugLevel(debug.DebugCritical)
+	t.Cleanup(func() { debug.SetDebugLevel(prev) })
 
-	pkt, tr, iface := buildValidAnnounceForReceiver(t)
-	defer tr.Close()
+	_, tr, iface := buildValidAnnounceForReceiver(t)
+	defer func() { _ = tr.Close() }()
 	defer iface.stop()
 
 	const batches = 4
 	const perBatch = 50_000
 	var samples [batches]uint64
 
-	for range perBatch {
-		tr.mutex.Lock()
-		clear(tr.seenAnnounces)
-		tr.mutex.Unlock()
-		_ = tr.handleAnnouncePacket(pkt, iface)
+	// Prebuild a pool of distinct announces so per-iteration keying is not
+	// degenerate: each packet hash is unique, so seenAnnounces and the dedup
+	// table actually work.
+	distinct := make([][]byte, 256)
+	for i := range distinct {
+		id2, err2 := identity.New()
+		if err2 != nil {
+			t.Fatalf("identity: %v", err2)
+		}
+		raw, _ := signedAnnounceWithContext(t, tr, id2, packet.ContextNone)
+		distinct[i] = raw
+	}
+
+	for i := range perBatch {
+		_ = tr.handleAnnouncePacket(distinct[i%len(distinct)], iface)
 	}
 	runtime.GC()
 	runtime.GC()
@@ -189,11 +205,8 @@ func TestAnnounceIngestNoGrowth(t *testing.T) {
 	samples[0] = m.HeapAlloc
 
 	for b := 1; b < batches; b++ {
-		for range perBatch {
-			tr.mutex.Lock()
-			clear(tr.seenAnnounces)
-			tr.mutex.Unlock()
-			_ = tr.handleAnnouncePacket(pkt, iface)
+		for i := range perBatch {
+			_ = tr.handleAnnouncePacket(distinct[(i+b)%len(distinct)], iface)
 		}
 		runtime.GC()
 		runtime.GC()
@@ -203,7 +216,7 @@ func TestAnnounceIngestNoGrowth(t *testing.T) {
 
 	t.Logf("HeapAlloc by batch (after GC): %v bytes", samples)
 	if samples[batches-1] > samples[0]+(2<<20) && samples[batches-1] > samples[1]+(1<<20) {
-		t.Errorf("possible leak: HeapAlloc grew %d -> %d bytes across batches",
+		t.Errorf("possible leak: HeapAlloc grew %d: %d bytes across batches",
 			samples[0], samples[batches-1])
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -217,10 +230,12 @@ func TestAnnounceIngestNoGrowth(t *testing.T) {
 // identities or re-caches identical announces will breach this cap.
 func TestHandleAnnounceAllocBudget(t *testing.T) {
 	enableSimFastPath(t)
+	prev := debug.GetDebugLevel()
 	debug.SetDebugLevel(debug.DebugCritical)
+	t.Cleanup(func() { debug.SetDebugLevel(prev) })
 
 	pkt, tr, iface := buildValidAnnounceForReceiver(t)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	defer iface.stop()
 
 	// Warm known-destination and announce caches.
@@ -240,10 +255,12 @@ func TestHandleAnnounceAllocBudget(t *testing.T) {
 
 func TestHandleAnnounceAllocBudgetDebugInfo(t *testing.T) {
 	enableSimFastPath(t)
+	prev := debug.GetDebugLevel()
 	debug.SetDebugLevel(debug.DebugInfo)
+	t.Cleanup(func() { debug.SetDebugLevel(prev) })
 
 	pkt, tr, iface := buildValidAnnounceForReceiver(t)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	defer iface.stop()
 
 	_ = tr.handleAnnouncePacket(pkt, iface)
@@ -266,7 +283,7 @@ func TestOurTransportIDAllocBudget(t *testing.T) {
 		t.Fatalf("identity.New: %v", err)
 	}
 	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(id)
 	_ = tr.ourTransportID()
 

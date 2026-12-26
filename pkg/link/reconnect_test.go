@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -6,9 +6,10 @@ package link
 import (
 	"testing"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestReestablishFromClosed(t *testing.T) {
@@ -16,8 +17,11 @@ func TestReestablishFromClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := transport.NewTransport(nil)
-	defer tr.Close()
+	cfg := &common.ReticulumConfig{}
+	cfg.Stamps.StampLRsSet = true
+	cfg.Stamps.EnforceStampsSet = true
+	tr := transport.NewTransport(cfg)
+	defer func() { _ = tr.Close() }()
 
 	iface := newNoopIface("test")
 	iface.Enable()

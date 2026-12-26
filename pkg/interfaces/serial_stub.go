@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-//go:build !tinygo && (js || !(linux || darwin || freebsd || openbsd || windows))
+//go:build js
 
 package interfaces
 
@@ -10,17 +10,14 @@ import (
 	"runtime"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
+
+const serialDefaultIFACSize = 8
 
 // SerialInterface is unavailable on this platform.
 type SerialInterface struct {
 	BaseInterface
-}
-
-// NewSerialInterface returns an error on unsupported platforms.
-func NewSerialInterface(name string, enabled bool, opts SerialOptions) (*SerialInterface, error) {
-	return nil, fmt.Errorf("SerialInterface is not available on %s/%s", runtime.GOOS, runtime.GOARCH)
 }
 
 // SerialOptions is a stub for unsupported platforms.
@@ -38,6 +35,22 @@ type SerialOptions struct {
 	MaxReconnectTries int
 	MTU               int
 	Bitrate           int64
+	Open              SerialOpenFunc
+}
+
+// SerialPort is the byte stream behind SerialInterface.
+type SerialPort interface {
+	Read([]byte) (int, error)
+	Write([]byte) (int, error)
+	Close() error
+}
+
+// SerialOpenFunc opens a serial device from options.
+type SerialOpenFunc func(opts SerialOptions) (SerialPort, error)
+
+// NewSerialInterface returns an error on unsupported platforms.
+func NewSerialInterface(name string, enabled bool, opts SerialOptions) (*SerialInterface, error) {
+	return nil, fmt.Errorf("SerialInterface is not available on %s/%s", runtime.GOOS, runtime.GOARCH)
 }
 
 func (si *SerialInterface) GetType() common.InterfaceType { return common.IFTypeSerial }

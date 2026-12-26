@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 const c = @import("c.zig");
 
-pub const api_version = "1.5";
+pub const api_version = "1.6";
 pub const hash_len = c.RNS_HASH_LEN;
 
 pub const Node = enum(u64) { _ };

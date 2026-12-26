@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-Reticulum
 # Copyright (c) 2024-2026 Quad4.io
 
 ROOT := ../../../..
@@ -28,6 +28,6 @@ $(RNS_LIB):
 run: $(RNS_LIB)
 	LIBRARY_PATH="$(ABS_BIN):$${LIBRARY_PATH:-}" \
 	LD_LIBRARY_PATH="$(ABS_BIN):$${LD_LIBRARY_PATH:-}" \
-	$(SWIFT) run --package-path "$(PKG)" RNSSmoke $(SWIFT_FLAGS)
+	$(SWIFT) run --build-system native --package-path "$(PKG)" RNSSmoke $(SWIFT_FLAGS)
 
 clean:

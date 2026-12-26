@@ -1,11 +1,35 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build js || tinygo
 
 package interfaces
 
-import "fmt"
+import (
+	"fmt"
+
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+)
+
+func init() {
+	registerBuiltinFromConfig("WebTransportClientInterface", func(name string, cfg *common.InterfaceConfig, _ *FromConfigContext) (Interface, error) {
+		return NewWebTransportClientInterfaceWithRetries(name, cfg.TargetHost, cfg.TargetPort, cfg.Path, cfg.Enabled, MaxReconnectTriesFromConfig(cfg), WebTransportClientOptions{
+			CertFile:      cfg.CertFile,
+			KeyFile:       cfg.KeyFile,
+			PeerKey:       cfg.PeerKey,
+			SNI:           cfg.SNI,
+			TransportMode: cfg.TransportMode,
+		})
+	})
+	registerBuiltinFromConfig("WebTransportServerInterface", func(name string, cfg *common.InterfaceConfig, _ *FromConfigContext) (Interface, error) {
+		return NewWebTransportServerInterface(name, cfg.Address, cfg.Port, cfg.Path, WebTransportServerOptions{
+			CertFile:      cfg.CertFile,
+			KeyFile:       cfg.KeyFile,
+			PeerKey:       cfg.PeerKey,
+			TransportMode: cfg.TransportMode,
+		})
+	})
+}
 
 // WebTransportClientOptions holds optional TLS and carriage settings for a client.
 type WebTransportClientOptions struct {

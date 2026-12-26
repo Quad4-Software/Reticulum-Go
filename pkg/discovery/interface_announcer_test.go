@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package discovery
@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestHasDiscoverableInterfaces(t *testing.T) {
@@ -37,7 +37,7 @@ func TestHasDiscoverableInterfaces(t *testing.T) {
 
 func TestInterfaceAnnouncerBuildAnnounceData(t *testing.T) {
 	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	id, err := identity.New()
 	if err != nil {
 		t.Fatal(err)
@@ -84,20 +84,23 @@ func TestInterfaceAnnouncerBuildAnnounceData(t *testing.T) {
 }
 
 func TestInterfaceAnnouncerAnnounceDue(t *testing.T) {
-	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := transport.NewTransport(&common.ReticulumConfig{
+		EnableTransport: true,
+		// Destination stamps defer announce emission to the async stamper
+		// under RNS 1.6.1 defaults. Disable for the synchronous check.
+		Stamps: common.StampsConfig{StampDestinationsSet: true},
+	})
+	defer func() { _ = tr.Close() }()
 	id, err := identity.New()
 	if err != nil {
 		t.Fatal(err)
 	}
 	tr.SetIdentity(id)
 	sink := &announceSinkInterface{
-		BaseInterface: common.BaseInterface{
-			Name:    "sink",
-			Type:    common.IFTypeUDP,
-			Enabled: true,
-			Online:  true,
-		},
+		Name:    "sink",
+		Type:    common.IFTypeUDP,
+		Enabled: true,
+		Online:  true,
 	}
 	if err := tr.RegisterInterface("sink", sink); err != nil {
 		t.Fatal(err)

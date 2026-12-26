@@ -1,0 +1,71 @@
+# OpenSSF Scorecard supply-chain posture checks.
+name: Scorecard
+
+on:
+  branch_protection_rule:
+  workflow_dispatch:
+
+concurrency:
+  group: scorecard-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # harden-runner egress allowlist (block mode). One union list covers
+  # every job in this workflow.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+    api.securityscorecards.dev:443
+    fulcio.sigstore.dev:443
+    rekor.sigstore.dev:443
+    tuf-repo-cdn.sigstore.dev:443
+    api.osv.dev:443
+    www.bestpractices.dev:443
+    oss-fuzz-build-logs.storage.googleapis.com:443
+
+jobs:
+  analysis:
+    if: github.server_url == 'https://github.com'
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # run/job metadata for harden-runner
+      id-token: write # publishes results to the scorecard API
+      security-events: write # uploads SARIF results to code scanning
+    steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: results.sarif

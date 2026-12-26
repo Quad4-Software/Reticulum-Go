@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
@@ -16,14 +16,14 @@ import (
 	"syscall"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/resource"
-	"quad4/reticulum-go/pkg/rnsutil"
-	"quad4/reticulum-go/pkg/term"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/term"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func RunCP(args []string, opt ...Options) int {
@@ -31,31 +31,56 @@ func RunCP(args []string, opt ...Options) int {
 	fs := flag.NewFlagSet("rgocp", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	configDir := fs.String("config", "", "path to config directory")
+	configDir := fs.String("config", "", "path to config file or directory")
 	identityPath := fs.String("identity", "", "path to identity file (default: storage/identities/rncp)")
+	fs.StringVar(identityPath, "i", "", "path to identity file (Python rncp alias)")
 	listenMode := fs.Bool("l", false, "listen for incoming transfers")
-	fetchMode := fs.Bool("f", false, "fetch file from remote (requires -f path and destination)")
-	fetchPath := fs.String("F", "", "remote file path to fetch (with -f)")
+	fetchMode := fs.Bool("f", false, "fetch file from remote listener instead of sending")
 	timeoutSec := fs.Float64("w", 0, "path and link timeout in seconds (0 = adaptive from interface bitrate)")
-	silent := fs.Bool("s", false, "silent (minimal progress)")
-	noCompress := fs.Bool("no-compress", false, "disable auto compression")
-	allowAll := fs.Bool("a", false, "allow unauthenticated senders (listen)")
-	allowFetch := fs.Bool("allow-fetch", false, "allow fetch_file requests (listen)")
-	jail := fs.String("jail", "", "restrict fetch paths under this directory")
-	saveDir := fs.String("save", "", "directory to save received files")
-	overwrite := fs.Bool("overwrite", false, "overwrite existing files on receive")
-	announceSec := fs.Float64("announce", 0, "announce interval seconds (0 = once at start, <0 = never)")
+	silent := fs.Bool("S", false, "silent (minimal progress)")
+	fs.BoolVar(silent, "silent", false, "silent (minimal progress)")
+	noCompress := fs.Bool("C", false, "disable auto compression")
+	fs.BoolVar(noCompress, "no-compress", false, "disable auto compression")
+	allowAll := fs.Bool("n", false, "accept requests from anyone (listen)")
+	fs.BoolVar(allowAll, "no-auth", false, "accept requests from anyone (listen)")
+	allowFetch := fs.Bool("F", false, "allow authenticated clients to fetch files (listen)")
+	fs.BoolVar(allowFetch, "allow-fetch", false, "allow authenticated clients to fetch files (listen)")
+	jail := fs.String("j", "", "restrict fetch requests to specified path")
+	fs.StringVar(jail, "jail", "", "restrict fetch requests to specified path")
+	saveDir := fs.String("s", "", "directory to save received files")
+	fs.StringVar(saveDir, "save", "", "directory to save received files")
+	overwrite := fs.Bool("O", false, "overwrite existing files on receive")
+	fs.BoolVar(overwrite, "overwrite", false, "overwrite existing files on receive")
+	announceSec := fs.Float64("b", 0, "announce interval seconds (0 = once at start, <0 = never)")
+	fs.Float64Var(announceSec, "announce", 0, "announce interval seconds (0 = once at start, <0 = never)")
 	printID := fs.Bool("p", false, "print identity and destination hash then exit")
+	jsonOut := fs.Bool("json", false, "emit JSON with -p")
+	phyRates := fs.Bool("P", false, "display physical layer transfer rates")
+	fs.BoolVar(phyRates, "phy-rates", false, "display physical layer transfer rates")
 	var allowed flagStringList
-	fs.Var(&allowed, "allowed", "allowed identity hash (repeatable)")
+	fs.Var(&allowed, "a", "allowed identity hash (repeatable, listen)")
+	fs.Var(&allowed, "allowed", "allowed identity hash (repeatable, listen)")
+	bindFlagUsage(fs, "rgocp - file transfer over RNS links",
+		"Send, receive, fetch, or listen for file transfers. Flags match Python rncp.",
+		[]helpLine{
+			{Cmd: "rgocp [flags] <file> <destination_hash>"},
+			{Cmd: "rgocp -l [flags]"},
+			{Cmd: "rgocp -f [flags] <remote_path> <destination_hash>"},
+			{Cmd: "reticulum-go cp [flags] ..."},
+		},
+		"rgocp document.pdf <dest_hash>",
+		"rgocp -l -s ./incoming -a <identity_hash>",
+		"rgocp -l -n -F",
+		"rgocp -f /path/on/remote <dest_hash>",
+	)
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseAll(fs, args); err != nil {
 		return 2
 	}
 
 	cfg, err := rnsutil.LoadConfigDir(*configDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "config: %v\n", err)
+		diagErr(stderr, "config", err)
 		return 1
 	}
 	idPath := *identityPath
@@ -64,7 +89,7 @@ func RunCP(args []string, opt ...Options) int {
 	}
 	id, err := rnsutil.PrepareRNCPIdentity(idPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "identity: %v\n", err)
+		diagErr(stderr, "identity", err)
 		return 2
 	}
 
@@ -72,21 +97,27 @@ func RunCP(args []string, opt ...Options) int {
 
 	if *printID {
 		destHash := destination.Hash(id, rnsutil.RNCPAppName, rnsutil.RNCPAspect)
-		fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Identity"), hex.EncodeToString(id.Hash()))
-		fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on"), hex.EncodeToString(destHash))
+		identityHex := hex.EncodeToString(id.Hash())
+		destHex := hex.EncodeToString(destHash)
+		if *jsonOut {
+			_, _ = fmt.Fprintf(stdout, "{\"identity\":\"%s\",\"destination\":\"%s\"}\n", identityHex, destHex)
+			return 0
+		}
+		_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Identity"), identityHex)
+		_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on"), destHex)
 		return 0
 	}
 
 	n, err := node.New(cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "node: %v\n", err)
+		diagErr(stderr, "node", err)
 		return 1
 	}
 	if err := n.Start(); err != nil {
-		fmt.Fprintf(stderr, "start: %v\n", err)
+		diagErr(stderr, "start", err)
 		return 1
 	}
-	defer n.Stop()
+	defer func() { _ = n.Stop() }()
 	tr := n.Transport()
 
 	switch {
@@ -103,30 +134,31 @@ func RunCP(args []string, opt ...Options) int {
 			stderr:      stderr,
 		})
 	case *fetchMode:
-		if fs.NArg() != 1 || *fetchPath == "" {
-			fmt.Fprintln(stderr, "usage: rgocp -f -F <remote_path> [flags] <destination_hash>")
+		if fs.NArg() != 2 {
+			usageErr(stderr, "rgocp -f [flags] <remote_path> <destination_hash>")
 			return 2
 		}
-		destHash, err := rnsutil.ParseDestHash(fs.Arg(0))
+		remotePath := fs.Arg(0)
+		destHash, err := rnsutil.ParseDestHash(fs.Arg(1))
 		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			_, _ = fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
-		return runFetch(tr, id, destHash, *fetchPath, timeout, *silent, *saveDir, *overwrite, stdout, stderr)
+		return runFetch(tr, id, destHash, remotePath, timeout, *silent, *saveDir, *overwrite, *phyRates, stdout, stderr)
 	default:
 		if fs.NArg() != 2 {
-			fmt.Fprintln(stderr, "usage: rgocp [flags] <file> <destination_hash>")
-			fmt.Fprintln(stderr, "       rgocp -l [flags]")
-			fmt.Fprintln(stderr, "       rgocp -f -F <remote_path> [flags] <destination_hash>")
+			usageErr(stderr, "rgocp [flags] <file> <destination_hash>")
+			usageErr(stderr, "rgocp -l [flags]")
+			usageErr(stderr, "rgocp -f [flags] <remote_path> <destination_hash>")
 			return 2
 		}
 		filePath := fs.Arg(0)
 		destHash, err := rnsutil.ParseDestHash(fs.Arg(1))
 		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			_, _ = fmt.Fprintf(stderr, "%v\n", err)
 			return 1
 		}
-		return runSend(tr, id, filePath, destHash, timeout, *silent, !*noCompress, stdout, stderr)
+		return runSend(tr, id, filePath, destHash, timeout, *silent, !*noCompress, *phyRates, stdout, stderr)
 	}
 }
 
@@ -149,18 +181,18 @@ func runListen(tr *transport.Transport, id *identity.Identity, opts listenOpts) 
 	}
 	allowed, err := rnsutil.LoadAllowedIdentities(opts.allowedCLI)
 	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
 	if !opts.allowAll && len(allowed) == 0 {
-		fmt.Fprintln(stderr, warnMsg(stderr, "No allowed identities configured, rgocp will not accept any files!"))
+		_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "No allowed identities configured, rgocp will not accept any files!"))
 	}
 
 	saveDir := opts.saveDir
 	if saveDir != "" {
 		abs, err := filepath.Abs(saveDir)
 		if err != nil || !dirWritable(abs) {
-			fmt.Fprintln(stderr, errMsg(stderr, "Output directory not found or not writable"))
+			_, _ = fmt.Fprintln(stderr, errMsg(stderr, "Output directory not found or not writable"))
 			return 3
 		}
 		saveDir = abs
@@ -170,15 +202,15 @@ func runListen(tr *transport.Transport, id *identity.Identity, opts listenOpts) 
 	if opts.jail != "" {
 		jailAbs, err = filepath.Abs(opts.jail)
 		if err != nil {
-			fmt.Fprintf(stderr, "jail: %v\n", err)
+			diagErr(stderr, "jail", err)
 			return 1
 		}
-		fmt.Fprintln(stderr, infoMsg(stderr, fmt.Sprintf("Restricting fetch requests to paths under %q", jailAbs)))
+		_, _ = fmt.Fprintln(stderr, infoMsg(stderr, fmt.Sprintf("Restricting fetch requests to paths under %q", jailAbs)))
 	}
 
 	dest, err := destination.New(id, destination.In, destination.Single, rnsutil.RNCPAppName, tr, rnsutil.RNCPAspect)
 	if err != nil {
-		fmt.Fprintf(stderr, "destination: %v\n", err)
+		diagErr(stderr, "destination", err)
 		return 1
 	}
 	dest.AcceptsLinks(true)
@@ -189,14 +221,14 @@ func runListen(tr *transport.Transport, id *identity.Identity, opts listenOpts) 
 		if !ok || l == nil {
 			return
 		}
-		fmt.Fprintln(stderr, infoMsg(stderr, "Incoming link established"))
+		_, _ = fmt.Fprintln(stderr, infoMsg(stderr, "Incoming link established"))
 		_ = l.SetResourceStrategy(link.AcceptApp)
 		l.SetRemoteIdentifiedCallback(func(lnk *link.Link, remote *identity.Identity) {
 			if opts.allowAll {
 				return
 			}
 			if remote == nil || !rnsutil.AllowedContains(allowed, remote.Hash()) {
-				fmt.Fprintln(stderr, warnMsg(stderr, "Sender not allowed, tearing down link"))
+				_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "Sender not allowed, tearing down link"))
 				lnk.Teardown()
 			}
 		})
@@ -208,7 +240,7 @@ func runListen(tr *transport.Transport, id *identity.Identity, opts listenOpts) 
 			return opts.allowAll
 		})
 		l.SetResourceStartedCallback(func(any) {
-			fmt.Fprintln(stderr, infoMsg(stderr, "Starting resource transfer"))
+			_, _ = fmt.Fprintln(stderr, infoMsg(stderr, "Starting resource transfer"))
 		})
 		l.SetResourceConcludedCallback(func(p any) {
 			var data []byte
@@ -220,11 +252,11 @@ func runListen(tr *transport.Transport, id *identity.Identity, opts listenOpts) 
 			case []byte:
 				data = v
 			default:
-				fmt.Fprintln(stderr, errMsg(stderr, "Invalid data received, ignoring resource"))
+				_, _ = fmt.Fprintln(stderr, errMsg(stderr, "Invalid data received, ignoring resource"))
 				return
 			}
 			if meta == nil {
-				fmt.Fprintln(stderr, errMsg(stderr, "Invalid data received, ignoring resource"))
+				_, _ = fmt.Fprintln(stderr, errMsg(stderr, "Invalid data received, ignoring resource"))
 				return
 			}
 			name := rnsutil.FilenameFromMetadata(meta)
@@ -232,10 +264,10 @@ func runListen(tr *transport.Transport, id *identity.Identity, opts listenOpts) 
 			path, err := rnsutil.WriteReceivedFile(saveDir, name, data, opts.overwrite)
 			mu.Unlock()
 			if err != nil {
-				fmt.Fprintf(stderr, "save: %v\n", err)
+				diagErr(stderr, "save", err)
 				return
 			}
-			fmt.Fprintln(stderr, okMsg(stderr, fmt.Sprintf("Saved received file to %s", path)))
+			_, _ = fmt.Fprintln(stderr, okMsg(stderr, fmt.Sprintf("Saved received file to %s", path)))
 		})
 	})
 
@@ -245,7 +277,7 @@ func runListen(tr *transport.Transport, id *identity.Identity, opts listenOpts) 
 		if opts.allowAll {
 			allowMode = destination.AllowAll
 			allowList = nil
-			fmt.Fprintln(stderr, warnMsg(stderr, "Allowing unauthenticated fetch requests"))
+			_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "Allowing unauthenticated fetch requests"))
 		}
 		_ = dest.RegisterRequestHandlerAny(rnsutil.RNCPFetchPath, func(_ string, data []byte, _ []byte, linkID []byte, _ *identity.Identity, _ int64) any {
 			filePath, ok := resolveFetchPath(string(data), jailAbs)
@@ -261,21 +293,25 @@ func runListen(tr *transport.Transport, id *identity.Identity, opts listenOpts) 
 			if !ok || target == nil {
 				return nil
 			}
-			body, err := os.ReadFile(filePath) // #nosec G304 -- jail-validated path
+			f, err := os.Open(filePath) // #nosec G304 -- jail-validated path
 			if err != nil {
 				return nil
 			}
-			res, err := resource.New(body, !opts.noCompress)
+			res, err := resource.New(f, !opts.noCompress)
 			if err != nil {
+				_ = f.Close()
 				return nil
 			}
 			_ = res.SetMetadata(map[string]any{"name": []byte(filepath.Base(filePath))})
-			go func() { _ = target.SendResource(res) }()
+			go func() {
+				defer func() { _ = f.Close() }()
+				_ = target.SendResource(res)
+			}()
 			return true
 		}, allowMode, allowList)
 	}
 
-	fmt.Fprintln(stderr, okMsg(stderr, fmt.Sprintf("rgocp listening on %s", rnsutil.PrettyHex(dest.GetHash()))))
+	_, _ = fmt.Fprintln(stderr, okMsg(stderr, fmt.Sprintf("rgocp listening on %s", rnsutil.FullHex(dest.GetHash()))))
 
 	if opts.announceSec >= 0 {
 		_ = dest.Announce(false, nil, nil)
@@ -366,7 +402,7 @@ func evalExistingAncestorPath(path string) (string, bool) {
 	}
 }
 
-func runSend(tr *transport.Transport, id *identity.Identity, filePath string, destHash []byte, timeout time.Duration, silent, compress bool, stdout, stderr io.Writer) int {
+func runSend(tr *transport.Transport, id *identity.Identity, filePath string, destHash []byte, timeout time.Duration, silent, compress, phyRates bool, stdout, stderr io.Writer) int {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
@@ -374,22 +410,22 @@ func runSend(tr *transport.Transport, id *identity.Identity, filePath string, de
 		stderr = os.Stderr
 	}
 	if st, err := os.Stat(filePath); err != nil || st.IsDir() {
-		fmt.Fprintln(stdout, errMsg(stdout, "File not found"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "File not found"))
 		return 1
 	}
 	ctx, cancel := rnsutil.CLIWaitContext(timeout)
 	defer cancel()
 
-	fmt.Fprintln(stdout, infoMsg(stdout, fmt.Sprintf("Path to %s requested", rnsutil.PrettyHex(destHash))))
+	_, _ = fmt.Fprintln(stdout, infoMsg(stdout, fmt.Sprintf("Path to %s requested", rnsutil.PrettyHex(destHash))))
 	l, err := rnsutil.EstablishRNCPLink(ctx, tr, destHash)
 	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
 	defer l.Teardown()
 
 	if err := l.Identify(id); err != nil {
-		fmt.Fprintf(stderr, "identify: %v\n", err)
+		diagErr(stderr, "identify", err)
 		return 1
 	}
 
@@ -408,7 +444,11 @@ func runSend(tr *transport.Transport, id *identity.Identity, filePath string, de
 			bps = float64(got-lastGot) * 8 / now.Sub(lastAt).Seconds()
 		}
 		lastGot, lastAt = got, now
-		prog.Update("Transferring", pct, got, total, bps)
+		suffix := ""
+		if phyRates && bps > 0 {
+			suffix = fmt.Sprintf(" (%s/s at physical layer)", rnsutil.SizeString(bps, "b"))
+		}
+		prog.Update("Transferring"+suffix, pct, got, total, bps)
 	})
 	if err != nil {
 		prog.Done(errMsg(stderr, "Transfer failed: "+err.Error()))
@@ -423,12 +463,13 @@ func runSend(tr *transport.Transport, id *identity.Identity, filePath string, de
 	bps := float64(size) * 8 / elapsed.Seconds()
 	prog.Done(okMsg(stderr, fmt.Sprintf("Transfer complete - %s in %s - %s/s",
 		rnsutil.SizeString(float64(size), "B"), elapsed.Truncate(time.Millisecond), rnsutil.SizeString(bps, "b"))))
-	fmt.Fprintln(stdout, okMsg(stdout, fmt.Sprintf("%s sent to %s", filepath.Base(filePath), rnsutil.PrettyHex(destHash))))
+	_, _ = fmt.Fprintln(stdout, okMsg(stdout, fmt.Sprintf("%s sent to %s", filepath.Base(filePath), rnsutil.PrettyHex(destHash))))
 	return 0
 }
 
-func runFetch(tr *transport.Transport, id *identity.Identity, destHash []byte, remotePath string, timeout time.Duration, silent bool, saveDir string, overwrite bool, stdout, stderr io.Writer) int {
+func runFetch(tr *transport.Transport, id *identity.Identity, destHash []byte, remotePath string, timeout time.Duration, silent bool, saveDir string, overwrite, phyRates bool, stdout, stderr io.Writer) int {
 	_ = silent
+	_ = phyRates
 	if stdout == nil {
 		stdout = os.Stdout
 	}
@@ -438,7 +479,7 @@ func runFetch(tr *transport.Transport, id *identity.Identity, destHash []byte, r
 	if saveDir != "" {
 		abs, err := filepath.Abs(saveDir)
 		if err != nil || !dirWritable(abs) {
-			fmt.Fprintln(stderr, errMsg(stderr, "Output directory not found or not writable"))
+			_, _ = fmt.Fprintln(stderr, errMsg(stderr, "Output directory not found or not writable"))
 			return 3
 		}
 		saveDir = abs
@@ -446,16 +487,16 @@ func runFetch(tr *transport.Transport, id *identity.Identity, destHash []byte, r
 	ctx, cancel := rnsutil.CLIWaitContext(timeout)
 	defer cancel()
 
-	fmt.Fprintln(stdout, infoMsg(stdout, fmt.Sprintf("Path to %s requested", rnsutil.PrettyHex(destHash))))
+	_, _ = fmt.Fprintln(stdout, infoMsg(stdout, fmt.Sprintf("Path to %s requested", rnsutil.PrettyHex(destHash))))
 	l, err := rnsutil.EstablishRNCPLink(ctx, tr, destHash)
 	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
 	defer l.Teardown()
 
 	if err := l.Identify(id); err != nil {
-		fmt.Fprintf(stderr, "identify: %v\n", err)
+		diagErr(stderr, "identify", err)
 		return 1
 	}
 
@@ -477,25 +518,25 @@ func runFetch(tr *transport.Transport, id *identity.Identity, destHash []byte, r
 
 	receipt, err := l.Request(rnsutil.RNCPFetchPath, remotePath, timeout)
 	if err != nil {
-		fmt.Fprintf(stderr, "request: %v\n", err)
+		diagErr(stderr, "request", err)
 		return 1
 	}
 	if err := rnsutil.WaitRequest(ctx, receipt); err != nil {
-		fmt.Fprintf(stderr, "request timeout: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "request timeout: %v\n", err)
 		return 1
 	}
 	switch rnsutil.ClassifyFetchResponse(receipt.GetResponseValue()) {
 	case rnsutil.FetchNotAllowed:
-		fmt.Fprintln(stdout, errMsg(stdout, fmt.Sprintf("Fetch request failed, fetching the file %s was not allowed by the remote", remotePath)))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, fmt.Sprintf("Fetch request failed, fetching the file %s was not allowed by the remote", remotePath)))
 		return 0
 	case rnsutil.FetchNotFound:
-		fmt.Fprintln(stdout, errMsg(stdout, fmt.Sprintf("Fetch request failed, the file %s was not found on the remote", remotePath)))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, fmt.Sprintf("Fetch request failed, the file %s was not found on the remote", remotePath)))
 		return 0
 	case rnsutil.FetchRemoteError:
-		fmt.Fprintln(stdout, errMsg(stdout, "Fetch request failed due to an error on the remote system"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Fetch request failed due to an error on the remote system"))
 		return 0
 	case rnsutil.FetchUnknown:
-		fmt.Fprintln(stdout, errMsg(stdout, "Fetch request failed due to an unknown error (probably not authorised)"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Fetch request failed due to an unknown error (probably not authorised)"))
 		return 0
 	case rnsutil.FetchFound:
 	}
@@ -503,20 +544,20 @@ func runFetch(tr *transport.Transport, id *identity.Identity, destHash []byte, r
 	select {
 	case <-done:
 	case <-ctx.Done():
-		fmt.Fprintln(stdout, errMsg(stdout, "The transfer failed"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "The transfer failed"))
 		return 1
 	}
 	if len(received.Data) == 0 && received.Metadata == nil {
-		fmt.Fprintln(stdout, errMsg(stdout, "The transfer failed"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "The transfer failed"))
 		return 1
 	}
 	name := rnsutil.FilenameFromMetadata(received.Metadata)
 	path, err := rnsutil.WriteReceivedFile(saveDir, name, received.Data, overwrite)
 	if err != nil {
-		fmt.Fprintf(stderr, "save: %v\n", err)
+		diagErr(stderr, "save", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, okMsg(stdout, fmt.Sprintf("%s fetched from %s -> %s", remotePath, rnsutil.PrettyHex(destHash), path)))
+	_, _ = fmt.Fprintln(stdout, okMsg(stdout, fmt.Sprintf("%s fetched from %s: %s", remotePath, rnsutil.PrettyHex(destHash), path)))
 	return 0
 }
 

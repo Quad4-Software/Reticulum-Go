@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rnsutil
@@ -10,13 +10,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 const (
@@ -61,14 +60,23 @@ func LoadRgoshAllowedIdentities(extra []string) ([][]byte, error) {
 		seen[k] = struct{}{}
 		out = append(out, h)
 	}
-	home := os.Getenv("HOME")
-	candidates := []string{
-		"/etc/rgosh/allowed_identities",
-		filepath.Join(home, ".config", "rgosh", "allowed_identities"),
-		filepath.Join(home, ".rgosh", "allowed_identities"),
-		"/etc/rnsh/allowed_identities",
-		filepath.Join(home, ".config", "rnsh", "allowed_identities"),
-		filepath.Join(home, ".rnsh", "allowed_identities"),
+	// Skip home-relative candidates when no home exists: joining on an
+	// empty HOME produces relative paths that read allowlists from the
+	// daemon's working directory.
+	home, _ := os.UserHomeDir()
+	candidates := []string{"/etc/rgosh/allowed_identities"}
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".config", "rgosh", "allowed_identities"),
+			filepath.Join(home, ".rgosh", "allowed_identities"),
+		)
+	}
+	candidates = append(candidates, "/etc/rnsh/allowed_identities")
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".config", "rnsh", "allowed_identities"),
+			filepath.Join(home, ".rnsh", "allowed_identities"),
+		)
 	}
 	for _, path := range candidates {
 		hashes, err := readAllowedFile(path)
@@ -80,7 +88,7 @@ func LoadRgoshAllowedIdentities(extra []string) ([][]byte, error) {
 		}
 	}
 	for _, a := range extra {
-		h, err := ParseDestHash(strings.TrimSpace(a))
+		h, err := parseAllowedIdentityHash(a)
 		if err != nil {
 			return nil, fmt.Errorf("allowed identity %q: %w", a, err)
 		}
@@ -121,7 +129,18 @@ func EstablishRgoshLink(ctx context.Context, tr *transport.Transport, destHash [
 		}
 	}
 	l := link.NewLink(outDest, tr, nil, nil, nil)
-	if err := activateOutboundLink(ctx, l); err != nil {
+	err = activateOutboundLink(ctx, l)
+	if err != nil && ctx.Err() == nil {
+		// A path learned before the listener restarted can be stale until
+		// the next announce. Drop it, ask the network again, retry once.
+		tr.ExpirePath(linkHash)
+		_ = tr.RequestPath(linkHash, "", nil, false)
+		if perr := WaitPathWindow(ctx, tr, linkHash); perr == nil {
+			l = link.NewLink(outDest, tr, nil, nil, nil)
+			err = activateOutboundLink(ctx, l)
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("link: %w", err)
 	}
 	return l, nil

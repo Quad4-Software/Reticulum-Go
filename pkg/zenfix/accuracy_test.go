@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package zenfix
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestAccuracyPathRequestMI(t *testing.T) {
@@ -27,13 +27,12 @@ func TestAccuracyPathRequestMI(t *testing.T) {
 }
 
 func TestAccuracyAnnounceThrottle(t *testing.T) {
-	// Values from pkg/destination/constants.go announceBurstMax and announceBurstWindow.
 	r, ok := LookupRule(RuleAnnounceLoop)
 	if !ok {
 		t.Fatal("missing rule")
 	}
-	if !strings.Contains(r.Why, "8") || !strings.Contains(r.Why, "10 second") {
-		t.Fatalf("announce rule why out of sync with destination/constants.go: %q", r.Why)
+	if !strings.Contains(r.Why, "2.5") || !strings.Contains(r.Why, "same unix second") {
+		t.Fatalf("announce rule why out of sync with the timebase deferral: %q", r.Why)
 	}
 }
 

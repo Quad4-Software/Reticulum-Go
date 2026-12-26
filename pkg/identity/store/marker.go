@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package store
@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"quad4/reticulum-go/internal/storage"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/storage"
 )
 
 const (

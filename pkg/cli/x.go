@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
@@ -6,6 +6,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -16,12 +17,13 @@ import (
 	"syscall"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/rnsutil"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/term"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // RunX implements reticulum-go x / rnx / rgox remote execution.
@@ -30,7 +32,7 @@ func RunX(args []string, opt ...Options) int {
 	fs := flag.NewFlagSet("rgox", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	configDir := fs.String("config", "", "path to config directory")
+	configDir := fs.String("config", "", "path to config file or directory")
 	identityPath := fs.String("i", "", "path to identity file")
 	listenMode := fs.Bool("l", false, "listen for incoming commands")
 	printID := fs.Bool("p", false, "print identity and destination hash then exit")
@@ -48,14 +50,26 @@ func RunX(args []string, opt ...Options) int {
 	jsonOut := fs.Bool("json", false, "emit JSON result")
 	var allowed flagStringList
 	fs.Var(&allowed, "a", "allowed identity hash (repeatable, listen)")
+	bindFlagUsage(fs, "rgox - remote command execution (rnx)",
+		"Execute commands on remote nodes or listen for incoming requests.",
+		[]helpLine{
+			{Cmd: "rgox [flags] <destination_hash> <command>"},
+			{Cmd: "rgox -x [flags] <destination_hash>"},
+			{Cmd: "rgox -l [flags]"},
+			{Cmd: "reticulum-go x [flags] ..."},
+		},
+		"rgox <dest_hash> uname -a",
+		"rgox -x <dest_hash>",
+		"rgox -l",
+	)
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 
 	cfg, err := rnsutil.LoadConfigDir(*configDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "config: %v\n", err)
+		diagErr(stderr, "config", err)
 		return 1
 	}
 
@@ -65,7 +79,7 @@ func RunX(args []string, opt ...Options) int {
 	}
 	id, err := rnsutil.PrepareRNXIdentity(idPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "identity: %v\n", err)
+		diagErr(stderr, "identity", err)
 		return 2
 	}
 
@@ -73,21 +87,28 @@ func RunX(args []string, opt ...Options) int {
 
 	if *printID {
 		destHash := destination.Hash(id, rnsutil.RNXAppName, rnsutil.RNXAspect)
-		fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Identity"), rnsutil.PrettyHex(id.Hash()))
-		fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on"), rnsutil.PrettyHex(destHash))
+		identityHex := rnsutil.FullHex(id.Hash())
+		plainIdentityHex := hex.EncodeToString(id.Hash())
+		destHex := rnsutil.FullHex(destHash)
+		if *jsonOut {
+			_, _ = fmt.Fprintf(stdout, "{\"identity\":\"%s\",\"destination\":\"%s\"}\n", plainIdentityHex, hex.EncodeToString(destHash))
+			return 0
+		}
+		_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Identity"), identityHex)
+		_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on"), destHex)
 		return 0
 	}
 
 	n, err := node.New(cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "node: %v\n", err)
+		diagErr(stderr, "node", err)
 		return 1
 	}
 	if err := n.Start(); err != nil {
-		fmt.Fprintf(stderr, "start: %v\n", err)
+		diagErr(stderr, "start", err)
 		return 1
 	}
-	defer n.Stop()
+	defer func() { _ = n.Stop() }()
 	tr := n.Transport()
 
 	if *listenMode {
@@ -100,14 +121,14 @@ func RunX(args []string, opt ...Options) int {
 	}
 
 	if fs.NArg() < 1 {
-		fmt.Fprintln(stderr, "usage: rgox [flags] <destination_hash> [command]")
-		fmt.Fprintln(stderr, "       rgox -l [flags]")
-		fmt.Fprintln(stderr, "       rgox -x [flags] <destination_hash>")
+		usageErr(stderr, "rgox [flags] <destination_hash> [command]")
+		usageErr(stderr, "rgox -l [flags]")
+		usageErr(stderr, "rgox -x [flags] <destination_hash>")
 		return 2
 	}
 	destHash, err := rnsutil.ParseDestHash(fs.Arg(0))
 	if err != nil {
-		fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
+		_, _ = fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
 		return rnsutil.ExitRNXInvalidDest
 	}
 
@@ -149,7 +170,7 @@ func RunX(args []string, opt ...Options) int {
 		return runXInteractive(tr, id, destHash, &execOpts)
 	}
 	if fs.NArg() < 2 {
-		fmt.Fprintln(stderr, "usage: rgox [flags] <destination_hash> <command>")
+		usageErr(stderr, "rgox [flags] <destination_hash> <command>")
 		return 2
 	}
 	execOpts.req.Command = strings.Join(fs.Args()[1:], " ")
@@ -170,16 +191,16 @@ func runXListen(tr *transport.Transport, id *identity.Identity, opts xListenOpts
 	}
 	allowed, err := rnsutil.LoadRNXAllowedIdentities(opts.allowedCLI)
 	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
 	if !opts.allowAll && len(allowed) == 0 {
-		fmt.Fprintln(stderr, warnMsg(stderr, "Warning: No allowed identities configured, rgox will not accept any commands!"))
+		_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "Warning: No allowed identities configured, rgox will not accept any commands!"))
 	}
 
 	dest, err := destination.New(id, destination.In, destination.Single, rnsutil.RNXAppName, tr, rnsutil.RNXAspect)
 	if err != nil {
-		fmt.Fprintf(stderr, "destination: %v\n", err)
+		diagErr(stderr, "destination", err)
 		return 1
 	}
 	dest.AcceptsLinks(true)
@@ -189,13 +210,13 @@ func runXListen(tr *transport.Transport, id *identity.Identity, opts xListenOpts
 		if !ok || l == nil {
 			return
 		}
-		fmt.Fprintln(stderr, infoMsg(stderr, "Command link established"))
+		_, _ = fmt.Fprintln(stderr, infoMsg(stderr, "Command link established"))
 		l.SetRemoteIdentifiedCallback(func(lnk *link.Link, remote *identity.Identity) {
 			if opts.allowAll {
 				return
 			}
 			if remote == nil || !rnsutil.AllowedContains(allowed, remote.Hash()) {
-				fmt.Fprintln(stderr, warnMsg(stderr, "Identity not allowed, tearing down link"))
+				_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "Identity not allowed, tearing down link"))
 				lnk.Teardown()
 			}
 		})
@@ -216,12 +237,12 @@ func runXListen(tr *transport.Transport, id *identity.Identity, opts xListenOpts
 		if remote != nil {
 			who = rnsutil.PrettyHex(remote.Hash())
 		}
-		fmt.Fprintf(stderr, "Executing command [%s] for %s\n", req.Command, who)
+		_, _ = fmt.Fprintf(stderr, "Executing command [%s] for %s\n", req.Command, who)
 		res := rnsutil.ExecuteRNXCommandLocally(req)
 		return rnsutil.PackRNXResult(res)
 	}, allowMode, allowList)
 
-	fmt.Fprintln(stderr, okMsg(stderr, fmt.Sprintf("rgox listening for commands on %s", rnsutil.PrettyHex(dest.GetHash()))))
+	_, _ = fmt.Fprintln(stderr, okMsg(stderr, fmt.Sprintf("rgox listening for commands on %s", rnsutil.FullHex(dest.GetHash()))))
 	if !opts.noAnnounce {
 		_ = dest.Announce(false, nil, nil)
 	}
@@ -253,10 +274,10 @@ func runXInteractive(tr *transport.Transport, id *identity.Identity, destHash []
 	cancel()
 	if err != nil {
 		if strings.Contains(err.Error(), "path:") {
-			fmt.Fprintln(stdout, errMsg(stdout, "Path not found"))
+			_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Path not found"))
 			return rnsutil.ExitRNXPathNotFound
 		}
-		fmt.Fprintln(stdout, errMsg(stdout, "Could not establish link with "+rnsutil.PrettyHex(destHash)))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Could not establish link with "+rnsutil.PrettyHex(destHash)))
 		return rnsutil.ExitRNXLinkFailed
 	}
 	defer l.Teardown()
@@ -264,7 +285,7 @@ func runXInteractive(tr *transport.Transport, id *identity.Identity, destHash []
 
 	sc := bufio.NewScanner(os.Stdin)
 	for {
-		fmt.Fprint(stderr, "> ")
+		_, _ = fmt.Fprint(stderr, "> ")
 		if !sc.Scan() {
 			break
 		}
@@ -277,7 +298,7 @@ func runXInteractive(tr *transport.Transport, id *identity.Identity, destHash []
 			return 0
 		}
 		if lower == "clear" {
-			fmt.Fprint(stdout, "\033[2J\033[H")
+			_, _ = fmt.Fprint(stdout, term.ClearScreenW(stdout))
 			continue
 		}
 		opts.req.Command = line
@@ -301,16 +322,16 @@ func runXExecute(tr *transport.Transport, id *identity.Identity, destHash []byte
 	if reuse {
 		l = opts.keepLink
 	} else {
-		fmt.Fprintln(stdout, infoMsg(stdout, fmt.Sprintf("Path to %s requested", rnsutil.PrettyHex(destHash))))
+		_, _ = fmt.Fprintln(stdout, infoMsg(stdout, fmt.Sprintf("Path to %s requested", rnsutil.PrettyHex(destHash))))
 		ctx, cancel := rnsutil.CLIWaitContext(opts.timeout)
 		l, err = rnsutil.EstablishRNXLink(ctx, tr, destHash)
 		cancel()
 		if err != nil {
 			if strings.Contains(err.Error(), "path:") {
-				fmt.Fprintln(stdout, errMsg(stdout, "Path not found"))
+				_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Path not found"))
 				return rnsutil.ExitRNXPathNotFound
 			}
-			fmt.Fprintln(stdout, errMsg(stdout, "Could not establish link with "+rnsutil.PrettyHex(destHash)))
+			_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Could not establish link with "+rnsutil.PrettyHex(destHash)))
 			return rnsutil.ExitRNXLinkFailed
 		}
 		if opts.keepLink != nil {
@@ -322,7 +343,7 @@ func runXExecute(tr *transport.Transport, id *identity.Identity, destHash []byte
 
 	if !opts.noid && !opts.didIdentify {
 		if err := l.Identify(id); err != nil {
-			fmt.Fprintf(stderr, "identify: %v\n", err)
+			diagErr(stderr, "identify", err)
 			return rnsutil.ExitRNXRequestFailed
 		}
 		opts.didIdentify = true
@@ -331,40 +352,37 @@ func runXExecute(tr *transport.Transport, id *identity.Identity, destHash []byte
 	rexec := rnsutil.RNXRequestTimeout(opts.timeout, l.RTT())
 	receipt, err := l.Request(rnsutil.RNXCommandPath, rnsutil.PackRNXRequest(opts.req), rexec)
 	if err != nil {
-		fmt.Fprintln(stdout, errMsg(stdout, "Could not request remote execution"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Could not request remote execution"))
 		return rnsutil.ExitRNXRequestFailed
 	}
 
-	waitCtx := context.Background()
-	var cancel context.CancelFunc
+	waitCtx, cancel := context.WithTimeout(context.Background(), rexec+opts.timeout)
 	if opts.resultTimeout > 0 {
 		waitCtx, cancel = context.WithTimeout(context.Background(), opts.resultTimeout+rexec)
-	} else {
-		waitCtx, cancel = context.WithTimeout(context.Background(), rexec+opts.timeout)
 	}
 	defer cancel()
 
 	if err := rnsutil.WaitRequest(waitCtx, receipt); err != nil {
 		if receipt.GetStatus() == link.StatusFailed {
-			fmt.Fprintln(stdout, errMsg(stdout, "No result was received"))
+			_, _ = fmt.Fprintln(stdout, errMsg(stdout, "No result was received"))
 			return rnsutil.ExitRNXNoResult
 		}
-		fmt.Fprintln(stdout, errMsg(stdout, "Receiving result failed"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Receiving result failed"))
 		return rnsutil.ExitRNXReceiveFailed
 	}
 	if receipt.GetStatus() == link.StatusFailed {
-		fmt.Fprintln(stdout, errMsg(stdout, "No result was received"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "No result was received"))
 		return rnsutil.ExitRNXNoResult
 	}
 
 	raw := receipt.GetResponseValue()
 	if raw == nil {
-		fmt.Fprintln(stdout, errMsg(stdout, "No response"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "No response"))
 		return rnsutil.ExitRNXNoResponse
 	}
 	res, err := rnsutil.ParseRNXResult(raw)
 	if err != nil {
-		fmt.Fprintln(stdout, errMsg(stdout, "Received invalid result"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Received invalid result"))
 		return rnsutil.ExitRNXInvalidResult
 	}
 
@@ -386,42 +404,42 @@ func runXExecute(tr *transport.Transport, id *identity.Identity, destHash []byte
 		_ = enc.Encode(payload)
 	} else if res.Executed {
 		if len(res.Stdout) > 0 {
-			fmt.Fprint(stdout, string(res.Stdout))
+			_, _ = fmt.Fprint(stdout, string(res.Stdout))
 		}
 		if len(res.Stderr) > 0 {
-			fmt.Fprint(stderr, string(res.Stderr))
+			_, _ = fmt.Fprint(stderr, string(res.Stderr))
 		}
 		if opts.detailed {
-			fmt.Fprintln(stdout, "\n--- End of remote output, rgox done ---")
+			_, _ = fmt.Fprintln(stdout, "\n--- End of remote output, rgox done ---")
 			if res.ConcludedAt != nil {
-				fmt.Fprintf(stdout, "Remote command execution took %.3f seconds\n", *res.ConcludedAt-res.StartedAt)
+				_, _ = fmt.Fprintf(stdout, "Remote command execution took %.3f seconds\n", *res.ConcludedAt-res.StartedAt)
 			}
 			if res.Stdout != nil {
 				tstr := ""
 				if len(res.Stdout) < res.StdoutTotal {
 					tstr = fmt.Sprintf(", %d bytes displayed", len(res.Stdout))
 				}
-				fmt.Fprintf(stdout, "Remote wrote %d bytes to stdout%s\n", res.StdoutTotal, tstr)
+				_, _ = fmt.Fprintf(stdout, "Remote wrote %d bytes to stdout%s\n", res.StdoutTotal, tstr)
 			}
 			if res.Stderr != nil {
 				tstr := ""
 				if len(res.Stderr) < res.StderrTotal {
 					tstr = fmt.Sprintf(", %d bytes displayed", len(res.Stderr))
 				}
-				fmt.Fprintf(stdout, "Remote wrote %d bytes to stderr%s\n", res.StderrTotal, tstr)
+				_, _ = fmt.Fprintf(stdout, "Remote wrote %d bytes to stderr%s\n", res.StderrTotal, tstr)
 			}
 		} else if (opts.req.StdoutLimit != nil && *opts.req.StdoutLimit != 0 && len(res.Stdout) < res.StdoutTotal) ||
 			(opts.req.StderrLimit != nil && *opts.req.StderrLimit != 0 && len(res.Stderr) < res.StderrTotal) {
-			fmt.Fprintln(stdout, "\nOutput truncated before being returned:")
+			_, _ = fmt.Fprintln(stdout, "\nOutput truncated before being returned:")
 			if len(res.Stdout) > 0 && len(res.Stdout) < res.StdoutTotal {
-				fmt.Fprintf(stdout, "  stdout truncated to %d bytes\n", len(res.Stdout))
+				_, _ = fmt.Fprintf(stdout, "  stdout truncated to %d bytes\n", len(res.Stdout))
 			}
 			if len(res.Stderr) > 0 && len(res.Stderr) < res.StderrTotal {
-				fmt.Fprintf(stdout, "  stderr truncated to %d bytes\n", len(res.Stderr))
+				_, _ = fmt.Fprintf(stdout, "  stderr truncated to %d bytes\n", len(res.Stderr))
 			}
 		}
 	} else {
-		fmt.Fprintln(stdout, errMsg(stdout, "Remote could not execute command"))
+		_, _ = fmt.Fprintln(stdout, errMsg(stdout, "Remote could not execute command"))
 		return rnsutil.ExitRNXRemoteExecFail
 	}
 

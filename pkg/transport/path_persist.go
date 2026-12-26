@@ -1,18 +1,20 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
 
 import (
+	"bufio"
+	"io"
 	"os"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/internal/storage"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/storage"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // pathRecord is a fully-decoded, transport-independent path table entry.
@@ -39,6 +41,11 @@ type pendingPathEntry struct {
 // the number of skipped entries is reported so callers/tests can assert on
 // corruption handling. A structurally invalid top-level payload (not a
 // msgpack array) is returned as an error.
+
+// maxStateFileBytes caps state files loaded from disk so a replaced or
+// oversized file cannot exhaust memory during startup.
+const maxStateFileBytes = 64 << 20
+
 func decodePathTableEntries(data []byte, now time.Time) (records []pathRecord, skipped int, err error) {
 	var entries []any
 	if err := msgpack.Unmarshal(data, &entries); err != nil {
@@ -173,6 +180,10 @@ func (t *Transport) initPathPersistence(cfg *common.ReticulumConfig) {
 	}
 	t.pathPersistDir = dir
 	t.pendingPathEntries = make([]pendingPathEntry, 0)
+	// Python starts its 12 hour persistence clock at process startup, not at
+	// the first path mutation. Doing the same avoids a full-table write a few
+	// seconds after every daemon start.
+	t.pathPersistLast.Store(time.Now().UnixNano())
 	t.loadPathTableFromDisk()
 }
 
@@ -231,7 +242,7 @@ func (t *Transport) loadPathTableFromDisk() {
 		debug.Log(debug.DebugInfo, "Skipping path table load", "error", err)
 		return
 	}
-	data, err := os.ReadFile(path) // #nosec G304 -- operator-controlled storage path
+	data, err := storage.ReadFileCapped(path, maxStateFileBytes)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			debug.Log(debug.DebugInfo, "Path table load failed, using in-memory table", "error", err)
@@ -324,8 +335,22 @@ func (t *Transport) markPathTableDirty() {
 	t.pathPersistDirty.Store(true)
 }
 
+// PersistStateForClientDetach writes dirty state without waiting for the
+// periodic persistence interval. Python performs this bounded write when the
+// last local client detaches from a shared instance. Clean state still costs
+// no disk write.
+func (t *Transport) PersistStateForClientDetach() {
+	t.savePathTable(false)
+	t.saveAnnounceRateTable()
+	identity.PersistKnownDestinationsNowIfDirty()
+}
+
 func (t *Transport) persistPathTableIfDirty() {
 	if t.pathPersistMemory.Load() || t.pathPersistDisabled.Load() || !t.pathPersistDirty.Load() {
+		return
+	}
+	last := t.pathPersistLast.Load()
+	if last != 0 && time.Since(time.Unix(0, last)) < PathPersistMinInterval {
 		return
 	}
 	t.savePathTable(false)
@@ -336,6 +361,7 @@ func (t *Transport) savePathTableSync() {
 		return
 	}
 	t.savePathTable(true)
+	t.saveAnnounceRateTable()
 }
 
 func (t *Transport) savePathTable(force bool) {
@@ -349,11 +375,23 @@ func (t *Transport) savePathTable(force bool) {
 
 	gen := t.pathPersistGen.Load()
 
+	// pathSnapshot is one flat entry per path: keeping the snapshot as a
+	// slice of values (instead of []any of []any plus byte copies) and
+	// streaming the encode keeps large-table saves from building a second
+	// full copy of the table in memory.
+	type pathSnapshot struct {
+		destHash [packet.TruncatedHashLength]byte
+		nextHop  []byte
+		ifaceKey []byte
+		lastUpd  float64
+		hops     uint8
+	}
+
 	t.mutex.RLock()
-	serialised := make([]any, 0, len(t.paths))
+	snap := make([]pathSnapshot, 0, len(t.paths))
 	now := time.Now()
 	expires := float64(now.Unix()) + 7*24*3600
-	truncLen := packet.TruncatedHashLength
+	ifaceKeys := make(map[string][]byte)
 
 	for key, path := range t.paths {
 		if path == nil || path.Interface == nil {
@@ -365,41 +403,78 @@ func (t *Transport) savePathTable(force bool) {
 			continue
 		}
 
-		destHash := append([]byte(nil), key[:truncLen]...)
-		nextHop := append([]byte(nil), path.NextHop...)
-		serialised = append(serialised, []any{
-			destHash,
-			float64(path.LastUpdated.Unix()),
-			nextHop,
-			path.HopCount,
-			expires,
-			[]any{},
-			interfacePersistKey(ifaceName),
-			[]byte{},
-		})
+		ifaceKey, ok := ifaceKeys[ifaceName]
+		if !ok {
+			ifaceKey = interfacePersistKey(ifaceName)
+			ifaceKeys[ifaceName] = ifaceKey
+		}
+		var e pathSnapshot
+		copy(e.destHash[:], key[:packet.TruncatedHashLength])
+		e.nextHop = append([]byte(nil), path.NextHop...)
+		e.ifaceKey = ifaceKey
+		e.lastUpd = float64(path.LastUpdated.Unix())
+		e.hops = path.HopCount
+		snap = append(snap, e)
 	}
 	t.mutex.RUnlock()
-
-	data, err := msgpack.Marshal(serialised)
-	if err != nil {
-		debug.Log(debug.DebugInfo, "Path table marshal failed", "error", err)
-		return
-	}
 
 	path, err := storage.DestinationTablePath(configPath(t.config))
 	if err != nil {
 		t.disablePathPersistence(err)
 		return
 	}
-	if err := storage.AtomicWriteFile(path, data, 0o600); err != nil {
+	err = storage.AtomicWriteFunc(path, 0o600, func(w io.Writer) error {
+		bufSize := 64 << 10
+		if est := len(snap) * 96; est > bufSize {
+			bufSize = min(est, 1<<20)
+		}
+		bw := bufio.NewWriterSize(w, bufSize)
+		enc := msgpack.NewEncoder(bw)
+		if err := enc.EncodeArrayLen(len(snap)); err != nil {
+			return err
+		}
+		for i := range snap {
+			e := &snap[i]
+			if err := enc.EncodeArrayLen(8); err != nil {
+				return err
+			}
+			if err := enc.EncodeBytes(e.destHash[:]); err != nil {
+				return err
+			}
+			if err := enc.EncodeFloat64(e.lastUpd); err != nil {
+				return err
+			}
+			if err := enc.EncodeBytes(e.nextHop); err != nil {
+				return err
+			}
+			if err := enc.EncodeUint8(e.hops); err != nil {
+				return err
+			}
+			if err := enc.EncodeFloat64(expires); err != nil {
+				return err
+			}
+			if err := enc.EncodeArrayLen(0); err != nil {
+				return err
+			}
+			if err := enc.EncodeBytes(e.ifaceKey); err != nil {
+				return err
+			}
+			if err := enc.EncodeBytes([]byte{}); err != nil {
+				return err
+			}
+		}
+		return bw.Flush()
+	})
+	if err != nil {
 		t.disablePathPersistence(err)
 		return
 	}
+	t.pathPersistLast.Store(time.Now().UnixNano())
 	// Only clear dirty when no mutations landed after the snapshot gen.
 	if t.pathPersistGen.Load() == gen {
 		t.pathPersistDirty.Store(false)
 	}
-	debug.Log(debug.DebugVerbose, "Saved path table to storage", "entries", len(serialised))
+	debug.Log(debug.DebugVerbose, "Saved path table to storage", "entries", len(snap))
 }
 
 func (t *Transport) disablePathPersistence(err error) {

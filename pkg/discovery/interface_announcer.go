@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package discovery
@@ -12,12 +12,13 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/sandbox"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/sandbox"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/stamps"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // JobInterval is how often the announcer scans for due interfaces.
@@ -288,9 +289,48 @@ func (a *InterfaceAnnouncer) infoForInterface(iface *common.InterfaceConfig) (*I
 		ifaceType = "KISSInterface"
 		info.Type = ifaceType
 	}
+	// RNS 1.6.0: announce quantized destination/path-request costs.
+	// Per-interface values fall back to the transport defaults.
+	dstCost := a.transport.DestinationValue()
+	prCost := a.transport.PRValue()
+	if iface.DestinationCostSet {
+		dstCost = iface.DestinationCost
+	}
+	if iface.PRCostSet {
+		prCost = iface.PRCost
+	}
+	dq := stamps.QuantizeCost(dstCost)
+	pq := stamps.QuantizeCost(prCost)
+	info.DstCost = &dq
+	info.PrCost = &pq
+
 	if iface.PublishIFAC {
-		info.IFACNetname = sanitize(iface.IFACNetname)
-		info.IFACNetkey = sanitize(iface.IFACNetkey)
+		// Publish the resolved IFAC credentials (ifac_netname/ifac_netkey
+		// fall back to network_name/passphrase like Python's synthesize).
+		// When neither is configured, warn and skip publishing instead of
+		// emitting empty IFAC fields (RNS 1.5.5).
+		ifacNetname := iface.IFACNetname
+		if ifacNetname == "" {
+			ifacNetname = iface.NetworkName
+		}
+		ifacNetkey := iface.IFACNetkey
+		if ifacNetkey == "" {
+			ifacNetkey = iface.Passphrase
+		}
+		if ifacNetname == "" && ifacNetkey == "" {
+			debug.Log(debug.DebugWarning,
+				"IFAC publishing was enabled for a discoverable interface, but neither IFAC netname nor passphrase is configured; disabling IFAC publishing",
+				"interface", iface.Name)
+		} else {
+			info.IFACNetname = sanitize(ifacNetname)
+			info.IFACNetkey = sanitize(ifacNetkey)
+		}
+	}
+	if len(iface.DiscoveryLXMFAddress) == 16 {
+		info.OperatorLXMFAddress = append([]byte(nil), iface.DiscoveryLXMFAddress...)
+	}
+	if len(iface.DiscoveryNomadNetPage) == 16 {
+		info.OperatorPageAddress = append([]byte(nil), iface.DiscoveryNomadNetPage...)
 	}
 	return info, nil
 }

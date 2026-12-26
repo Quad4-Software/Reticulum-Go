@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install go-legacy-winxp from Quad4-Software GitHub releases.
 # Usage: setup-go-legacy-winxp.sh <version>
-#   version: e.g. 1.26.6 (no "v" or "go-legacy-winxp-" prefix)
+#   version: e.g. 1.27.4 (no "v" or "go-legacy-winxp-" prefix)
 set -eu
 
 . "$(dirname "$0")/priv.sh"
@@ -21,8 +21,8 @@ TARBALL="go-legacy-winxp-${VER}.linux_${ARCH}.tar.gz"
 URL="${BASE}/${TARBALL}"
 
 case "$ARCH" in
-    amd64) EXPECTED_SHA256="19787633c02d7c6c927fd500a548d6593447d8966133995a0055e0df00a75098" ;;
-    arm64) EXPECTED_SHA256="196c28270281acb4d30e3e39f3c521a31cec2e644d1be42e5578ff3b25a81a01" ;;
+    amd64) EXPECTED_SHA256="1fd5db067ed90bfcabeaf7d23c2bde1f04f979dfc558f55a1eea6430dac21d86" ;;
+    arm64) EXPECTED_SHA256="89abc8566dd69be514f36f986b4f343cecf1623de155494dfdb3454604c7274b" ;;
 esac
 
 curl -fsSL "$URL" -o /tmp/go-legacy-winxp.tar.gz
@@ -41,9 +41,6 @@ export GOROOT="$INSTALL_ROOT"
 export PATH="${INSTALL_ROOT}/bin:$PATH"
 if [ -n "${GITHUB_PATH:-}" ]; then
 	echo "${INSTALL_ROOT}/bin" >> "$GITHUB_PATH"
-fi
-if [ -n "${GITEA_PATH:-}" ]; then
-	echo "${INSTALL_ROOT}/bin" >> "$GITEA_PATH"
 fi
 
 go version

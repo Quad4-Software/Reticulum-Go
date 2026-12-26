@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package destination
@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/pbt/pkg/pbt"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/libraries/pbt/pkg/pbt"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 // FuzzParseName ensures ParseName never panics and rejects empty names.

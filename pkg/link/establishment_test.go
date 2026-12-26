@@ -1,19 +1,26 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
+
+func TestEstablishmentTimeoutPerHopMatchesRNS(t *testing.T) {
+	if EstablishmentTimeoutPerHop != 6 {
+		t.Fatalf("EstablishmentTimeoutPerHop=%v, RNS 1.4.2 uses 6", EstablishmentTimeoutPerHop)
+	}
+}
 
 func TestEphemeralKeyGeneration(t *testing.T) {
 	link := &Link{}
@@ -66,7 +73,7 @@ func TestLinkIDGeneration(t *testing.T) {
 		t.Fatalf("Failed to create responder identity: %v", err)
 	}
 
-	cfg := &common.ReticulumConfig{}
+	cfg := unstampedLinkConfig()
 	transportInstance := transport.NewTransport(cfg)
 
 	dest, err := destination.New(responderIdent, destination.In, destination.Single, "test", transportInstance, "link")
@@ -114,8 +121,17 @@ func TestLinkIDGeneration(t *testing.T) {
 	if len(linkID) != 16 {
 		t.Errorf("Expected link ID length 16, got %d", len(linkID))
 	}
-
-	t.Logf("Generated link ID: %x", linkID)
+	// Python RNS.Link.link_id_from_lr_packet: truncated hash of the
+	// hashable part minus any data beyond the ephemeral public keys.
+	excess := len(pkt.Data) - ECPubSize
+	hashable := append([]byte{pkt.Raw[0] & 0x0F}, pkt.Raw[2:]...)
+	if excess > 0 {
+		hashable = hashable[:len(hashable)-excess]
+	}
+	want := identity.TruncatedHash(hashable)
+	if !bytes.Equal(linkID, want) {
+		t.Errorf("linkID %x does not match link request hash %x", linkID, want)
+	}
 }
 
 func TestHandshake(t *testing.T) {
@@ -170,7 +186,7 @@ func TestLinkEstablishment(t *testing.T) {
 		t.Fatalf("Failed to create responder identity: %v", err)
 	}
 
-	cfg := &common.ReticulumConfig{}
+	cfg := unstampedLinkConfig()
 	transportInstance := transport.NewTransport(cfg)
 
 	dest, err := destination.New(responderIdent, destination.In, destination.Single, "test", transportInstance, "link")
@@ -255,6 +271,23 @@ func TestLinkEstablishment(t *testing.T) {
 	if string(responderLink.linkID) != string(initiatorLink.linkID) {
 		t.Error("Link IDs do not match between initiator and responder")
 	}
+	if linkID := linkIDFromPacket(linkRequestPkt); string(linkID) != string(responderLink.linkID) {
+		t.Error("linkID does not match the request packet derivation")
+	}
+
+	// Independently re-derive the shared secret from the initiator side:
+	// ECDH(initiator private, responder public) must equal the responder's
+	// derived sharedKey, proving the handshake math not just field copying.
+	if responderLink.sharedKey == nil || responderLink.pub == nil || initiatorLink.prv == nil {
+		t.Fatal("missing key material for independent ECDH check")
+	}
+	wantShared, err := cryptography.DeriveSharedSecret(initiatorLink.prv.Bytes(), responderLink.pub)
+	if err != nil {
+		t.Fatalf("initiator ECDH: %v", err)
+	}
+	if !bytes.Equal(wantShared, responderLink.sharedKey.Bytes()) {
+		t.Error("responder sharedKey does not match initiator-derived ECDH secret")
+	}
 
 	t.Logf("Responder handshake successful, shared_key_len=%d", bufLen(responderLink.sharedKey))
 }
@@ -265,7 +298,7 @@ func TestLinkProofValidation(t *testing.T) {
 		t.Fatalf("Failed to create responder identity: %v", err)
 	}
 
-	cfg := &common.ReticulumConfig{}
+	cfg := unstampedLinkConfig()
 	transportInstance := transport.NewTransport(cfg)
 
 	dest, err := destination.New(responderIdent, destination.In, destination.Single, "test", transportInstance, "link")
@@ -395,7 +428,7 @@ func TestIncomingLinkCountLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("identity: %v", err)
 	}
-	tr := transport.NewTransport(&common.ReticulumConfig{})
+	tr := transport.NewTransport(unstampedLinkConfig())
 	t.Cleanup(func() { _ = tr.Close() })
 	dest, err := destination.New(responderIdent, destination.In, destination.Single, "test", tr, "link")
 	if err != nil {

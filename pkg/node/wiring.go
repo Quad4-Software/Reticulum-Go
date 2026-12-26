@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package node
@@ -7,18 +7,17 @@ import (
 	"fmt"
 	"time"
 
-	"quad4/reticulum-go/pkg/buffer"
-	"quad4/reticulum-go/pkg/channel"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/buffer"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/channel"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func (n *Node) handleInterface(iface common.NetworkInterface) {
 	debug.Log(debug.DebugInfo, "Setting up interface", "name", iface.GetName())
 	ch := channel.NewChannel(&transportWrapper{n.transport})
-	n.channels[iface.GetName()] = ch
 	rw := buffer.CreateBidirectionalBuffer(
 		1,
 		2,
@@ -31,12 +30,17 @@ func (n *Node) handleInterface(iface common.NetworkInterface) {
 			}
 		},
 	)
+	n.wiringMu.Lock()
+	n.channels[iface.GetName()] = ch
 	n.buffers[iface.GetName()] = &buffer.Buffer{ReadWriter: rw}
+	n.wiringMu.Unlock()
 }
 
 func (n *Node) unregisterInterfaceBuffers(name string) {
+	n.wiringMu.Lock()
 	delete(n.channels, name)
 	delete(n.buffers, name)
+	n.wiringMu.Unlock()
 }
 
 type transportWrapper struct {
@@ -54,7 +58,7 @@ func (tw *transportWrapper) Send(data []byte) any {
 		Data:       data,
 		HeaderType: packet.HeaderType1,
 	}
-	if err := tw.Transport.SendPacket(p); err != nil {
+	if err := tw.SendPacket(p); err != nil {
 		return nil
 	}
 	return p
@@ -62,7 +66,7 @@ func (tw *transportWrapper) Send(data []byte) any {
 
 func (tw *transportWrapper) Resend(p any) error {
 	if pkt, ok := p.(*packet.Packet); ok {
-		return tw.Transport.SendPacket(pkt)
+		return tw.SendPacket(pkt)
 	}
 	return fmt.Errorf("invalid packet type")
 }

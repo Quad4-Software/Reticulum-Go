@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestAppendFrameKISSMatchesPythonShape(t *testing.T) {
@@ -160,4 +160,28 @@ func FuzzKISSStreamDecoderRoundTrip(f *testing.F) {
 			t.Fatalf("roundtrip mismatch got=%x want=%x", got, payload)
 		}
 	})
+}
+
+func TestKISSStreamDecoderDropsOversizeFrame(t *testing.T) {
+	var got []byte
+	calls := 0
+	d := newKISSStreamDecoder(8, func(p []byte) {
+		calls++
+		got = append([]byte(nil), p...)
+	})
+	frame := []byte{KISSFend, KISSCmdData}
+	for i := range 16 {
+		frame = append(frame, byte(i))
+	}
+	frame = append(frame, KISSFend)
+	d.feed(frame)
+	if calls != 0 || got != nil {
+		t.Fatalf("oversize KISS frame must be dropped, calls=%d got=%x", calls, got)
+	}
+
+	ok := []byte{KISSFend, KISSCmdData, 0x01, 0x02, KISSFend}
+	d.feed(ok)
+	if calls != 1 || !bytes.Equal(got, []byte{0x01, 0x02}) {
+		t.Fatalf("after drop, next frame should decode got=%x calls=%d", got, calls)
+	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -185,10 +185,11 @@ func modem73OFDMPhy(modulation, codeRate string, frameSize int) Modem73PhyResult
 
 	if rate >= 5 {
 		var pl, du int
-		if frameSize == 0 {
+		switch frameSize {
+		case 0:
 			pl = modem73OFDMRepPayloadShort[mod]
 			du = modem73OFDMRepDurationShortMs[mod]
-		} else if frameSize == 1 {
+		case 1:
 			pl = modem73OFDMRepPayloadNormal[mod]
 			du = modem73OFDMRepDurationNormalMs[mod]
 		}

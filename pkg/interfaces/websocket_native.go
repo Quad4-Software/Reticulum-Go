@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 //go:build !js && !tinygo
 
@@ -23,8 +23,8 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -142,7 +142,8 @@ func (wsi *WebSocketInterface) Start() error {
 	var conn net.Conn
 	var host string
 
-	if u.Scheme == "wss" {
+	switch u.Scheme {
+	case "wss":
 		host = u.Host
 		if !strings.Contains(host, ":") {
 			host += fmt.Sprintf(":%d", WSHTTPSPort)
@@ -162,7 +163,7 @@ func (wsi *WebSocketInterface) Start() error {
 			return fmt.Errorf("TLS handshake failed: %w", err)
 		}
 		conn = tlsConn
-	} else if u.Scheme == "ws" {
+	case "ws":
 		host = u.Host
 		if !strings.Contains(host, ":") {
 			host += fmt.Sprintf(":%d", WSHTTPPort)
@@ -174,10 +175,14 @@ func (wsi *WebSocketInterface) Start() error {
 			return fmt.Errorf("failed to connect: %w", err)
 		}
 		conn = tcpConn
-	} else {
+	default:
 		debug.Log(debug.DebugError, "Unsupported WebSocket scheme", "name", wsi.Name, "scheme", u.Scheme)
 		return fmt.Errorf("unsupported scheme: %s (use ws:// or wss://)", u.Scheme)
 	}
+
+	// One deadline covers the whole TLS+HTTP upgrade exchange. A stalled
+	// peer must not park the dial goroutine forever.
+	_ = conn.SetDeadline(time.Now().Add(WSConnectTimeout))
 
 	key, err := generateWebSocketKey()
 	if err != nil {
@@ -211,12 +216,15 @@ func (wsi *WebSocketInterface) Start() error {
 		return fmt.Errorf("failed to send handshake: %w", err)
 	}
 
-	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	// Keep the buffered reader for the post-upgrade stream too: it may hold
+	// bytes that arrived with the 101 response, which a fresh reader drops.
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("failed to read handshake response: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		_ = conn.Close()
@@ -236,9 +244,12 @@ func (wsi *WebSocketInterface) Start() error {
 		return fmt.Errorf("invalid accept key")
 	}
 
+	// Upgrade succeeded. Clear the handshake deadline for long-lived reads.
+	_ = conn.SetDeadline(time.Time{})
+
 	wsi.Mutex.Lock()
 	wsi.conn = conn
-	wsi.reader = bufio.NewReader(conn)
+	wsi.reader = br
 	wsi.connected = true
 	wsi.Online = true
 
@@ -318,23 +329,28 @@ func (wsi *WebSocketInterface) readLoop() {
 
 			debug.Log(debug.DebugInfo, "WebSocket closed", "name", wsi.Name, "error", err)
 
-			time.Sleep(WSReconnectDelay)
-
-			wsi.Mutex.RLock()
-			stillEnabled := wsi.Enabled && !wsi.Detached
-			wsi.Mutex.RUnlock()
-
-			if stillEnabled {
-				go wsi.Start()
+			// A single re-Start that fails leaves the interface dead;
+			// loop with a done-aware sleep until the dial lands or Stop
+			// lands.
+			for {
+				select {
+				case <-time.After(WSReconnectDelay):
+				case <-done:
+					return
+				}
+				wsi.Mutex.RLock()
+				stillEnabled := wsi.Enabled && !wsi.Detached
+				wsi.Mutex.RUnlock()
+				if !stillEnabled {
+					return
+				}
+				if err := wsi.Start(); err == nil {
+					return
+				}
 			}
-			return
 		}
 
 		if len(data) > 0 {
-			wsi.Mutex.Lock()
-			wsi.RxBytes += uint64(len(data))
-			wsi.Mutex.Unlock()
-
 			wsi.ProcessIncoming(data)
 		}
 	}
@@ -347,10 +363,18 @@ func (wsi *WebSocketInterface) readFrameBounded() ([]byte, error) {
 	if limit <= 0 {
 		limit = WSMTU
 	}
-	return wsi.readFrameWithRemaining(limit)
+	return wsi.readFrameWithRemaining(limit, 0)
 }
 
-func (wsi *WebSocketInterface) readFrameWithRemaining(remaining int) ([]byte, error) {
+// wsMaxFragments bounds continuation frames per message. Zero-length
+// continuations cost no payload budget, so without a count cap an endless
+// fragment stream recurses until the goroutine stack blows out.
+const wsMaxFragments = 64
+
+func (wsi *WebSocketInterface) readFrameWithRemaining(remaining int, depth int) ([]byte, error) {
+	if depth > wsMaxFragments {
+		return nil, fmt.Errorf("websocket message exceeds %d fragments", wsMaxFragments)
+	}
 	wsi.Mutex.RLock()
 	reader := wsi.reader
 	wsi.Mutex.RUnlock()
@@ -385,13 +409,14 @@ func (wsi *WebSocketInterface) readFrameWithRemaining(remaining int) ([]byte, er
 		return nil, fmt.Errorf("unsupported opcode: %d", opcode)
 	}
 
-	if payloadLen == WSPayloadLen16Bit {
+	switch payloadLen {
+	case WSPayloadLen16Bit:
 		lenBytes := make([]byte, 2)
 		if _, err := io.ReadFull(reader, lenBytes); err != nil {
 			return nil, err
 		}
 		payloadLen = int(binary.BigEndian.Uint16(lenBytes))
-	} else if payloadLen == WSPayloadLen64Bit {
+	case WSPayloadLen64Bit:
 		lenBytes := make([]byte, 8)
 		if _, err := io.ReadFull(reader, lenBytes); err != nil {
 			return nil, err
@@ -426,7 +451,7 @@ func (wsi *WebSocketInterface) readFrameWithRemaining(remaining int) ([]byte, er
 	}
 
 	if !fin {
-		nextFrame, err := wsi.readFrameWithRemaining(remaining - payloadLen)
+		nextFrame, err := wsi.readFrameWithRemaining(remaining-payloadLen, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -514,13 +539,14 @@ func (wsi *WebSocketInterface) sendCloseFrameLocked() {
 }
 
 func (wsi *WebSocketInterface) handlePingFrame(reader *bufio.Reader, payloadLen int, masked bool) ([]byte, error) {
-	if payloadLen == WSPayloadLen16Bit {
+	switch payloadLen {
+	case WSPayloadLen16Bit:
 		lenBytes := make([]byte, 2)
 		if _, err := io.ReadFull(reader, lenBytes); err != nil {
 			return nil, err
 		}
 		payloadLen = int(binary.BigEndian.Uint16(lenBytes))
-	} else if payloadLen == WSPayloadLen64Bit {
+	case WSPayloadLen64Bit:
 		lenBytes := make([]byte, 8)
 		if _, err := io.ReadFull(reader, lenBytes); err != nil {
 			return nil, err
@@ -561,13 +587,14 @@ func (wsi *WebSocketInterface) handlePingFrame(reader *bufio.Reader, payloadLen 
 }
 
 func (wsi *WebSocketInterface) handlePongFrame(reader *bufio.Reader, payloadLen int, masked bool) ([]byte, error) {
-	if payloadLen == WSPayloadLen16Bit {
+	switch payloadLen {
+	case WSPayloadLen16Bit:
 		lenBytes := make([]byte, 2)
 		if _, err := io.ReadFull(reader, lenBytes); err != nil {
 			return nil, err
 		}
 		payloadLen = int(binary.BigEndian.Uint16(lenBytes))
-	} else if payloadLen == WSPayloadLen64Bit {
+	case WSPayloadLen64Bit:
 		lenBytes := make([]byte, 8)
 		if _, err := io.ReadFull(reader, lenBytes); err != nil {
 			return nil, err

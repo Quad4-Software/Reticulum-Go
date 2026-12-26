@@ -1,7 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
+
+import "bytes"
 
 // hdlcStreamDecoder incrementally parses HDLC-framed packets from a byte stream.
 // Payload bytes are unescaped during assembly. onFrame receives a view of the
@@ -12,6 +14,7 @@ type hdlcStreamDecoder struct {
 	minPayload int
 	inFrame    bool
 	escape     bool
+	overflowed bool
 	toggle     bool
 	data       []byte
 	maxFrame   int
@@ -50,13 +53,65 @@ func newHDLCStreamDecoderOpts(mtu int, toggle bool, minPayload int, onFrame func
 func (d *hdlcStreamDecoder) reset() {
 	d.inFrame = false
 	d.escape = false
+	d.overflowed = false
 	d.data = d.data[:0]
 }
 
 func (d *hdlcStreamDecoder) feed(buf []byte) {
-	for _, b := range buf {
-		d.feedByte(b)
+	for len(buf) > 0 {
+		if d.escape {
+			d.feedByte(buf[0])
+			buf = buf[1:]
+			continue
+		}
+		if !d.inFrame {
+			i := bytes.IndexByte(buf, HDLCFlag)
+			if i < 0 {
+				return
+			}
+			d.feedByte(buf[i])
+			buf = buf[i+1:]
+			continue
+		}
+		iFlag := bytes.IndexByte(buf, HDLCFlag)
+		iEsc := bytes.IndexByte(buf, HDLCEsc)
+		next := len(buf)
+		if iFlag >= 0 && iFlag < next {
+			next = iFlag
+		}
+		if iEsc >= 0 && iEsc < next {
+			next = iEsc
+		}
+		if next > 0 {
+			d.appendRun(buf[:next])
+			buf = buf[next:]
+			continue
+		}
+		d.feedByte(buf[0])
+		buf = buf[1:]
 	}
+}
+
+// appendRun bulk-appends a run of unescaped frame bytes with the same
+// bound check feedByte applies per byte.
+func (d *hdlcStreamDecoder) appendRun(run []byte) {
+	limit := d.maxFrame
+	if d.mtu > 0 && d.mtu < limit {
+		limit = d.mtu
+	}
+	if d.overflowed {
+		return
+	}
+	if len(d.data)+len(run) > limit {
+		// Oversized frame: discard buffered bytes but stay in-frame so the
+		// closing flag still terminates this frame. Clearing inFrame here
+		// would flip the toggle phase and desync every following frame.
+		d.data = d.data[:0]
+		d.overflowed = true
+		d.escape = false
+		return
+	}
+	d.data = append(d.data, run...)
 }
 
 // dropPartial clears an incomplete frame. Used when a serial inter-byte idle
@@ -75,8 +130,8 @@ func (d *hdlcStreamDecoder) dropPartial() bool {
 
 func (d *hdlcStreamDecoder) feedByte(b byte) {
 	if b == HDLCFlag {
-		if d.inFrame && len(d.data) > 0 {
-			// maxFrame allows escaped assembly headroom; delivered payload
+		if !d.overflowed && d.inFrame && len(d.data) > 0 {
+			// maxFrame allows escaped assembly headroom. Delivered payload
 			// must still fit the interface MTU (matching KISS). TCP/Backbone
 			// also reject frames at or below HEADER_MINSIZE (RNS 1.3.9).
 			ok := d.onFrame != nil && (d.mtu <= 0 || len(d.data) <= d.mtu)
@@ -88,15 +143,16 @@ func (d *hdlcStreamDecoder) feedByte(b byte) {
 			}
 		}
 		d.data = d.data[:0]
-		if d.toggle {
-			d.inFrame = !d.inFrame
-		} else {
-			d.inFrame = true
-		}
+		d.overflowed = false
+		// A flag both terminates the current frame and opens the next one
+		// (RFC 1662: a single flag serves both roles between back-to-back
+		// frames). Reopening unconditionally keeps the assembler in sync
+		// even after an oversized frame was discarded.
+		d.inFrame = true
 		d.escape = false
 		return
 	}
-	if !d.inFrame {
+	if d.overflowed || !d.inFrame {
 		return
 	}
 	if b == HDLCEsc {
@@ -113,7 +169,7 @@ func (d *hdlcStreamDecoder) feedByte(b byte) {
 	}
 	if len(d.data) >= limit {
 		d.data = d.data[:0]
-		d.inFrame = false
+		d.overflowed = true
 		d.escape = false
 		return
 	}

@@ -1,13 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-//go:build !tinygo
+//go:build !rns_slim && !tinygo
 
 package interfaces
 
-import (
-	"quad4/reticulum-go/pkg/common"
-)
+import "git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 
 func applyI2PParentConfig(parent *I2PInterface, cfg *common.InterfaceConfig) {
 	if cfg == nil {

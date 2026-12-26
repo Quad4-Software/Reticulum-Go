@@ -1,15 +1,17 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cryptography
 
 import (
 	"bytes"
+	"errors"
 	"math/rand"
 	"strconv"
+	"sync"
 	"testing"
 
-	"quad4/pbt/pkg/pbt"
+	"git.quad4.io/libraries/pbt/pkg/pbt"
 )
 
 func TestDeriveKey(t *testing.T) {
@@ -24,7 +26,7 @@ func TestDeriveKey(t *testing.T) {
 	}
 
 	if len(key1) != length {
-		t.Errorf("DeriveKey returned key of length %d; want %d", len(key1), length)
+		t.Errorf("DeriveKey returned key of length %d. Want %d", len(key1), length)
 	}
 
 	// Derive another key with the same parameters, should be identical
@@ -73,7 +75,26 @@ func TestDeriveKey(t *testing.T) {
 		t.Fatalf("DeriveKey with different length failed: %v", err)
 	}
 	if len(key6) != differentLength {
-		t.Errorf("DeriveKey returned key of length %d; want %d", len(key6), differentLength)
+		t.Errorf("DeriveKey returned key of length %d. Want %d", len(key6), differentLength)
+	}
+}
+
+func TestDeriveKeyIntoMatchesDeriveKey(t *testing.T) {
+	secret := []byte("test-secret")
+	salt := []byte("test-salt")
+	info := []byte("test-info")
+	for _, length := range []int{1, 32, 64, 475, 1024, 4096} {
+		want, err := DeriveKey(secret, salt, info, length)
+		if err != nil {
+			t.Fatalf("DeriveKey(%d): %v", length, err)
+		}
+		got := make([]byte, length)
+		if err := DeriveKeyInto(got, secret, salt, info); err != nil {
+			t.Fatalf("DeriveKeyInto(%d): %v", length, err)
+		}
+		if !bytes.Equal(want, got) {
+			t.Fatalf("DeriveKeyInto(%d) mismatch", length)
+		}
 	}
 }
 
@@ -199,5 +220,59 @@ func TestDeriveKeyAllocBudget(t *testing.T) {
 	// Extract HMAC + expand HMAC + PRK + output + a few small temps.
 	if allocs > 25 {
 		t.Fatalf("DeriveKey(1024) allocs=%.1f want <= 25", allocs)
+	}
+}
+
+// TestDeriveKeyIntoConcurrent exercises the pooled hkdfState under
+// concurrent use; run with -race it catches unsafe sharing.
+func TestDeriveKeyIntoConcurrent(t *testing.T) {
+	const workers = 16
+	const iters = 200
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for w := range workers {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			secret := []byte{byte(w), 1, 2, 3}
+			salt := []byte{byte(w * 7)}
+			want, err := DeriveKey(secret, salt, nil, 64)
+			if err != nil {
+				errs <- err
+				return
+			}
+			dst := make([]byte, 64)
+			for i := 0; i < iters; i++ {
+				if err := DeriveKeyInto(dst, secret, salt, nil); err != nil {
+					errs <- err
+					return
+				}
+				for j := range dst {
+					if dst[j] != want[j] {
+						errs <- errors.New("mismatch")
+						return
+					}
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkDeriveKeyInto(b *testing.B) {
+	secret := []byte("benchmark-secret-material")
+	salt := []byte("benchmark-salt")
+	info := []byte("benchmark-info")
+	dst := make([]byte, 256)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := DeriveKeyInto(dst, secret, salt, info); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

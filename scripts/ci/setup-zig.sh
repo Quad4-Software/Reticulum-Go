@@ -1,14 +1,14 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-Reticulum
 # Copyright (c) 2024-2026 Quad4.io
 #
 # Install a pinned Zig release for CI. Usage:
 #   sh scripts/ci/setup-zig.sh [version] [install_dir]
-# Example version: 0.16.0
+# Example version: 0.17.1
 
 set -eu
 
-VERSION="${1:-${CI_ZIG_VERSION:-0.16.0}}"
+VERSION="${1:-${CI_ZIG_VERSION:-0.17.1}}"
 INSTALL_DIR="${2:-${ZIG_INSTALL_DIR:-$HOME/.local/zig}}"
 ARCH="$(uname -m)"
 
@@ -66,4 +66,9 @@ if [ -n "${GITHUB_PATH:-}" ]; then
 fi
 
 export PATH="$BIN_DIR:$INSTALL_DIR:$PATH"
-zig version
+GOT="$(zig version 2>&1 | head -n1)"
+echo "$GOT"
+case "$GOT" in
+	*"$VERSION"*) ;;
+	*) echo "error: resolved Zig does not match pinned ${VERSION} (got: $GOT)" >&2; exit 1 ;;
+esac

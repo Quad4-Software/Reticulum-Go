@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -6,17 +6,16 @@ package link
 import (
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func FuzzLinkHandleData(f *testing.F) {
-	cfg := &common.ReticulumConfig{}
+	cfg := unstampedLinkConfig()
 	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	id, err := identity.New()
 	if err != nil {
 		f.Fatal(err)
@@ -66,9 +65,9 @@ func FuzzLinkHandleData(f *testing.F) {
 
 // FuzzLinkHandleInbound drives HandleInbound across status and context noise.
 func FuzzLinkHandleInbound(f *testing.F) {
-	cfg := &common.ReticulumConfig{}
+	cfg := unstampedLinkConfig()
 	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	id, err := identity.New()
 	if err != nil {
 		f.Fatal(err)

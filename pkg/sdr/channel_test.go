@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package sdr
@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-func TestFreeSpacePathLossExploratory(t *testing.T) {
-	// 100 m at 433 MHz: FSPL ≈ 20*log10(100)+20*log10(433e6)+20*log10(4π/c)
+func TestFreeSpacePathLoss(t *testing.T) {
+	// 100 m at 433 MHz: FSPL ~ 20*log10(100)+20*log10(433e6)+20*log10(4pi/c)
 	got := FreeSpacePathLossDB(100, 433e6)
 	want := 20*math.Log10(100) + 20*math.Log10(433e6) + 20*math.Log10(4*math.Pi/speedOfLight)
 	if math.Abs(got-want) > 1e-9 {
@@ -28,7 +28,7 @@ func TestFreeSpacePathLossExploratory(t *testing.T) {
 	}
 }
 
-func TestAWGNMeasuredSNRExploratory(t *testing.T) {
+func TestAWGNMeasuredSNR(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	modem := NewBurstModem()
 	clean, err := modem.Encode(bytes.Repeat([]byte{0xA5}, 64))

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestNewAutoInterface(t *testing.T) {
@@ -28,31 +28,31 @@ func TestNewAutoInterface(t *testing.T) {
 		}
 
 		if ai.GetName() != "autoDefault" {
-			t.Errorf("GetName() = %s; want autoDefault", ai.GetName())
+			t.Errorf("GetName() = %s. Want autoDefault", ai.GetName())
 		}
 		if ai.GetType() != common.IFTypeAuto {
-			t.Errorf("GetType() = %v; want %v", ai.GetType(), common.IFTypeAuto)
+			t.Errorf("GetType() = %v. Want %v", ai.GetType(), common.IFTypeAuto)
 		}
 		if ai.discoveryPort != DefaultDiscoveryPort {
-			t.Errorf("discoveryPort = %d; want %d", ai.discoveryPort, DefaultDiscoveryPort)
+			t.Errorf("discoveryPort = %d. Want %d", ai.discoveryPort, DefaultDiscoveryPort)
 		}
 		if ai.dataPort != DefaultDataPort {
-			t.Errorf("dataPort = %d; want %d", ai.dataPort, DefaultDataPort)
+			t.Errorf("dataPort = %d. Want %d", ai.dataPort, DefaultDataPort)
 		}
 		if string(ai.groupID) != "reticulum" {
-			t.Errorf("groupID = %s; want reticulum", string(ai.groupID))
+			t.Errorf("groupID = %s. Want reticulum", string(ai.groupID))
 		}
 		if ai.discoveryScope != ScopeLink {
-			t.Errorf("discoveryScope = %s; want %s", ai.discoveryScope, ScopeLink)
+			t.Errorf("discoveryScope = %s. Want %s", ai.discoveryScope, ScopeLink)
 		}
 		if len(ai.peers) != 0 {
 			t.Errorf("peers map not empty initially")
 		}
 		if ai.unicastDiscoveryPort != DefaultDiscoveryPort+1 {
-			t.Errorf("unicastDiscoveryPort = %d; want %d", ai.unicastDiscoveryPort, DefaultDiscoveryPort+1)
+			t.Errorf("unicastDiscoveryPort = %d. Want %d", ai.unicastDiscoveryPort, DefaultDiscoveryPort+1)
 		}
 		if ai.reversePeeringInterval != time.Duration(float64(AnnounceInterval)*3.25) {
-			t.Errorf("reversePeeringInterval = %v; want %v", ai.reversePeeringInterval, time.Duration(float64(AnnounceInterval)*3.25))
+			t.Errorf("reversePeeringInterval = %v. Want %v", ai.reversePeeringInterval, time.Duration(float64(AnnounceInterval)*3.25))
 		}
 	})
 
@@ -72,13 +72,13 @@ func TestNewAutoInterface(t *testing.T) {
 		}
 
 		if ai.discoveryPort != 12345 {
-			t.Errorf("discoveryPort = %d; want 12345", ai.discoveryPort)
+			t.Errorf("discoveryPort = %d. Want 12345", ai.discoveryPort)
 		}
 		if ai.dataPort != 54321 {
-			t.Errorf("dataPort = %d; want 54321", ai.dataPort)
+			t.Errorf("dataPort = %d. Want 54321", ai.dataPort)
 		}
 		if string(ai.groupID) != "customGroup" {
-			t.Errorf("groupID = %s; want customGroup", string(ai.groupID))
+			t.Errorf("groupID = %s. Want customGroup", string(ai.groupID))
 		}
 	})
 
@@ -93,10 +93,10 @@ func TestNewAutoInterface(t *testing.T) {
 			t.Fatalf("NewAutoInterface failed: %v", err)
 		}
 		if !slices.Equal(ai.allowedInterfaces, []string{"eth0", "eth1"}) {
-			t.Errorf("allowedInterfaces = %v; want [eth0 eth1]", ai.allowedInterfaces)
+			t.Errorf("allowedInterfaces = %v. Want [eth0 eth1]", ai.allowedInterfaces)
 		}
 		if !slices.Equal(ai.ignoredInterfaces, []string{"wlan0"}) {
-			t.Errorf("ignoredInterfaces = %v; want [wlan0]", ai.ignoredInterfaces)
+			t.Errorf("ignoredInterfaces = %v. Want [wlan0]", ai.ignoredInterfaces)
 		}
 	})
 }
@@ -109,7 +109,7 @@ func TestAutoInterfacePeerCount(t *testing.T) {
 	}
 
 	if ai.PeerCount() != 0 {
-		t.Errorf("PeerCount() = %d; want 0", ai.PeerCount())
+		t.Errorf("PeerCount() = %d. Want 0", ai.PeerCount())
 	}
 
 	ai.Mutex.Lock()
@@ -126,7 +126,7 @@ func TestAutoInterfacePeerCount(t *testing.T) {
 	ai.Mutex.Unlock()
 
 	if ai.PeerCount() != 2 {
-		t.Errorf("PeerCount() = %d; want 2", ai.PeerCount())
+		t.Errorf("PeerCount() = %d. Want 2", ai.PeerCount())
 	}
 }
 
@@ -183,8 +183,12 @@ func (m *mockAutoInterface) mockHandlePeerAnnounce(addr *net.UDPAddr, ifaceName 
 }
 
 func TestAutoInterfacePeerManagement(t *testing.T) {
-	// Use a shorter timeout for testing
-	testTimeout := 100 * time.Millisecond
+	// Peer TTL must stay well above the subtests' 10ms settle sleeps: with a
+	// 100ms TTL a stalled CI runner (seen on windows-latest) lets the reaper
+	// delete a peer between announce and assert. The reap tick stays short so
+	// PeerTimeout still drains quickly.
+	const reapInterval = 100 * time.Millisecond
+	const peerTTL = 1 * time.Second
 
 	config := &common.InterfaceConfig{Enabled: true}
 	ai, err := newMockAutoInterface("autoPeerTest", config)
@@ -192,35 +196,24 @@ func TestAutoInterfacePeerManagement(t *testing.T) {
 		t.Fatalf("Failed to create mock interface: %v", err)
 	}
 
-	// Create a done channel to signal goroutine cleanup
-	done := make(chan struct{})
-
-	// Start peer management with done channel
-	go func() {
-		ticker := time.NewTicker(testTimeout)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ticker.C:
-				ai.Mutex.Lock()
-				now := time.Now()
-				for addr, peer := range ai.peers {
-					if now.Sub(peer.lastHeard) > testTimeout {
-						delete(ai.peers, addr)
-					}
-				}
-				ai.Mutex.Unlock()
-			case <-done:
-				return
+	reapPeers := func() {
+		ai.Mutex.Lock()
+		now := time.Now()
+		for addr, peer := range ai.peers {
+			if now.Sub(peer.lastHeard) > peerTTL {
+				delete(ai.peers, addr)
 			}
 		}
-	}()
+		ai.Mutex.Unlock()
+	}
+
+	// The reaper only runs inside the PeerTimeout subtest. Driving it for the
+	// whole test lets a stalled CI runner reap a peer between announce and
+	// assert, which is exactly the flake this test kept tripping on.
 
 	// Ensure cleanup
 	defer func() {
-		close(done)
-		ai.Stop()
+		_ = ai.Stop()
 	}()
 
 	// Simulate receiving peer announces
@@ -260,7 +253,7 @@ func TestAutoInterfacePeerManagement(t *testing.T) {
 			t.Fatalf("Peer %s not found in map", peer1AddrStr)
 		}
 		if ifaceName != "eth0" {
-			t.Errorf("Peer %s interface name = %s; want eth0", peer1AddrStr, ifaceName)
+			t.Errorf("Peer %s interface name = %s. Want eth0", peer1AddrStr, ifaceName)
 		}
 	})
 
@@ -315,6 +308,14 @@ func TestAutoInterfacePeerManagement(t *testing.T) {
 			t.Fatalf("Peer %s not found before timestamp update", peer1AddrStr)
 		}
 
+		// The announce stamps lastHeard with time.Now(). On coarse clocks
+		// (windows CI granularity can exceed 10ms) that can equal the
+		// previously recorded instant, so wait for the clock to move past it
+		// before re-announcing or the After check is a coin toss.
+		for !time.Now().After(initialTime) {
+			time.Sleep(time.Millisecond)
+		}
+
 		ai.Mutex.Lock()
 		ai.mockHandlePeerAnnounce(peer1Addr, "eth0")
 		ai.Mutex.Unlock()
@@ -340,16 +341,23 @@ func TestAutoInterfacePeerManagement(t *testing.T) {
 	})
 
 	t.Run("PeerTimeout", func(t *testing.T) {
-		// Wait for peer timeout
-		time.Sleep(testTimeout * 2)
-
+		// Poll for the reaper to drain both peers instead of assuming two
+		// ticks is enough. A delayed tick must not flake the assert.
+		deadline := time.Now().Add(peerTTL + 3*reapInterval + 2*time.Second)
+		for time.Now().Before(deadline) {
+			reapPeers()
+			ai.Mutex.RLock()
+			count := len(ai.peers)
+			ai.Mutex.RUnlock()
+			if count == 0 {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 		ai.Mutex.RLock()
 		count := len(ai.peers)
 		ai.Mutex.RUnlock()
-
-		if count != 0 {
-			t.Errorf("Expected all peers to timeout, got %d peers", count)
-		}
+		t.Errorf("Expected all peers to timeout, got %d peers", count)
 	})
 }
 
@@ -484,9 +492,9 @@ func setupRegressionVeth(t *testing.T, base string) (string, func()) {
 	if err != nil {
 		t.Skipf("veth not available: %v\n%s", err, out)
 	}
-	exec.Command("ip", "link", "set", name, "up").Run()
-	exec.Command("ip", "link", "set", peer, "up").Run()
-	exec.Command("ip", "-6", "addr", "add", "fe80::1/64", "dev", name, "nodad").Run()
+	_ = exec.Command("ip", "link", "set", name, "up").Run()
+	_ = exec.Command("ip", "link", "set", peer, "up").Run()
+	_ = exec.Command("ip", "-6", "addr", "add", "fe80::1/64", "dev", name, "nodad").Run()
 	time.Sleep(100 * time.Millisecond)
 	return name, func() { _ = exec.Command("ip", "link", "del", name).Run() }
 }
@@ -508,7 +516,7 @@ func TestSelectLinkLocalAddrPrefersBindable(t *testing.T) {
 		t.Fatalf("selected address %q is not bindable", selected)
 	}
 	if selected != "fe80::1" {
-		t.Fatalf("selected = %q; want fe80::1 when manual nodad address is bindable", selected)
+		t.Fatalf("selected = %q. Want fe80::1 when manual nodad address is bindable", selected)
 	}
 }
 
@@ -526,7 +534,7 @@ func TestAutoInterfaceConfiguresBindableLinkLocalOnVeth(t *testing.T) {
 	if err := ai.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer ai.Stop()
+	defer func() { _ = ai.Stop() }()
 
 	ai.Mutex.RLock()
 	adopted, ok := ai.adoptedInterfaces[ifaceName]
@@ -537,7 +545,7 @@ func TestAutoInterfaceConfiguresBindableLinkLocalOnVeth(t *testing.T) {
 		t.Fatal("interface not adopted")
 	}
 	if adopted.linkLocalAddr != "fe80::1" {
-		t.Fatalf("linkLocalAddr = %q; want fe80::1", adopted.linkLocalAddr)
+		t.Fatalf("linkLocalAddr = %q. Want fe80::1", adopted.linkLocalAddr)
 	}
 	if !hasOutbound {
 		t.Fatal("expected outbound socket for adopted interface")
@@ -577,4 +585,85 @@ func TestUpdateLinkLocalAddressesEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	ai.updateLinkLocalAddresses()
+}
+
+// TestAutoInterfaceStartOnHostInterface runs the full per-interface listener
+// setup against a real NIC with a link-local IPv6 address. Covers the Windows
+// multicast bind regression (WSAEADDRNOTAVAIL on scoped wildcard binds).
+// Skips when no suitable interface exists.
+func TestAutoInterfaceStartOnHostInterface(t *testing.T) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatalf("net.Interfaces: %v", err)
+	}
+
+	var candidate *net.Interface
+	for i := range ifaces {
+		iface := &ifaces[i]
+		if iface.Flags&(net.FlagUp|net.FlagLoopback) != net.FlagUp {
+			continue
+		}
+		if selectLinkLocalAddr(iface, 0) == "" {
+			continue
+		}
+		candidate = iface
+		break
+	}
+	if candidate == nil {
+		t.Skip("no up, non-loopback interface with a link-local IPv6 address")
+	}
+
+	ai, err := NewAutoInterface("autoHost", &common.InterfaceConfig{
+		Enabled:       true,
+		Devices:       []string{candidate.Name},
+		DiscoveryPort: 45916,
+		DataPort:      45971,
+	})
+	if err != nil {
+		t.Fatalf("NewAutoInterface: %v", err)
+	}
+	if err := ai.Start(); err != nil {
+		t.Fatalf("Start on %s: %v", candidate.Name, err)
+	}
+	defer func() { _ = ai.Stop() }()
+
+	ai.Mutex.RLock()
+	_, adopted := ai.adoptedInterfaces[candidate.Name]
+	hasDiscovery := ai.discoveryServers[candidate.Name] != nil
+	ai.Mutex.RUnlock()
+
+	if !adopted {
+		t.Fatalf("interface %s not adopted", candidate.Name)
+	}
+	if !hasDiscovery {
+		t.Fatalf("no discovery listener for %s", candidate.Name)
+	}
+}
+
+// TestRemoveInterfaceDropsLinkLocalAddr verifies removeInterface removes the
+// adopted address from linkLocalAddrs so repeated adopt/remove cycles do
+// not grow stale or duplicate entries.
+func TestRemoveInterfaceDropsLinkLocalAddr(t *testing.T) {
+	config := &common.InterfaceConfig{Type: "AutoInterface"}
+	ai, err := NewAutoInterface("autoRemoveLL", config)
+	if err != nil {
+		t.Fatalf("NewAutoInterface failed: %v", err)
+	}
+	const name = "test0"
+	const addr = "fe80::1"
+	ai.Mutex.Lock()
+	ai.adoptedInterfaces[name] = &AdoptedInterface{name: name, linkLocalAddr: addr, index: 1}
+	ai.linkLocalAddrs = append(ai.linkLocalAddrs, addr)
+	ai.Mutex.Unlock()
+
+	ai.removeInterface(name)
+
+	ai.Mutex.Lock()
+	defer ai.Mutex.Unlock()
+	if slices.Contains(ai.linkLocalAddrs, addr) {
+		t.Fatal("linkLocalAddrs still holds removed address")
+	}
+	if _, ok := ai.adoptedInterfaces[name]; ok {
+		t.Fatal("adoptedInterfaces still holds removed interface")
+	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package main
@@ -110,7 +110,7 @@ func runMutants(ctx context.Context, mutants []mutant, workers int, verbose bool
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	jobs := make(chan mutant)
 	results := make(chan outcome, len(mutants))
@@ -153,7 +153,9 @@ func runMutants(ctx context.Context, mutants []mutant, workers int, verbose bool
 func efficacy(outcomes []outcome) (killed, lived, skipped int, pct float64) {
 	for _, o := range outcomes {
 		switch o.Result {
-		case resultKilled:
+		case resultKilled, resultTimeout:
+			// A mutant that hangs the suite was detected: the tests cannot
+			// pass with it in place. Matches PIT/mutmut timeout semantics.
 			killed++
 		case resultSurvived:
 			lived++

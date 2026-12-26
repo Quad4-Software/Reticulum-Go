@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package protect
@@ -7,12 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	storageio "git.quad4.io/reticulum/Reticulum-Go/internal/storage"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
 )
 
 // persistedIface is one iface baseline row in the learning store.
@@ -32,6 +33,10 @@ type persistedStore struct {
 	Ifaces      map[string]persistedIface `msgpack:"ifaces"`
 }
 
+// maxStateFileBytes caps state files loaded from disk so a replaced or
+// oversized file cannot exhaust memory during startup.
+const maxStateFileBytes = 64 << 20
+
 func networkFingerprint(names []string) string {
 	sorted := append([]string(nil), names...)
 	sort.Strings(sorted)
@@ -48,7 +53,7 @@ func loadStore(path string) (*persistedStore, error) {
 		return nil, nil
 	}
 	path = filepath.Clean(path)
-	data, err := os.ReadFile(path) // #nosec G304 -- path is transport storage dir plus fixed StoreFileName
+	data, err := storageio.ReadFileCapped(path, maxStateFileBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

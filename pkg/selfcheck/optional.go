@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -36,11 +36,7 @@ func checkCrossref() Result {
 func checkPythonRNS() Result {
 	py := strings.TrimSpace(os.Getenv("PYTHON_INTEROP"))
 	if py == "" {
-		for _, cand := range []string{
-			filepath.Join(".venv", "bin", "python"),
-			filepath.Join(".venv", "bin", "python3"),
-			filepath.Join(".venv", "Scripts", "python.exe"),
-		} {
+		for _, cand := range pythonInteropCandidates() {
 			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 				py = cand
 				break
@@ -55,7 +51,7 @@ func checkPythonRNS() Result {
 		return result("interop/python-rns", SeveritySkip, "unsafe PYTHON_INTEROP path")
 	}
 	if _, err := exec.LookPath(py); err != nil {
-		if !(filepath.IsAbs(py) || strings.Contains(py, string(os.PathSeparator))) {
+		if !filepath.IsAbs(py) && !strings.Contains(py, string(os.PathSeparator)) {
 			return result("interop/python-rns", SeveritySkip, py+" not on PATH")
 		}
 		if _, err := os.Stat(py); err != nil { // #nosec G703 -- path cleaned by sanitizePythonInterp
@@ -64,7 +60,7 @@ func checkPythonRNS() Result {
 	}
 	want := os.Getenv("RNS_REQUIRED_VERSION")
 	if want == "" {
-		want = "1.4.0"
+		want = "1.6.2"
 	}
 	cmd := exec.Command(py, "-c", "import RNS; print(getattr(RNS, '__version__', ''))") // #nosec G204,G702 -- python from PATH, .venv, or PYTHON_INTEROP
 	out, err := cmd.CombinedOutput()
@@ -79,6 +75,31 @@ func checkPythonRNS() Result {
 		return result("interop/python-rns", SeverityFail, "got "+ver+" want "+want+" via "+py)
 	}
 	return result("interop/python-rns", SeverityPass, ver+" via "+py)
+}
+
+func pythonInteropCandidates() []string {
+	home, _ := os.UserHomeDir()
+	cands := []string{
+		filepath.Join(".venv", "bin", "python"),
+		filepath.Join(".venv", "bin", "python3"),
+		filepath.Join(".venv", "Scripts", "python.exe"),
+	}
+	if home != "" {
+		cands = append(cands,
+			filepath.Join(home, ".venv", "bin", "python"),
+			filepath.Join(home, ".venv", "bin", "python3"),
+			filepath.Join(home, ".venv", "Scripts", "python.exe"),
+		)
+		pipxHome := os.Getenv("PIPX_HOME")
+		if pipxHome == "" {
+			pipxHome = filepath.Join(home, ".local", "share", "pipx")
+		}
+		cands = append(cands,
+			filepath.Join(pipxHome, "venvs", "rns", "bin", "python"),
+			filepath.Join(pipxHome, "venvs", "rns", "Scripts", "python.exe"),
+		)
+	}
+	return cands
 }
 
 // sanitizePythonInterp accepts bare interpreter names or cleaned paths without "..".

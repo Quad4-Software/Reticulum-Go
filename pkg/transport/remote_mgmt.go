@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -9,10 +9,11 @@ import (
 	"math"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/profiler"
 )
 
 const (
@@ -48,7 +49,7 @@ func (t *Transport) InitializeRemoteManagement() error {
 
 	allowed := copyHashList(t.config.RemoteManagementAllowed)
 	if len(allowed) == 0 {
-		debug.Log(debug.DebugCritical, "Remote management enabled with empty ACL, request handlers not registered")
+		debug.Log(debug.DebugWarning, "Remote management enabled with empty ACL, request handlers not registered")
 	} else {
 		if err := dest.RegisterRequestHandlerAny(remoteManagementPathPath, t.remotePathHandler, destination.AllowList, allowed); err != nil {
 			return fmt.Errorf("remote /path handler: %w", err)
@@ -64,8 +65,8 @@ func (t *Transport) InitializeRemoteManagement() error {
 	t.mgmtDestinations = append(t.mgmtDestinations, dest)
 	t.mutex.Unlock()
 
-	debug.Log(debug.DebugCritical, "Enabled remote management",
-		"destination", fmt.Sprintf("%x", dest.GetHash()))
+	debug.Log(debug.DebugInfo, "Enabled remote management",
+		"destination", debug.Hex(dest.GetHash()))
 	return nil
 }
 
@@ -167,6 +168,9 @@ func (t *Transport) remoteStatusHandler(_ string, data []byte, _ []byte, _ []byt
 	out := []any{t.GetInterfaceStatsRPC()}
 	if asBoolAny(list[0]) {
 		out = append(out, t.GetLinkCountRPC())
+	}
+	if len(list) >= 2 && asBoolAny(list[1]) {
+		out = append(out, profiler.ResultsOrNil())
 	}
 	return out
 }

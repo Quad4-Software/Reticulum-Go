@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package resource
@@ -16,14 +16,14 @@ import (
 	"sync"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
 )
 
 type Resource struct {
 	mutex             sync.RWMutex
 	data              []byte
 	sourceData        []byte
-	fileHandle        io.ReadWriteSeeker
+	fileHandle        io.ReadSeeker
 	fileName          string
 	hash              []byte
 	randomHash        []byte
@@ -39,6 +39,7 @@ type Resource struct {
 	completedParts    map[uint16]bool
 	transferSize      int64
 	dataSize          int64
+	totalSize         int64
 	progress          float64
 	createdAt         time.Time
 	completedAt       time.Time
@@ -47,6 +48,7 @@ type Resource struct {
 	readOffset        int64
 	requestID         []byte
 	isResponse        bool
+	appFlag           bool
 	hashmap           []byte
 	outboundCipher    []byte
 	outboundPartSent  []bool
@@ -69,7 +71,7 @@ func New(data any, autoCompress bool) (*Resource, error) {
 	case []byte:
 		r.data = v
 		r.dataSize = int64(len(v))
-	case io.ReadWriteSeeker:
+	case io.ReadSeeker:
 		r.fileHandle = v
 		size, err := v.Seek(0, io.SeekEnd)
 		if err != nil {
@@ -88,10 +90,11 @@ func New(data any, autoCompress bool) (*Resource, error) {
 		return nil, errors.New("unsupported data type")
 	}
 
-	// Calculate segments needed
-	r.segments = uint16((r.dataSize + DefaultSegmentSize - 1) / DefaultSegmentSize) // #nosec G115
-	if r.segments > MaxSegments {
-		return nil, errors.New("resource too large")
+	parts := max((r.dataSize+DefaultSegmentSize-1)/DefaultSegmentSize, 1)
+	if parts > int64(MaxSegments) {
+		r.segments = MaxSegments
+	} else {
+		r.segments = uint16(parts) // #nosec G115
 	}
 
 	// Calculate transfer size
@@ -174,6 +177,18 @@ func (r *Resource) GetDataSize() int64 {
 	return r.dataSize
 }
 
+// GetTotalSize returns the advertised total uncompressed resource size
+// across all split segments. Falls back to dataSize for resources that
+// were never prepared for a link.
+func (r *Resource) GetTotalSize() int64 {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	if r.totalSize > 0 {
+		return r.totalSize
+	}
+	return r.dataSize
+}
+
 func (r *Resource) GetSegments() uint16 {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
@@ -182,14 +197,15 @@ func (r *Resource) GetSegments() uint16 {
 
 func (r *Resource) Cancel() {
 	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
+	var cb func(*Resource)
 	if r.status == StatusPending || r.status == StatusActive {
 		r.status = StatusCancelled
 		r.completedAt = time.Now()
-		if r.callback != nil {
-			r.callback(r)
-		}
+		cb = r.callback
+	}
+	r.mutex.Unlock()
+	if cb != nil {
+		cb(r)
 	}
 }
 
@@ -242,9 +258,8 @@ func (r *Resource) GetSegmentData(segment uint16) ([]byte, error) {
 // MarkSegmentComplete marks a segment as completed and updates progress
 func (r *Resource) MarkSegmentComplete(segment uint16) {
 	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
 	if segment >= r.segments {
+		r.mutex.Unlock()
 		return
 	}
 
@@ -252,17 +267,24 @@ func (r *Resource) MarkSegmentComplete(segment uint16) {
 	completed := len(r.completedParts)
 	r.progress = float64(completed) / float64(r.segments)
 
-	if r.progressCallback != nil {
-		r.progressCallback(r)
-	}
+	progressCb := r.progressCallback
+	var cb func(*Resource)
 
 	// Check if all segments are complete
 	if completed == int(r.segments) {
 		r.status = StatusComplete
 		r.completedAt = time.Now()
-		if r.callback != nil {
-			r.callback(r)
-		}
+		cb = r.callback
+	}
+	r.mutex.Unlock()
+
+	// Callbacks run outside the lock so they can call GetStatus,
+	// GetProgress, GetHash etc. without deadlocking.
+	if progressCb != nil {
+		progressCb(r)
+	}
+	if cb != nil {
+		cb(r)
 	}
 }
 
@@ -285,13 +307,15 @@ func (r *Resource) Activate() {
 // SetFailed marks the resource as failed
 func (r *Resource) SetFailed() {
 	r.mutex.Lock()
-	defer r.mutex.Unlock()
+	var cb func(*Resource)
 	if r.status != StatusComplete {
 		r.status = StatusFailed
 		r.completedAt = time.Now()
-		if r.callback != nil {
-			r.callback(r)
-		}
+		cb = r.callback
+	}
+	r.mutex.Unlock()
+	if cb != nil {
+		cb(r)
 	}
 }
 
@@ -365,6 +389,9 @@ func (r *Resource) PrepareOutboundForLink(encrypt func([]byte) ([]byte, error), 
 		return err
 	}
 	totalSize := fileSize + int64(metaLen)
+	// Advertised data_size is the whole resource, identical on every
+	// segment advertisement, matching upstream ResourceAdvertisement.d.
+	r.totalSize = totalSize
 
 	if r.segmentIndex == 0 {
 		r.segmentIndex = 1
@@ -429,14 +456,7 @@ func (r *Resource) PrepareNextOutboundSegment(encrypt func([]byte) ([]byte, erro
 }
 
 func (r *Resource) rawBodySizeLocked() (int64, error) {
-	src := r.data
-	if r.sourceData != nil {
-		src = r.sourceData
-	}
-	switch {
-	case src != nil:
-		return int64(len(src)), nil
-	case r.fileHandle != nil:
+	if r.fileHandle != nil {
 		cur, err := r.fileHandle.Seek(0, io.SeekCurrent)
 		if err != nil {
 			return 0, err
@@ -449,9 +469,15 @@ func (r *Resource) rawBodySizeLocked() (int64, error) {
 			return 0, err
 		}
 		return end, nil
-	default:
-		return 0, errors.New("no data")
 	}
+	src := r.data
+	if r.sourceData != nil {
+		src = r.sourceData
+	}
+	if src != nil {
+		return int64(len(src)), nil
+	}
+	return 0, errors.New("no data")
 }
 
 func (r *Resource) readRawBodyLocked(offset, length int64) ([]byte, error) {
@@ -461,18 +487,7 @@ func (r *Resource) readRawBodyLocked(offset, length int64) ([]byte, error) {
 	if length == 0 {
 		return []byte{}, nil
 	}
-	src := r.data
-	if r.sourceData != nil {
-		src = r.sourceData
-	}
-	switch {
-	case src != nil:
-		if offset > int64(len(src)) {
-			return nil, errors.New("segment offset past end of data")
-		}
-		end := min(offset+length, int64(len(src)))
-		return append([]byte(nil), src[offset:end]...), nil
-	case r.fileHandle != nil:
+	if r.fileHandle != nil {
 		if _, err := r.fileHandle.Seek(offset, io.SeekStart); err != nil {
 			return nil, err
 		}
@@ -485,9 +500,19 @@ func (r *Resource) readRawBodyLocked(offset, length int64) ([]byte, error) {
 			return nil, err
 		}
 		return buf, nil
-	default:
-		return nil, errors.New("no data")
 	}
+	src := r.data
+	if r.sourceData != nil {
+		src = r.sourceData
+	}
+	if src != nil {
+		if offset > int64(len(src)) {
+			return nil, errors.New("segment offset past end of data")
+		}
+		end := min(offset+length, int64(len(src)))
+		return append([]byte(nil), src[offset:end]...), nil
+	}
+	return nil, errors.New("no data")
 }
 
 func (r *Resource) finishPrepareSegmentLocked(encrypt func([]byte) ([]byte, error), sdu int, segmentBody []byte, includeMeta bool) error {
@@ -532,7 +557,7 @@ func (r *Resource) finishPrepareSegmentLocked(encrypt func([]byte) ([]byte, erro
 	}
 
 	// ExpectedProof prepends metadataPacked when present on segment 1.
-	if r.split && r.sourceData == nil && r.data != nil {
+	if r.split && r.sourceData == nil && r.data != nil && r.fileHandle == nil {
 		r.sourceData = r.data
 	}
 	r.data = append([]byte(nil), segmentBody...)
@@ -618,6 +643,32 @@ func (r *Resource) HasMetadata() bool {
 	return len(r.metadata) > 0 || len(r.metadataPacked) > 0
 }
 
+// SetMetadataPacked attaches pre-packed msgpack metadata (for integer keys).
+func (r *Resource) SetMetadataPacked(packed []byte) error {
+	if r == nil {
+		return errors.New("nil resource")
+	}
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if len(packed) == 0 {
+		r.metadata = nil
+		r.metadataPacked = nil
+		return nil
+	}
+	if len(packed) > MetadataMaxSize {
+		return errors.New("resource metadata size exceeded")
+	}
+	r.metadata = nil
+	blob := make([]byte, 3+len(packed))
+	n := len(packed)
+	blob[0] = byte(n >> 16) // #nosec G115 -- n bounded by MetadataMaxSize
+	blob[1] = byte(n >> 8)  // #nosec G115 -- n bounded by MetadataMaxSize
+	blob[2] = byte(n)       // #nosec G115 -- n bounded by MetadataMaxSize
+	copy(blob[3:], packed)
+	r.metadataPacked = blob
+	return nil
+}
+
 // SetMetadata attaches a metadata map transferred ahead of the file bytes.
 // Keys and values must be msgpack-safe.
 func (r *Resource) SetMetadata(meta map[string]any) error {
@@ -649,11 +700,10 @@ func (r *Resource) Metadata() map[string]any {
 }
 
 func (r *Resource) ensureMetadataPackedLocked() error {
-	if len(r.metadata) == 0 {
-		r.metadataPacked = nil
+	if len(r.metadataPacked) > 0 {
 		return nil
 	}
-	if len(r.metadataPacked) > 0 {
+	if len(r.metadata) == 0 {
 		return nil
 	}
 	packed, err := msgpack.Marshal(r.metadata)
@@ -678,6 +728,18 @@ func (r *Resource) IsRequest() bool {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
 	return r.requestID != nil && !r.isResponse
+}
+
+func (r *Resource) AppFlag() bool {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	return r.appFlag
+}
+
+func (r *Resource) SetAppFlag(v bool) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.appFlag = v
 }
 
 func (r *Resource) IsResponse() bool {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
-func TestModem73PhyExploratoryRobustAirtime(t *testing.T) {
+func TestModem73PhyRobustAirtime(t *testing.T) {
 	if math.Abs(Modem73RobustAirtime(0)-3.56) > 0.01 {
 		t.Fatalf("mode0 airtime=%v want ~3.56", Modem73RobustAirtime(0))
 	}
@@ -40,7 +40,7 @@ func TestModem73PhyExploratoryRobustAirtime(t *testing.T) {
 	}
 }
 
-func TestModem73PhyExploratoryOFDMTables(t *testing.T) {
+func TestModem73PhyOFDMTables(t *testing.T) {
 	phy := Modem73ComputePhy(modem73TypeOFDM, 0, 0, 1, "QPSK", "1/2")
 	if phy.PayloadSize != 512 || phy.MTUBytes != 510 || phy.BitrateBPS != 1600 {
 		t.Fatalf("QPSK 1/2 normal: %+v", phy)
@@ -54,7 +54,7 @@ func TestModem73PhyExploratoryOFDMTables(t *testing.T) {
 	}
 }
 
-func TestModem73BERExploratoryMonotonic(t *testing.T) {
+func TestModem73BERMonotonic(t *testing.T) {
 	prev := 1.0
 	for snr := -5.0; snr <= 12; snr++ {
 		ber := Modem73BPSKBER(snr)
@@ -101,7 +101,7 @@ func TestModem73SimulatorControlAndKISS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ctrlConn.Close()
+	defer func() { _ = ctrlConn.Close() }()
 	if err := writeModem73Control(ctrlConn, map[string]any{"cmd": "get_config"}); err != nil {
 		t.Fatal(err)
 	}
@@ -130,14 +130,14 @@ func TestModem73SimulatorControlAndKISS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer bKiss.Close()
+	defer func() { _ = bKiss.Close() }()
 
 	payload := []byte("sim-phy-packet")
 	aCtrl, err := net.DialTimeout("tcp", ctrlA, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer aCtrl.Close()
+	defer func() { _ = aCtrl.Close() }()
 	if err := writeModem73Control(aCtrl, map[string]any{
 		"cmd":  "tx",
 		"data": base64.StdEncoding.EncodeToString(payload),
@@ -243,7 +243,7 @@ func TestModem73SimulatorWithInterface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ctrl.Close()
+	defer func() { _ = ctrl.Close() }()
 	if err := writeModem73Control(ctrl, map[string]any{
 		"cmd":  "tx",
 		"data": base64.StdEncoding.EncodeToString(payload),

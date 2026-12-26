@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -14,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"quad4/reticulum-go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
 )
 
 func checkUDP() Result {
@@ -25,7 +26,7 @@ func checkUDP() Result {
 	if err != nil {
 		return loopbackResult("network/udp", err)
 	}
-	defer a.Close()
+	defer func() { _ = a.Close() }()
 	b, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		b, err = net.ListenPacket("udp", "127.0.0.1:0")
@@ -33,7 +34,7 @@ func checkUDP() Result {
 	if err != nil {
 		return loopbackResult("network/udp", err)
 	}
-	defer b.Close()
+	defer func() { _ = b.Close() }()
 
 	payload := []byte("rns-selfcheck-udp")
 	if _, err := a.WriteTo(payload, b.LocalAddr()); err != nil {
@@ -56,7 +57,7 @@ func checkUDP() Result {
 	if err := ui.Start(); err != nil {
 		return result("network/udp", SeverityFail, "start: "+err.Error())
 	}
-	defer ui.Stop()
+	defer func() { _ = ui.Stop() }()
 	if !ui.IsOnline() {
 		return result("network/udp", SeverityFail, "not online after start")
 	}
@@ -81,7 +82,7 @@ func checkTCP() Result {
 	if err := srv.Start(); err != nil {
 		return result("network/tcp", SeverityFail, "start: "+err.Error())
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 	return result("network/tcp", SeverityPass, fmt.Sprintf("bound 127.0.0.1:%d", port))
 }
 
@@ -103,7 +104,7 @@ func checkLocalInterface() Result {
 	if err := srv.Start(); err != nil {
 		return result("network/local", SeverityFail, "start: "+err.Error())
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 	return result("network/local", SeverityPass, fmt.Sprintf("port %d", port))
 }
 
@@ -118,7 +119,12 @@ func checkQUIC() Result {
 	port := ln.LocalAddr().(*net.UDPAddr).Port
 	_ = ln.Close()
 
-	srv, err := interfaces.NewQUICServerInterface("selfcheck-quic", "127.0.0.1", port, interfaces.QUICServerOptions{})
+	srv, err := interfaces.NewFromConfig("selfcheck-quic", &common.InterfaceConfig{
+		Type:    "QUICServerInterface",
+		Address: "127.0.0.1",
+		Port:    port,
+		Enabled: true,
+	})
 	if err != nil {
 		if isUnsupported(err) {
 			return result("network/quic", SeveritySkip, err.Error())
@@ -128,7 +134,7 @@ func checkQUIC() Result {
 	if err := srv.Start(); err != nil {
 		return result("network/quic", SeverityFail, "start: "+err.Error())
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 	return result("network/quic", SeverityPass, fmt.Sprintf("bound 127.0.0.1:%d", port))
 }
 
@@ -153,7 +159,7 @@ func checkHTTPS() Result {
 	if err := srv.Start(); err != nil {
 		return result("network/https", SeverityFail, "start: "+err.Error())
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 	return result("network/https", SeverityPass, fmt.Sprintf("bound 127.0.0.1:%d", port))
 }
 
@@ -186,7 +192,7 @@ func checkPipe() Result {
 	if err := pi.Start(); err != nil {
 		return result("network/pipe", SeverityFail, "start: "+err.Error())
 	}
-	defer pi.Stop()
+	defer func() { _ = pi.Stop() }()
 	return result("network/pipe", SeverityPass, "cat HDLC pipe")
 }
 
@@ -210,7 +216,8 @@ func isUnsupported(err error) bool {
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "not supported") ||
 		strings.Contains(s, "unsupported") ||
-		strings.Contains(s, "not available")
+		strings.Contains(s, "not available") ||
+		strings.Contains(s, "omitted")
 }
 
 func loopbackResult(name string, err error) Result {

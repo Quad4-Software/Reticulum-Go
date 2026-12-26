@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package crossref
@@ -17,15 +17,15 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
 
-	"quad4/bzip2/pkg/bzip2"
-	"quad4/reticulum-go/pkg/buffer"
-	"quad4/reticulum-go/pkg/channel"
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/resource"
+	"git.quad4.io/libraries/bzip2/pkg/bzip2"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/buffer"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/channel"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
 )
 
 type TestVectors struct {
@@ -71,6 +71,10 @@ type TestVectors struct {
 	LRRTT                  []LRRTTVector                  `json:"lrrtt"`
 	DestinationType        []DestinationTypeVector        `json:"destination_type"`
 	CacheRequest           []CacheRequestVector           `json:"cache_request"`
+	Stamps                 *StampVectors                  `json:"stamps"`
+	StampedAnnounce        []StampedAnnounceVector        `json:"stamped_announce"`
+	PathRequestStamp       []PathRequestStampVector       `json:"path_request_stamp"`
+	StampedLRKey           []StampedLRKeyVector           `json:"stamped_lr_key"`
 }
 
 type ResourceReqVector struct {
@@ -440,7 +444,7 @@ func loadVectors(t *testing.T) *TestVectors {
 		t.Fatalf("Failed to parse test vectors: %v", err)
 	}
 
-	if v.FormatVersion < 1 || v.FormatVersion > 6 {
+	if v.FormatVersion < 1 || v.FormatVersion > 7 {
 		t.Fatalf("Unsupported test vector format version: %d", v.FormatVersion)
 	}
 
@@ -935,7 +939,7 @@ func TestECDH(t *testing.T) {
 				t.Fatalf("DeriveSharedSecret(A,B) failed: %v", err)
 			}
 			if !bytes.Equal(sharedAB, expected) {
-				t.Errorf("Shared secret A->B mismatch:\n  got:  %x\n  want: %x", sharedAB, expected)
+				t.Errorf("Shared secret A to B mismatch:\n  got:  %x\n  want: %x", sharedAB, expected)
 			}
 
 			sharedBA, err := cryptography.DeriveSharedSecret(privB, pubA)
@@ -943,7 +947,7 @@ func TestECDH(t *testing.T) {
 				t.Fatalf("DeriveSharedSecret(B,A) failed: %v", err)
 			}
 			if !bytes.Equal(sharedBA, expected) {
-				t.Errorf("Shared secret B->A mismatch:\n  got:  %x\n  want: %x", sharedBA, expected)
+				t.Errorf("Shared secret B to A mismatch:\n  got:  %x\n  want: %x", sharedBA, expected)
 			}
 		})
 	}

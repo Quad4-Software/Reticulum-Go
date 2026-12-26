@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rnsutil
@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 type reachMockIface struct {
@@ -37,7 +37,7 @@ func TestDiagnoseReachabilityNilTransport(t *testing.T) {
 
 func TestDiagnoseReachabilityNoInterfaces(t *testing.T) {
 	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	dest := bytes.Repeat([]byte{0xab}, 16)
 	report := DiagnoseReachability(tr, dest)
 	if report.Stage != ReachStageNoInterfaces {
@@ -53,7 +53,7 @@ func TestDiagnoseReachabilityNoInterfaces(t *testing.T) {
 
 func TestDiagnoseReachabilityNoPath(t *testing.T) {
 	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	mock := &reachMockIface{}
 	mock.Name = "udp0"
 	mock.Enabled = true
@@ -81,7 +81,7 @@ func TestDiagnoseReachabilityNoPath(t *testing.T) {
 
 func TestDiagnoseReachabilityReachable(t *testing.T) {
 	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	mock := &reachMockIface{}
 	mock.Name = "udp0"
 	mock.Enabled = true

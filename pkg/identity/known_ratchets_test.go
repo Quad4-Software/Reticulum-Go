@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package identity
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
 )
 
 func resetKnownRatchets(t *testing.T) {
@@ -82,6 +82,7 @@ func TestRememberRatchetRejectsWrongSize(t *testing.T) {
 }
 
 func TestGetRatchetPersistRoundtrip(t *testing.T) {
+	t.Setenv("RETICULUM_DISABLE_SQLITE_KNOWN", "1")
 	resetKnownRatchets(t)
 	tmp := t.TempDir()
 	cfg := filepath.Join(tmp, "config")

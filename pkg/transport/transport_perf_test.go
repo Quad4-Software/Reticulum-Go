@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 func BenchmarkSeenAnnouncesScale(b *testing.B) {
@@ -22,7 +22,7 @@ func BenchmarkSeenAnnouncesScale(b *testing.B) {
 	for _, size := range sizes {
 		b.Run(fmt.Sprintf("Size-%d", size), func(b *testing.B) {
 			tr := NewTransport(&common.ReticulumConfig{})
-			defer tr.Close()
+			defer func() { _ = tr.Close() }()
 
 			// Fill seenAnnounces
 			for range size {
@@ -52,7 +52,7 @@ func BenchmarkReceiptRegistryScale(b *testing.B) {
 	for _, size := range sizes {
 		b.Run(fmt.Sprintf("Size-%d", size), func(b *testing.B) {
 			tr := NewTransport(&common.ReticulumConfig{})
-			defer tr.Close()
+			defer func() { _ = tr.Close() }()
 
 			p := &packet.Packet{
 				HeaderType:      packet.HeaderType1,
@@ -92,7 +92,7 @@ func TestTransportMemoryUsage(t *testing.T) {
 		// O(n) eviction scans on every insert past DefaultMaxInMemoryPaths.
 		MaxInMemoryPaths: -1,
 	})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	// Register interface to avoid "Interface not found" logs and early return
 	iface := &mockInterface{}

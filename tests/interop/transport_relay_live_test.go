@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live transport relay: external peer A -- Go -- external peer B. RUN_LIVE_INTEROP=1.
@@ -17,9 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func setupGoUDPRelay(
@@ -28,7 +27,8 @@ func setupGoUDPRelay(
 	bListen, bForward int,
 ) (*transport.Transport, func()) {
 	t.Helper()
-	cfg := &common.ReticulumConfig{EnableTransport: true}
+	cfg := interopPeerConfig()
+	cfg.EnableTransport = true
 	tr := transport.NewTransport(cfg)
 
 	mkIface := func(name string, listen, forward int) *interfaces.UDPInterface {
@@ -53,7 +53,7 @@ func setupGoUDPRelay(
 		t.Fatalf("path handler: %v", err)
 	}
 
-	cleanup := func() { tr.Close() }
+	cleanup := func() { _ = tr.Close() }
 	return tr, cleanup
 }
 
@@ -179,9 +179,8 @@ func TestLiveInteropGoRelayDisabledByConfig(t *testing.T) {
 	pyBListen := freeUDPPort(t)
 	pyBForward := freeUDPPort(t)
 
-	cfg := &common.ReticulumConfig{EnableTransport: false}
-	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	tr := transport.NewTransport(interopPeerConfig())
+	defer func() { _ = tr.Close() }()
 
 	mk := func(name string, listen, forward int) {
 		addr := "127.0.0.1:" + strconv.Itoa(listen)
@@ -381,4 +380,104 @@ func TestLiveInteropLinkThroughGoTransportRelay(t *testing.T) {
 		}
 	}
 	t.Fatal("timed out waiting for ECHO_OK through Go transport relay")
+}
+
+// TestLiveInteropLinkProofThroughGoTransportRelay is the direct-link case
+// the echo relay does not cover. Python proves the packet. The Go hub must
+// return that proof on the link table or the receipt never leaves SENT.
+func TestLiveInteropLinkProofThroughGoTransportRelay(t *testing.T) {
+	liveOrSkip(t)
+	ctx, cancel := context.WithTimeout(context.Background(), pyProcShortTimeout)
+	defer cancel()
+
+	pyAListen := freeUDPPort(t)
+	pyAForward := freeUDPPort(t)
+	pyBListen := freeUDPPort(t)
+	pyBForward := freeUDPPort(t)
+
+	_, cleanup := setupGoUDPRelay(t,
+		pyAForward, pyAListen,
+		pyBForward, pyBListen,
+	)
+	defer cleanup()
+
+	scriptDirPath := scriptDir(t)
+
+	pyACmd := exec.CommandContext(ctx, pythonExe(),
+		filepath.Join(scriptDirPath, "py", "link_server.py"))
+	pyACmd.Env = append(os.Environ(),
+		"INTEROP_LISTEN_PORT="+strconv.Itoa(pyAListen),
+		"INTEROP_FORWARD_PORT="+strconv.Itoa(pyAForward),
+		"INTEROP_PROVE_ALL=1",
+	)
+	pyACmd.Stderr = os.Stderr
+	pyAOut, err := pyACmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("pyA stdout pipe: %v", err)
+	}
+	if err := pyACmd.Start(); err != nil {
+		t.Fatalf("start pyA: %v", err)
+	}
+	defer func() {
+		_ = pyACmd.Process.Kill()
+		_ = pyACmd.Wait()
+	}()
+
+	pyABr := bufio.NewReader(pyAOut)
+	if line, err := readLineTimeout(ctx, pyABr, 25*time.Second); err != nil {
+		t.Fatalf("pyA READY: %v", err)
+	} else if strings.TrimSpace(line) != "READY" {
+		t.Fatalf("pyA expected READY, got %q", line)
+	}
+	hashLine, err := readLineTimeout(ctx, pyABr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("pyA hash line: %v", err)
+	}
+	pyAHash, err := hex.DecodeString(strings.TrimSpace(hashLine))
+	if err != nil || len(pyAHash) != 16 {
+		t.Fatalf("pyA bad hash: %q err %v", hashLine, err)
+	}
+
+	pyBCmd := exec.CommandContext(ctx, pythonExe(),
+		filepath.Join(scriptDirPath, "py", "link_client.py"))
+	pyBCmd.Env = append(os.Environ(),
+		"INTEROP_LISTEN_PORT="+strconv.Itoa(pyBListen),
+		"INTEROP_FORWARD_PORT="+strconv.Itoa(pyBForward),
+		"INTEROP_GO_DEST_HASH="+hex.EncodeToString(pyAHash),
+		"INTEROP_LINK_CLIENT_MODE=prove",
+	)
+	pyBCmd.Stderr = os.Stderr
+	pyBOut, err := pyBCmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("pyB stdout pipe: %v", err)
+	}
+	if err := pyBCmd.Start(); err != nil {
+		t.Fatalf("start pyB: %v", err)
+	}
+	defer func() {
+		_ = pyBCmd.Process.Kill()
+		_ = pyBCmd.Wait()
+	}()
+
+	pyBBr := bufio.NewReader(pyBOut)
+	if line, err := readLineTimeout(ctx, pyBBr, 25*time.Second); err != nil {
+		t.Fatalf("pyB READY: %v", err)
+	} else if strings.TrimSpace(line) != "READY" {
+		t.Fatalf("pyB expected READY, got %q", line)
+	}
+
+	okDeadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(okDeadline) {
+		line, err := readLineTimeout(ctx, pyBBr, 5*time.Second)
+		if err != nil {
+			if ctx.Err() != nil {
+				t.Fatalf("pyB link proof: %v", ctx.Err())
+			}
+			continue
+		}
+		if strings.TrimSpace(line) == "PROVED" {
+			return
+		}
+	}
+	t.Fatal("timed out waiting for PROVED through Go transport relay")
 }

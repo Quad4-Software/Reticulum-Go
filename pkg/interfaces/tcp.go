@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
 )
 
 type TCPClientInterface struct {
@@ -35,6 +35,9 @@ type TCPClientInterface struct {
 	synthesizeTunnel  func(TunnelPeer)
 	txFrame           []byte
 	readBuf           []byte
+
+	AutoconnectHash   []byte
+	AutoconnectSource []byte
 }
 
 func NewTCPClientInterface(name string, targetHost string, targetPort int, kissFraming bool, i2pTunneled bool, enabled bool) (*TCPClientInterface, error) {
@@ -58,6 +61,8 @@ func NewTCPClientInterfaceWithRetries(name string, targetHost string, targetPort
 	}
 	tc.initReconnectDriver()
 	tc.Bitrate = BitrateGuess
+	tc.SetTunnelsAllowed(true)
+	tc.SetLosslessMedium(true)
 
 	if enabled {
 		tc.startReconnect()
@@ -105,6 +110,12 @@ func (tc *TCPClientInterface) onConnected(conn net.Conn) {
 	tc.Mutex.RLock()
 	synth := tc.synthesizeTunnel
 	tc.Mutex.RUnlock()
+	// RNS 1.6.1: each new connection restarts tunnel synthesis state.
+	if !tc.kissFraming {
+		tc.SetWantsTunnel(true)
+	}
+	tc.SetRemoteTransportHash(nil)
+	tc.SetSynthesisReceived(false)
 	if tc.WantsTunnel() && synth != nil {
 		synth(tc)
 	}
@@ -184,6 +195,16 @@ func (tc *TCPClientInterface) Start() error {
 	return nil
 }
 
+// Detach marks the client detached and closes the connection, ending any
+// reconnect loop permanently (RNS 1.5.5 TCPClientInterface.detach).
+func (tc *TCPClientInterface) Detach() {
+	tc.Mutex.Lock()
+	tc.Detached = true
+	tc.Online = false
+	tc.Mutex.Unlock()
+	_ = tc.Stop()
+}
+
 func (tc *TCPClientInterface) Stop() error {
 	tc.Mutex.Lock()
 	tc.Enabled = false
@@ -235,7 +256,7 @@ func (tc *TCPClientInterface) ProcessOutgoing(data []byte) error {
 
 	_, err := conn.Write(frame)
 	if err != nil {
-		debug.Log(debug.DebugCritical, "TCP interface write failed", "name", tc.Name, "error", err)
+		debug.Log(debug.DebugVerbose, "TCP interface write failed", "name", tc.Name, "error", err)
 		tc.Mutex.Lock()
 		tc.Online = false
 		initiator := tc.initiator
@@ -253,16 +274,18 @@ func (tc *TCPClientInterface) Send(data []byte, address string) error {
 	if err := common.RejectReceiveOnly(tc); err != nil {
 		return err
 	}
-	debug.Log(debug.DebugVerbose, "Interface sending bytes", "name", tc.Name, "bytes", len(data), "address", address)
+	if debug.Enabled(debug.DebugVerbose) {
+		debug.Log(debug.DebugVerbose, "Interface sending bytes", "name", tc.Name, "bytes", len(data), "address", address)
+	}
 
 	masked, err := common.ApplyIFACOutbound(tc, data)
 	if err != nil {
-		debug.Log(debug.DebugCritical, "Failed to mask outgoing packet for IFAC", "name", tc.Name, "error", err)
+		debug.Log(debug.DebugError, "Failed to mask outgoing packet for IFAC", "name", tc.Name, "error", err)
 		return err
 	}
 
 	if err := tc.ProcessOutgoing(masked); err != nil {
-		debug.Log(debug.DebugCritical, "Interface failed to send data", "name", tc.Name, "error", err)
+		debug.Log(debug.DebugVerbose, "Interface failed to send data", "name", tc.Name, "error", err)
 		return err
 	}
 
@@ -272,6 +295,8 @@ func (tc *TCPClientInterface) Send(data []byte, address string) error {
 
 func (tc *TCPClientInterface) readLoop() {
 	var feed func([]byte)
+	// Decoder is local to this readLoop so overlapping reconnect loops cannot
+	// race on a shared assembler (feed/reset across connections).
 	if tc.kissFraming {
 		decoder := newKISSStreamDecoder(tc.MTU, tc.handlePacket)
 		feed = decoder.feed
@@ -320,6 +345,9 @@ func (tc *TCPClientInterface) readLoop() {
 				}
 				return
 			}
+			if !pauseZeroRead(done) {
+				return
+			}
 			continue
 		}
 		feed(buffer[:n])
@@ -354,7 +382,9 @@ func (tc *TCPClientInterface) handlePacket(data []byte) {
 	tc.lastRx = lastRx
 	tc.Mutex.Unlock()
 
-	debug.Log(debug.DebugAll, "Received packet", "type", fmt.Sprintf("0x%02x", data[0]), "size", len(data))
+	if debug.Enabled(debug.DebugAll) {
+		debug.Log(debug.DebugAll, "Received packet", "type", fmt.Sprintf("0x%02x", data[0]), "size", len(data))
+	}
 
 	tc.ProcessIncoming(data)
 }
@@ -430,11 +460,12 @@ func appendFrameHDLC(dst []byte, payload []byte) []byte {
 func escapeKISS(data []byte) []byte {
 	escaped := make([]byte, 0, len(data)*2)
 	for _, b := range data {
-		if b == KISSFend {
+		switch b {
+		case KISSFend:
 			escaped = append(escaped, KISSFesc, KISSTFend)
-		} else if b == KISSFesc {
+		case KISSFesc:
 			escaped = append(escaped, KISSFesc, KISSTFesc)
-		} else {
+		default:
 			escaped = append(escaped, b)
 		}
 	}
@@ -498,6 +529,20 @@ func (tc *TCPClientInterface) IsConnected() bool {
 	return tc.conn != nil && tc.Online && !tc.IsReconnecting()
 }
 
+// TargetHost returns the configured dial host for initiator clients.
+func (tc *TCPClientInterface) TargetHost() string {
+	tc.Mutex.RLock()
+	defer tc.Mutex.RUnlock()
+	return tc.targetAddr
+}
+
+// TargetPort returns the configured dial port for initiator clients.
+func (tc *TCPClientInterface) TargetPort() int {
+	tc.Mutex.RLock()
+	defer tc.Mutex.RUnlock()
+	return tc.targetPort
+}
+
 func (tc *TCPClientInterface) GetRTT() time.Duration {
 	tc.Mutex.RLock()
 	defer tc.Mutex.RUnlock()
@@ -526,6 +571,10 @@ func (tc *TCPClientInterface) GetRTT() time.Duration {
 type TCPServerInterface struct {
 	BaseInterface
 	connections map[string]net.Conn
+	spawned     map[string]*TCPServerClientInterface
+	spawnMu     sync.Mutex
+	spawnHook   func(*TCPServerClientInterface)
+	cfg         *common.InterfaceConfig
 	listener    net.Listener
 	bindAddr    string
 	bindPort    int
@@ -539,16 +588,8 @@ type TCPServerInterface struct {
 
 func NewTCPServerInterface(name string, bindAddr string, bindPort int, kissFraming bool, i2pTunneled bool, preferIPv6 bool) (*TCPServerInterface, error) {
 	ts := &TCPServerInterface{
-		BaseInterface: BaseInterface{
-			Name:     name,
-			Mode:     common.IFModeFull,
-			Type:     common.IFTypeTCP,
-			Online:   false,
-			MTU:      common.DefaultMTU,
-			Enabled:  true,
-			Detached: false,
-		},
 		connections: make(map[string]net.Conn),
+		spawned:     make(map[string]*TCPServerClientInterface),
 		bindAddr:    bindAddr,
 		bindPort:    bindPort,
 		preferIPv6:  preferIPv6,
@@ -557,8 +598,60 @@ func NewTCPServerInterface(name string, bindAddr string, bindPort int, kissFrami
 		done:        make(chan struct{}),
 		txFrame:     make([]byte, 0, DefaultMTU*2+4),
 	}
+	// Assign the base fields in place. An inline nested literal gets
+	// rewritten by go fix into promoted fields, which need Go 1.27, but
+	// Haiku's bootstrap is Go 1.26. Copying a premade base trips copylocks.
+	ts.Name = name
+	ts.Mode = common.IFModeFull
+	ts.Type = common.IFTypeTCP
+	ts.MTU = common.DefaultMTU
+	ts.Enabled = true
+	// Upstream assigns BITRATE_GUESS to TCP server interfaces. A
+	// zero bitrate would make the announce queue never drain.
+	ts.Bitrate = BitrateGuess
+	ts.SetTunnelsAllowed(true)
+	ts.SetLosslessMedium(true)
 
 	return ts, nil
+}
+
+// EnableSpawnedClients switches the listener to Python's spawned-interface
+// model: every accepted connection becomes its own interface object that the
+// node registers with transport, while the listener itself stays
+// receive-only for outbound floods (Python TCPServerInterface.OUT = False).
+func (ts *TCPServerInterface) EnableSpawnedClients(cfg *common.InterfaceConfig, spawn func(*TCPServerClientInterface)) {
+	ts.Mutex.Lock()
+	defer ts.Mutex.Unlock()
+	ts.cfg = cfg
+	ts.spawnHook = spawn
+}
+
+// AllowsOutgoing keeps the listener receive-only once spawned-client mode is
+// on (Python TCPServerInterface.OUT = False): outbound floods reach each
+// connection through its own spawned interface, not a broadcast on the
+// listener. Without a spawn hook the legacy broadcast behaviour is kept.
+func (ts *TCPServerInterface) AllowsOutgoing() bool {
+	ts.Mutex.RLock()
+	defer ts.Mutex.RUnlock()
+	return ts.spawnHook == nil && !ts.ReceiveOnly
+}
+
+// SpawnedInterfaces lists live per-connection children (Python
+// spawned_interfaces, used by the detach walk).
+func (ts *TCPServerInterface) SpawnedInterfaces() []Interface {
+	ts.spawnMu.Lock()
+	defer ts.spawnMu.Unlock()
+	out := make([]Interface, 0, len(ts.spawned))
+	for _, c := range ts.spawned {
+		out = append(out, c)
+	}
+	return out
+}
+
+// InterfaceConfig supplies the listener's config so spawned clients inherit
+// gravity, costs and hop limiter through InterfaceConfigProvider.
+func (ts *TCPServerInterface) InterfaceConfig() *common.InterfaceConfig {
+	return ts.cfg
 }
 
 func (ts *TCPServerInterface) String() string {
@@ -671,6 +764,11 @@ func (ts *TCPServerInterface) Start() error {
 					return // Normal shutdown
 				}
 				debug.Log(debug.DebugError, "Error accepting connection", "error", err)
+				select {
+				case <-time.After(50 * time.Millisecond):
+				case <-done:
+					return
+				}
 				continue
 			}
 
@@ -713,6 +811,12 @@ func (ts *TCPServerInterface) Stop() error {
 }
 
 func (ts *TCPServerInterface) handleConnection(conn net.Conn) {
+	// Accepted sockets get no liveness probe by default. A silent peer would
+	// otherwise pin a goroutine and read buffer forever.
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
+	}
 	addr := conn.RemoteAddr().String()
 	ts.Mutex.Lock()
 	ts.connections[addr] = conn
@@ -724,6 +828,19 @@ func (ts *TCPServerInterface) handleConnection(conn net.Conn) {
 		ts.Mutex.Unlock()
 		_ = conn.Close()
 	}()
+
+	ts.Mutex.RLock()
+	spawn := ts.spawnHook
+	ts.Mutex.RUnlock()
+	if spawn != nil {
+		client := newTCPServerClient(conn, ts, addr)
+		ts.spawnMu.Lock()
+		ts.spawned[addr] = client
+		ts.spawnMu.Unlock()
+		spawn(client)
+		client.readLoop()
+		return
+	}
 
 	ts.readFramedLoop(conn)
 }
@@ -759,6 +876,9 @@ func (ts *TCPServerInterface) readFramedLoop(conn net.Conn) {
 			if err != nil {
 				return
 			}
+			if !pauseZeroRead(done) {
+				return
+			}
 			continue
 		}
 		feed(buf[:n])
@@ -771,19 +891,27 @@ func (ts *TCPServerInterface) readFramedLoop(conn net.Conn) {
 func (ts *TCPServerInterface) ProcessOutgoing(data []byte) error {
 	ts.Mutex.RLock()
 	online := ts.Online
+	spawned := ts.spawnHook != nil
 	ts.Mutex.RUnlock()
 
 	if !online {
 		return fmt.Errorf("interface offline")
 	}
 
+	// Python TCPServerInterface.process_outgoing is a no-op: in spawned-client
+	// mode every send goes through the per-connection spawned interface.
+	if spawned {
+		return nil
+	}
+
+	// Build into a fresh buffer per call: sharing ts.txFrame lets concurrent
+	// senders interleave writes into one backing array and puts torn frames
+	// on the wire.
 	var frame []byte
 	if ts.kissFraming {
-		frame = appendFrameKISS(ts.txFrame[:0], data)
-		ts.txFrame = frame
+		frame = appendFrameKISS(nil, data)
 	} else {
-		frame = appendFrameHDLC(ts.txFrame[:0], data)
-		ts.txFrame = frame
+		frame = appendFrameHDLC(nil, data)
 	}
 
 	ts.Mutex.Lock()
@@ -806,19 +934,280 @@ func (ts *TCPServerInterface) Send(data []byte, address string) error {
 	if err := common.RejectReceiveOnly(ts); err != nil {
 		return err
 	}
-	debug.Log(debug.DebugVerbose, "Interface sending bytes", "name", ts.Name, "bytes", len(data), "address", address)
+	if debug.Enabled(debug.DebugVerbose) {
+		debug.Log(debug.DebugVerbose, "Interface sending bytes", "name", ts.Name, "bytes", len(data), "address", address)
+	}
 
 	masked, err := common.ApplyIFACOutbound(ts, data)
 	if err != nil {
-		debug.Log(debug.DebugCritical, "Failed to mask outgoing packet for IFAC", "name", ts.Name, "error", err)
+		debug.Log(debug.DebugError, "Failed to mask outgoing packet for IFAC", "name", ts.Name, "error", err)
 		return err
 	}
 
 	if err := ts.ProcessOutgoing(masked); err != nil {
-		debug.Log(debug.DebugCritical, "Interface failed to send data", "name", ts.Name, "error", err)
+		debug.Log(debug.DebugVerbose, "Interface failed to send data", "name", ts.Name, "error", err)
 		return err
 	}
 
 	ts.updateBandwidthStats(uint64(len(masked)))
+	return nil
+}
+
+// EndpointStatus reports dial-health for this interface's remote endpoint:
+// dial failures, flaps, and active quarantine remaining.
+func (tc *TCPClientInterface) EndpointStatus() EndpointStatus {
+	return tc.reconnect.endpointStatus()
+}
+
+// TCPServerClientInterface is spawned per accepted connection on a
+// TCPServerInterface, matching Python's spawned TCPClientInterface: each
+// socket carries its own registration, counters and tunnel-synthesis state,
+// while the listener itself stays receive-only.
+type TCPServerClientInterface struct {
+	BaseInterface
+	conn         net.Conn
+	peerKey      string
+	parent       *TCPServerInterface
+	kissFraming  bool
+	sendMu       sync.Mutex
+	txFrame      []byte
+	wantsTunnel  bool
+	tunnelID     []byte
+	onDisconnect func()
+}
+
+func newTCPServerClient(conn net.Conn, ts *TCPServerInterface, peerKey string) *TCPServerClientInterface {
+	c := &TCPServerClientInterface{
+		conn:        conn,
+		peerKey:     peerKey,
+		parent:      ts,
+		kissFraming: ts.kissFraming,
+		txFrame:     make([]byte, 0, DefaultMTU*2+4),
+	}
+	// Assign the base fields in place. An inline nested literal gets
+	// rewritten by go fix into promoted fields, which need Go 1.27, but
+	// Haiku's bootstrap is Go 1.26. Copying a premade base trips copylocks.
+	c.Name = "Client on " + ts.Name + "@" + peerKey
+	c.Mode = ts.Mode
+	c.Type = common.IFTypeTCP
+	c.Online = true
+	c.Enabled = true
+	c.MTU = ts.MTU
+	c.Bitrate = ts.Bitrate
+	c.In = true
+	c.Out = true
+	// Python copies the listener's routing and identity config onto the
+	// spawned interface (mode, gravity, hop_limiter, costs, IFAC).
+	ts.Mutex.RLock()
+	c.Gravity = ts.Gravity
+	c.RecursivePRs = ts.RecursivePRs
+	c.AnnouncesFromInternal = ts.AnnouncesFromInternal
+	c.AnnouncesToInternal = ts.AnnouncesToInternal
+	c.DestinationCost = ts.DestinationCost
+	c.DestinationCostSet = ts.DestinationCostSet
+	c.PRCost = ts.PRCost
+	c.PRCostSet = ts.PRCostSet
+	c.IFACIdentity = ts.IFACIdentity
+	c.deferInboundIFAC = ts.deferInboundIFAC
+	c.announceCap = ts.announceCap
+	ts.Mutex.RUnlock()
+	if n, ok := ts.HopLimiter(); ok {
+		c.SetHopLimiter(n)
+	}
+	c.SetTunnelsAllowed(true)
+	c.SetLosslessMedium(true)
+	return c
+}
+
+func (c *TCPServerClientInterface) String() string {
+	return "TCPServerClientInterface[" + c.Name + "]"
+}
+
+// InterfaceHash feeds the tunnel id (Python interface.get_hash()).
+func (c *TCPServerClientInterface) InterfaceHash() []byte {
+	return InterfaceHashFromName(c.Name)
+}
+
+func (c *TCPServerClientInterface) WantsTunnel() bool     { return c.wantsTunnel }
+func (c *TCPServerClientInterface) SetWantsTunnel(v bool) { c.wantsTunnel = v }
+
+func (c *TCPServerClientInterface) TunnelID() []byte {
+	c.Mutex.RLock()
+	defer c.Mutex.RUnlock()
+	return append([]byte(nil), c.tunnelID...)
+}
+
+func (c *TCPServerClientInterface) SetTunnelID(id []byte) {
+	c.Mutex.Lock()
+	defer c.Mutex.Unlock()
+	c.tunnelID = append(c.tunnelID[:0], id...)
+}
+
+// InterfaceConfig makes the spawned conn inherit the listener's config
+// (InterfaceConfigProvider): gravity, costs, hop limiter.
+func (c *TCPServerClientInterface) InterfaceConfig() *common.InterfaceConfig {
+	if c.parent == nil {
+		return nil
+	}
+	return c.parent.cfg
+}
+
+// SpawnedParent returns the owning TCPServerInterface for counter
+// propagation (Python parent_interface).
+func (c *TCPServerClientInterface) SpawnedParent() common.NetworkInterface {
+	return c.parent
+}
+
+func (c *TCPServerClientInterface) SetDisconnectHooks(onDisconnect func()) {
+	c.onDisconnect = onDisconnect
+}
+
+func (c *TCPServerClientInterface) GetConn() net.Conn { return c.conn }
+
+func (c *TCPServerClientInterface) readLoop() {
+	onFrame := func(data []byte) { c.processIncoming(data) }
+	var feed func([]byte)
+	if c.kissFraming {
+		decoder := newKISSStreamDecoder(c.MTU, onFrame)
+		feed = decoder.feed
+	} else {
+		decoder := newTCPHDLCStreamDecoder(c.MTU, onFrame)
+		feed = decoder.feed
+	}
+	buf := make([]byte, streamReadSize(c.MTU))
+	for {
+		n, err := c.conn.Read(buf)
+		if n == 0 {
+			if err != nil {
+				break
+			}
+			pauseZeroRead(nil)
+			continue
+		}
+		feed(buf[:n])
+		if err != nil {
+			break
+		}
+	}
+	c.Mutex.Lock()
+	c.Online = false
+	c.Mutex.Unlock()
+	if c.parent != nil {
+		c.parent.spawnMu.Lock()
+		delete(c.parent.spawned, c.peerKey)
+		c.parent.spawnMu.Unlock()
+	}
+	if c.onDisconnect != nil {
+		c.onDisconnect()
+	}
+}
+
+// processIncoming mirrors BaseInterface.ProcessIncomingFrom but hands the
+// packet callback the spawned client itself, not the embedded base, so the
+// tunnel handler sees this connection's own synthesis state.
+func (c *TCPServerClientInterface) processIncoming(data []byte) {
+	c.Mutex.Lock()
+	c.RxPackets++
+	c.Mutex.Unlock()
+
+	if !admitIncomingFrom(c, c.Name, data, c.peerKey) {
+		return
+	}
+
+	c.Mutex.RLock()
+	deferInbound := c.deferInboundIFAC
+	c.Mutex.RUnlock()
+
+	payload := data
+	if !deferInbound {
+		var ok bool
+		payload, ok = common.ApplyIFACInbound(c, data)
+		if !ok {
+			debug.Log(debug.DebugVerbose, "Dropped packet failing IFAC policy", "name", c.Name, "size", len(data))
+			return
+		}
+	}
+
+	if cb := c.GetPacketCallback(); cb != nil {
+		cb(payload, c)
+	}
+}
+
+func (c *TCPServerClientInterface) ProcessIncoming(data []byte) {
+	c.processIncoming(data)
+}
+
+func (c *TCPServerClientInterface) ProcessOutgoing(data []byte) error {
+	c.Mutex.RLock()
+	online := c.Online
+	c.Mutex.RUnlock()
+	if !online {
+		return fmt.Errorf("interface offline")
+	}
+
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+
+	var frame []byte
+	if c.kissFraming {
+		frame = appendFrameKISS(c.txFrame[:0], data)
+	} else {
+		frame = appendFrameHDLC(c.txFrame[:0], data)
+	}
+	c.txFrame = frame
+
+	if _, err := c.conn.Write(frame); err != nil {
+		debug.Log(debug.DebugVerbose, "TCP spawned client write failed", "name", c.Name, "error", err)
+		return err
+	}
+	return nil
+}
+
+func (c *TCPServerClientInterface) Send(data []byte, address string) error {
+	if err := common.RejectReceiveOnly(c); err != nil {
+		return err
+	}
+	masked, err := common.ApplyIFACOutbound(c, data)
+	if err != nil {
+		debug.Log(debug.DebugError, "Failed to mask outgoing packet for IFAC", "name", c.Name, "error", err)
+		return err
+	}
+	if err := c.ProcessOutgoing(masked); err != nil {
+		debug.Log(debug.DebugVerbose, "Interface failed to send data", "name", c.Name, "error", err)
+		return err
+	}
+	c.updateBandwidthStats(uint64(len(masked)))
+	return nil
+}
+
+// zeroReadBackoff is the pause after a stream Read returns no bytes and no
+// error. Blocking readers almost never do that. A tight retry would spin.
+const zeroReadBackoff = 50 * time.Millisecond
+
+// pauseZeroRead reports whether the caller should read again. False means done
+// closed during the wait.
+func pauseZeroRead(done <-chan struct{}) bool {
+	timer := time.NewTimer(zeroReadBackoff)
+	defer timer.Stop()
+	if done == nil {
+		<-timer.C
+		return true
+	}
+	select {
+	case <-done:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (c *TCPServerClientInterface) Detach() {
+	c.Detached = true
+	c.Online = false
+	_ = c.conn.Close()
+}
+
+func (c *TCPServerClientInterface) Stop() error {
+	c.Detach()
 	return nil
 }

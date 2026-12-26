@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestTransportLeak(t *testing.T) {
@@ -23,7 +23,7 @@ func TestTransportLeak(t *testing.T) {
 		tr := NewTransport(cfg)
 		// Give it a tiny bit of time to start the goroutine
 		time.Sleep(1 * time.Millisecond)
-		tr.Close()
+		_ = tr.Close()
 	}
 
 	// Wait for goroutines to finish

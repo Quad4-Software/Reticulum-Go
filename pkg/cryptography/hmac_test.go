@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cryptography
@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"testing"
 
-	"quad4/pbt/pkg/pbt"
+	"git.quad4.io/libraries/pbt/pkg/pbt"
 )
 
 func TestGenerateHMACKey(t *testing.T) {
@@ -19,7 +19,7 @@ func TestGenerateHMACKey(t *testing.T) {
 				t.Fatalf("GenerateHMACKey(%d) failed: %v", size, err)
 			}
 			if len(key) != size {
-				t.Errorf("GenerateHMACKey(%d) returned key of length %d; want %d", size, len(key), size)
+				t.Errorf("GenerateHMACKey(%d) returned key of length %d. Want %d", size, len(key), size)
 			}
 
 			// Check if key is not all zeros (basic check for randomness)
@@ -48,7 +48,7 @@ func TestComputeAndValidateHMAC(t *testing.T) {
 	// Compute HMAC
 	computedHMAC := ComputeHMAC(key, message)
 	if len(computedHMAC) != 32 { // SHA256 output size
-		t.Errorf("ComputeHMAC returned HMAC of length %d; want 32", len(computedHMAC))
+		t.Errorf("ComputeHMAC returned HMAC of length %d. Want 32", len(computedHMAC))
 	}
 
 	// Validate correct HMAC
@@ -86,17 +86,11 @@ func TestComputeAndValidateHMAC(t *testing.T) {
 }
 
 func TestPBTHMACValidate(t *testing.T) {
-	keyMsg := pbt.Tuple2(
-		"keyMsg",
+	prop := pbt.ForAll2(
+		"hmac validate accepts computed mac and rejects tamper",
 		byteSliceNonEmpty(64),
 		byteSliceMaybeEmpty(2048),
-	)
-	prop := pbt.ForAll(
-		"hmac validate accepts computed mac and rejects tamper",
-		keyMsg,
-		func(in pbt.Tuple2Value[[]byte, []byte]) bool {
-			key := in.First
-			msg := in.Second
+		func(key, msg []byte) bool {
 			mac := ComputeHMAC(key, msg)
 			if !ValidateHMAC(key, msg, mac) {
 				return false

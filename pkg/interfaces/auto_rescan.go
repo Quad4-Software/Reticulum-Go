@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -8,9 +8,10 @@ package interfaces
 import (
 	"fmt"
 	"net"
+	"slices"
 	"time"
 
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 const autoRescanInterval = 10 * time.Second
@@ -19,6 +20,14 @@ const autoRescanInterval = 10 * time.Second
 func (ai *AutoInterface) SetWatchInterfaces(enabled bool) {
 	ai.Mutex.Lock()
 	ai.watchInterfaces = enabled
+	// Keep the netwatch subscription in step so toggling at runtime applies
+	// immediately, not only on the next Start.
+	if enabled && ai.Online && ai.netwatchUnsub == nil {
+		ai.netwatchUnsub = netwatchSubscribe(ai.onNetworkChange)
+	} else if !enabled && ai.netwatchUnsub != nil {
+		ai.netwatchUnsub()
+		ai.netwatchUnsub = nil
+	}
 	ai.Mutex.Unlock()
 }
 
@@ -79,6 +88,11 @@ func (ai *AutoInterface) RescanInterfaces() error {
 
 func (ai *AutoInterface) removeInterface(name string) {
 	ai.Mutex.Lock()
+	if adopted, ok := ai.adoptedInterfaces[name]; ok {
+		ai.linkLocalAddrs = slices.DeleteFunc(ai.linkLocalAddrs, func(a string) bool {
+			return a == adopted.linkLocalAddr
+		})
+	}
 	delete(ai.adoptedInterfaces, name)
 	delete(ai.multicastEchoes, name)
 	delete(ai.timedOutInterfaces, name)

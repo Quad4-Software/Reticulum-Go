@@ -1,28 +1,31 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package librns
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
 )
 
 const requestResponseTimeout = 30 * time.Second
 
 type nodeRecord struct {
-	handle       uint64
-	node         *node.Node
-	identity     *identity.Identity
+	handle uint64
+	node   *node.Node
+	// started and identity are touched from arbitrary embedder threads.
+	identity     atomic.Pointer[identity.Identity]
 	queue        *eventQueue
 	destinations map[uint64]*destination.Destination
 	links        map[uint64]*linkRecord
-	started      bool
+	started      atomic.Bool
+	configPath   string
 
 	pendingMu sync.Mutex
 	pending   map[string]chan any
@@ -31,13 +34,34 @@ type nodeRecord struct {
 	callback EventCallback
 	cbStop   chan struct{}
 	cbDone   chan struct{}
+	// inCallback is set while drainEvents is inside the user callback.
+	// A reentrant stop (rns_node_destroy or rns_set_event_callback called
+	// from the callback on the same goroutine) must not wait for cbDone,
+	// or both sides block forever.
+	inCallback atomic.Bool
 }
 
 type linkRecord struct {
-	link        *link.Link
-	id          []byte
+	// link and established are written by transport callbacks on other
+	// goroutines. id is written during establishment (the transport assigns
+	// linkID inside Establish) and read by FFI threads.
+	link        atomic.Pointer[link.Link]
 	nodeID      uint64
-	established bool
+	established atomic.Bool
+	idMu        sync.RWMutex
+	id          []byte
+}
+
+func (lr *linkRecord) linkIDBytes() []byte {
+	lr.idMu.RLock()
+	defer lr.idMu.RUnlock()
+	return append([]byte(nil), lr.id...)
+}
+
+func (lr *linkRecord) setLinkID(id []byte) {
+	lr.idMu.Lock()
+	lr.id = append([]byte(nil), id...)
+	lr.idMu.Unlock()
 }
 
 type identityRecord struct {
@@ -134,13 +158,16 @@ func (n *nodeRecord) stopCallback() {
 	n.cbMu.Unlock()
 	if stop != nil {
 		close(stop)
-		<-done
+		if !n.inCallback.Load() {
+			<-done
+		}
 	}
 }
 
-func newNodeRecord(n *node.Node) *nodeRecord {
+func newNodeRecord(n *node.Node, configPath string) *nodeRecord {
 	return &nodeRecord{
 		node:         n,
+		configPath:   configPath,
 		queue:        newEventQueue(defaultQueueCapacity),
 		destinations: make(map[uint64]*destination.Destination),
 		links:        make(map[uint64]*linkRecord),

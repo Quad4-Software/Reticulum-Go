@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestEstablishRequiresPath(t *testing.T) {
@@ -21,7 +21,7 @@ func TestEstablishRequiresPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := transport.NewTransport(nil)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	dest, err := destination.New(id, destination.Out, destination.Single, "test", tr, "link")
 	if err != nil {
@@ -56,7 +56,7 @@ func TestEstablishRequiresTransport(t *testing.T) {
 
 func TestEstablishRequiresDestination(t *testing.T) {
 	tr := transport.NewTransport(nil)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	l := NewLink(nil, tr, nil, nil, nil)
 	err := l.Establish()
 	if !errors.Is(err, common.ErrLinkDestinationRequired) {
@@ -70,7 +70,7 @@ func TestEstablishRejectsInFlightAndSettled(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := transport.NewTransport(nil)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	dest, err := destination.New(id, destination.Out, destination.Single, "test", tr, "link")
 	if err != nil {
 		t.Fatal(err)

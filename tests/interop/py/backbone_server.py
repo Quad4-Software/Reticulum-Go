@@ -16,6 +16,9 @@ if _reticulum_path:
     sys.path.insert(0, os.path.abspath(_reticulum_path))
 
 import RNS  # noqa: E402
+RNS.Transport.DESTINATION_VALUE = float(os.environ.get("DEST_VALUE", "8"))
+RNS.Transport.DESTINATION_COST = float(os.environ.get("DEST_COST", "8"))
+
 
 INTEROP_APP = "interop_pygo"
 INTEROP_ASPECT = "backbone"

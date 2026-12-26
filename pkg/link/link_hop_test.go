@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestValidateLinkProof_HopMismatch(t *testing.T) {
@@ -21,7 +21,7 @@ func TestValidateLinkProof_HopMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	dest, err := destination.New(ident, destination.Out, destination.Single, "app", tr, "peer")
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestValidateLinkProof_HopMismatch(t *testing.T) {
 		Context:         packet.ContextLRProof,
 		DestinationType: DestTypeLink,
 		DestinationHash: l.linkID,
-		Hops:            5, // wire 5 → accounted 6 on wan
+		Hops:            5, // wire 5 to accounted 6 on wan
 		Data:            bytes.Repeat([]byte{0xAB}, identity.SigLength/8+KeySize),
 	}
 	err = l.ValidateLinkProof(proof, iface)
@@ -60,7 +60,7 @@ func TestValidateLinkProof_AccountedHopsMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	dest, err := destination.New(ident, destination.Out, destination.Single, "app", tr, "peer")
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestValidateLinkProof_AccountedHopsMatch(t *testing.T) {
 		Context:         packet.ContextLRProof,
 		DestinationType: DestTypeLink,
 		DestinationHash: l.linkID,
-		Hops:            0, // wire 0 → accounted 1
+		Hops:            0, // wire 0 to accounted 1
 		Data:            bytes.Repeat([]byte{0xCD}, identity.SigLength/8+KeySize),
 	}
 	err = l.ValidateLinkProof(proof, iface)
@@ -103,7 +103,7 @@ func TestValidateLinkProof_UnknownHopsAllowsAny(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	dest, err := destination.New(ident, destination.Out, destination.Single, "app", tr, "peer")
 	if err != nil {
 		t.Fatal(err)

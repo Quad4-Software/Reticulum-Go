@@ -4,8 +4,6 @@ name: Self-check Android
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "30 5 * * 1"
 
 concurrency:
   group: selfcheck-android-${{ github.ref }}
@@ -15,7 +13,23 @@ permissions:
   contents: read
 
 env:
-  CI_GO_VERSION: "1.26.6"
+  # harden-runner egress allowlist (block mode). One union list covers
+  # every job in this workflow.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+    dl.google.com:443
+    repo1.maven.org:443
+    api.adoptium.net:443
+  CI_GO_VERSION: "1.27.5"
   GOFLAGS: -mod=vendor
   GOPROXY: "off"
   GOTOOLCHAIN: local
@@ -26,11 +40,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.CI_GO_VERSION }}
           check-latest: false
@@ -42,20 +64,23 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Build android arm64 self-check binary
+      - name: Build android amd64 self-check binary
         env:
-          CGO_ENABLED: "0"
           GOOS: android
-          GOARCH: arm64
+          GOARCH: amd64
+        # android/amd64 requires external linking, so link with the NDK
+        # clang preinstalled on the runner image.
         run: |
-          mkdir -p bin/android/arm64
-          go build -ldflags="-s -w" -o bin/android/arm64/reticulum-go ./cmd/reticulum-go
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang"
+          mkdir -p bin/android/amd64
+          CGO_ENABLED=1 CC="$CC" go build -ldflags="-s -w" -o bin/android/amd64/reticulum-go ./cmd/reticulum-go
 
       - name: Run emulator and self-check
-        uses: reactivecircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 30
-          arch: arm64-v8a
+          arch: x86_64
           target: default
           force-avd-creation: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none

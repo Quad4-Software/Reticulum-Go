@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rgosh
@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"io"
 
-	"quad4/bzip2/pkg/bzip2"
+	"git.quad4.io/libraries/bzip2/pkg/bzip2"
 )
 
 func compressMaybe(data []byte) (out []byte, compressed bool) {

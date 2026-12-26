@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // relayIface is a tracking NetworkInterface used by the relay tests. It
@@ -58,6 +58,25 @@ func (r *relayIface) snapshot() [][]byte {
 	return out
 }
 
+func waitRelaySends(t *testing.T, tr *Transport, iface *relayIface, want int) [][]byte {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		tr.processDelayedAnnounceJobs()
+		got := iface.snapshot()
+		if len(got) == want {
+			return got
+		}
+		if len(got) > want {
+			t.Fatalf("announce forwards = %d, want %d", len(got), want)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("announce forwards = %d, want %d", len(got), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func mustIdentity(t *testing.T) *identity.Identity {
 	t.Helper()
 	id, err := identity.New()
@@ -65,6 +84,20 @@ func mustIdentity(t *testing.T) *identity.Identity {
 		t.Fatalf("identity.New: %v", err)
 	}
 	return id
+}
+
+// unstampedTestConfig returns a config with the RNS 1.6.1 stamp-generation
+// defaults forced off for tests that exercise the synchronous
+// request-path / announce emission paths.
+func unstampedTestConfig(transport bool) *common.ReticulumConfig {
+	return &common.ReticulumConfig{
+		EnableTransport: transport,
+		Stamps: common.StampsConfig{
+			EnforceStampsSet:     true,
+			StampDestinationsSet: true,
+			StampPRsSet:          true,
+		},
+	}
 }
 
 // buildHT2Packet hand-rolls a HeaderType2 data packet so the relay
@@ -92,8 +125,8 @@ func buildHT2Packet(transportID, destHash []byte, hops byte, payload []byte) []b
 // outbound copy must contain the next hop transport id (not ours) and
 // must land on the corresponding interface.
 func TestForwardTransportPacketRewritesNextHop(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	id := mustIdentity(t)
 	tr.SetIdentity(id)
 
@@ -150,8 +183,8 @@ func TestForwardTransportPacketRewritesNextHop(t *testing.T) {
 // addressed packet, matching Transport.inbound's remaining_hops==1
 // branch.
 func TestForwardTransportPacketLastHopStripsHeader(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	id := mustIdentity(t)
 	tr.SetIdentity(id)
 
@@ -200,8 +233,8 @@ func TestForwardTransportPacketLastHopStripsHeader(t *testing.T) {
 // packets addressed to our transport id are dropped (returns true,
 // nothing forwarded) instead of being silently relayed.
 func TestForwardTransportPacketDisabledByConfig(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 	id := mustIdentity(t)
 	tr.SetIdentity(id)
 
@@ -229,8 +262,8 @@ func TestForwardTransportPacketDisabledByConfig(t *testing.T) {
 // drop it when no destination exists). The relay must not transmit
 // anything on outbound interfaces in that case.
 func TestForwardTransportPacketIgnoresOtherTransportID(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	in := newRelayIface("in")
@@ -252,11 +285,63 @@ func TestForwardTransportPacketIgnoresOtherTransportID(t *testing.T) {
 	}
 }
 
+// TestForeignTransportIDLinkRequestDropped verifies Python
+// Transport.packet_filter parity: a HeaderType2 link request whose
+// transport_id addresses a different transport instance is dropped at
+// the filter. It previously fell through to relayBridgedLinkRequest,
+// which stripped the header and re-originated the request, emitting
+// relay traffic Python would never produce.
+func TestForeignTransportIDLinkRequestDropped(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
+	tr.SetIdentity(mustIdentity(t))
+
+	in := newRelayIface("in")
+	out := newRelayIface("out")
+	_ = tr.RegisterInterface("in", in)
+	_ = tr.RegisterInterface("out", out)
+
+	destHash := bytes.Repeat([]byte{0xAA}, 16)
+	tr.UpdatePath(destHash, destHash, "out", 2)
+
+	ht1, _ := buildHT1LinkRequest(t, destHash)
+	foreign := bytes.Repeat([]byte{0xEE}, 16)
+	wrapped, err := insertHeaderType2(ht1, 0, foreign)
+	if err != nil {
+		t.Fatalf("insertHeaderType2: %v", err)
+	}
+	tr.HandlePacket(wrapped, in)
+
+	time.Sleep(150 * time.Millisecond)
+	if n := len(out.snapshot()); n != 0 {
+		t.Fatalf("foreign-tid link request produced %d relay packets, want 0", n)
+	}
+
+	// The same request addressed to our transport identity must still
+	// relay, proving the drop is specific to foreign transport ids.
+	ours, err := insertHeaderType2(ht1, 0, tr.ourTransportID())
+	if err != nil {
+		t.Fatalf("insertHeaderType2: %v", err)
+	}
+	tr.HandlePacket(ours, in)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if n := len(out.snapshot()); n >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := len(out.snapshot()); n != 1 {
+		t.Fatalf("addressed-to-us link request relayed %d packets, want 1", n)
+	}
+}
+
 // TestRelayBridgedLinkRequestForwardsHT1 verifies HeaderType1 link requests are
 // relayed across a known path when the destination is not local.
 func TestRelayBridgedLinkRequestForwardsHT1(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("in")
 	out := newRelayIface("out")
@@ -310,8 +395,8 @@ func TestRelayBridgedLinkRequestForwardsHT1(t *testing.T) {
 // link requests are wrapped with HeaderType2 and the next transport hop so
 // mesh peers will accept and forward them.
 func TestRelayBridgedLinkRequestInsertsHT2ForMultiHop(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("in")
 	out := newRelayIface("out")
@@ -382,8 +467,8 @@ func TestRelayBridgedLinkRequestInsertsHT2ForMultiHop(t *testing.T) {
 // TestLinkProofRelayViaLinkTable verifies forged LR proofs are not forwarded
 // through the link relay table (signature gate).
 func TestLinkProofRelayViaLinkTable(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("in")
 	out := newRelayIface("out")
@@ -425,6 +510,99 @@ func TestLinkProofRelayViaLinkTable(t *testing.T) {
 	}
 }
 
+func buildHT1LinkProof(t *testing.T, linkID []byte, context byte, hops byte, payload []byte) *packet.Packet {
+	t.Helper()
+	flags := byte(0)
+	flags |= (packet.HeaderType1 << 6) & packet.HeaderMaskHeaderType
+	flags |= (packet.PropagationBroadcast << 4) & packet.HeaderMaskTransportType
+	flags |= (packet.DestinationLink << 2) & packet.HeaderMaskDestinationType
+	flags |= packet.PacketTypeProof & packet.HeaderMaskPacketType
+
+	raw := make([]byte, 0, 2+16+1+len(payload))
+	raw = append(raw, flags, hops)
+	raw = append(raw, linkID...)
+	raw = append(raw, context)
+	raw = append(raw, payload...)
+
+	pkt := &packet.Packet{Raw: raw}
+	if err := pkt.Unpack(); err != nil {
+		t.Fatalf("unpack link proof: %v", err)
+	}
+	if pkt.DestinationType != packet.DestinationLink {
+		t.Fatalf("destination type = %d, want DestinationLink", pkt.DestinationType)
+	}
+	return pkt
+}
+
+// TestLinkReceiptProofRelayViaLinkTable ensures context-none link proofs
+// relay through the link table like Python Transport._inbound, separate
+// from reverse-table opportunistic receipts and from LRPROOF signature gating.
+func TestLinkReceiptProofRelayViaLinkTable(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
+
+	in := newRelayIface("in")
+	out := newRelayIface("out")
+
+	linkID := bytes.Repeat([]byte{0x77}, 16)
+	destHash := bytes.Repeat([]byte{0x88}, 16)
+	tr.linkTable.put(linkID, &LinkRelayEntry{
+		NextHop:         bytes.Repeat([]byte{0xBB}, 16),
+		NextHopIface:    out,
+		ReceivedIface:   in,
+		RemainingHops:   1,
+		TakenHops:       1,
+		DestinationHash: destHash,
+		ProofTimeout:    time.Now().Add(time.Hour),
+		Timestamp:       time.Now(),
+		OriginalLinkID:  linkID,
+		Validated:       true,
+	})
+
+	unknownID := bytes.Repeat([]byte{0x99}, 16)
+	unknown := buildHT1LinkProof(t, unknownID, packet.ContextNone, 0, []byte{0xaa, 0xbb})
+	tr.handleProofPacket(unknown, out)
+	if got := in.snapshot(); len(got) != 0 {
+		t.Fatalf("unknown link id proof must not relay, got %d packets", len(got))
+	}
+	if got := out.snapshot(); len(got) != 0 {
+		t.Fatalf("unknown link id proof must not forward out, got %d packets", len(got))
+	}
+
+	proof := buildHT1LinkProof(t, linkID, packet.ContextNone, 0, []byte{0x01, 0x02, 0x03, 0x04})
+	tr.handleProofPacket(proof, out)
+	gotIn := in.snapshot()
+	if len(gotIn) != 1 {
+		t.Fatalf("responder proof return: expected 1 packet on in, got %d", len(gotIn))
+	}
+	if gotIn[0][1] != 0x01 {
+		t.Fatalf("return proof hops = %d, want 1 (accounted from wire 0)", gotIn[0][1])
+	}
+
+	in.mu.Lock()
+	in.sent = nil
+	in.mu.Unlock()
+	out.mu.Lock()
+	out.sent = nil
+	out.mu.Unlock()
+
+	proofBack := buildHT1LinkProof(t, linkID, packet.ContextNone, 0, []byte{0x05, 0x06, 0x07, 0x08})
+	tr.handleProofPacket(proofBack, in)
+	gotOut := out.snapshot()
+	if len(gotOut) != 1 {
+		t.Fatalf("initiator-side proof: expected 1 packet on out, got %d", len(gotOut))
+	}
+	if gotOut[0][1] != 0x01 {
+		t.Fatalf("initiator proof hops = %d, want 1", gotOut[0][1])
+	}
+
+	lrProof := buildHT1LinkProof(t, linkID, packet.ContextLRProof, 0, []byte{0x01, 0x02, 0x03, 0x04})
+	tr.handleProofPacket(lrProof, out)
+	if got := in.snapshot(); len(got) != 0 {
+		t.Fatalf("LRPROOF must not use link-receipt relay path, got %d packets", len(got))
+	}
+}
+
 // TestRecordLinkRelayUsesWireLinkID verifies relay registration keys match
 // endpoint link IDs derived from the link request wire format.
 func TestRecordLinkRelayUsesWireLinkID(t *testing.T) {
@@ -457,15 +635,15 @@ func TestRecordLinkRelayUsesWireLinkID(t *testing.T) {
 		t.Fatal("test vector accidentally matches deprecated sha256(dest+data) algorithm")
 	}
 
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	in := newRelayIface("in")
 	out := newRelayIface("out")
 	_ = tr.RegisterInterface("in", in)
 	_ = tr.RegisterInterface("out", out)
 	tr.UpdatePath(destHash, destHash, "out", 1)
 
-	tr.recordLinkRelay(pkt, raw, in, &common.Path{
+	tr.recordLinkRelay(raw, in, &common.Path{
 		NextHop:   destHash,
 		Interface: out,
 		HopCount:  1,
@@ -497,8 +675,8 @@ func TestRecordLinkRelayProofTimeoutUsesOutboundBitrate(t *testing.T) {
 		t.Fatalf("unpack link request: %v", err)
 	}
 
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	in := newRelayIface("in")
 	out := &bitrateIface{}
 	out.BaseInterface = interfaces.NewBaseInterface("radio", common.IFTypeUDP, true)
@@ -508,7 +686,7 @@ func TestRecordLinkRelayProofTimeoutUsesOutboundBitrate(t *testing.T) {
 	_ = tr.RegisterInterface("radio", out)
 
 	before := time.Now()
-	tr.recordLinkRelay(pkt, raw, in, &common.Path{
+	tr.recordLinkRelay(raw, in, &common.Path{
 		NextHop:   destHash,
 		Interface: out,
 		HopCount:  1,
@@ -535,8 +713,8 @@ func sha256LinkID(dest, data []byte) []byte {
 // id) from the opposite direction. The data must be forwarded back out
 // the original receiving interface.
 func TestLinkRelayBidirectional(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("in")
 	out := newRelayIface("out")
@@ -562,8 +740,8 @@ func TestLinkRelayBidirectional(t *testing.T) {
 	raw = append(raw, []byte{0x01, 0x02, 0x03, 0x04}...)
 	origHops := raw[1]
 
-	if !tr.forwardLinkData(raw, in) {
-		t.Fatal("forwardLinkData returned false on known link id (in->out direction)")
+	if !tr.forwardLinkData(raw[2:18], raw, in) {
+		t.Fatal("forwardLinkData returned false on known link id (in to out direction)")
 	}
 	if raw[1] != origHops {
 		t.Fatalf("forwardLinkData mutated caller buffer hops: got %d want %d", raw[1], origHops)
@@ -576,15 +754,15 @@ func TestLinkRelayBidirectional(t *testing.T) {
 		t.Fatalf("forwarded hops = %d, want 1 (accounted)", gotOut[0][1])
 	}
 
-	// Return path from next-hop iface: wire 0 → accounted 1 == RemainingHops.
+	// Return path from next-hop iface: wire 0 to accounted 1 == RemainingHops.
 	ret := make([]byte, 0, 2+16+1+4)
 	ret = append(ret, 0x00, 0x00)
 	ret = append(ret, linkID...)
 	ret = append(ret, packet.ContextNone)
 	ret = append(ret, []byte{0x01, 0x02, 0x03, 0x04}...)
 
-	if !tr.forwardLinkData(ret, out) {
-		t.Fatal("forwardLinkData returned false on known link id (out->in direction)")
+	if !tr.forwardLinkData(ret[2:18], ret, out) {
+		t.Fatal("forwardLinkData returned false on known link id (out to in direction)")
 	}
 	gotIn := in.snapshot()
 	if len(gotIn) != 1 {
@@ -598,8 +776,8 @@ func TestLinkRelayBidirectional(t *testing.T) {
 // TestLocalClientLinkHopSpoofing ensures shared-instance local clients do not
 // consume a hop on link request or identify relay, matching Python Transport.
 func TestLocalClientLinkHopSpoofing(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("local-client")
 	in.Type = common.IFTypeUnix
@@ -661,7 +839,7 @@ func TestLocalClientLinkHopSpoofing(t *testing.T) {
 	out.sent = nil
 	out.mu.Unlock()
 
-	if !tr.forwardLinkData(ident, in) {
+	if !tr.forwardLinkData(ident[2:18], ident, in) {
 		t.Fatal("forwardLinkData should relay identify from local client")
 	}
 	identFwd := out.snapshot()
@@ -672,14 +850,14 @@ func TestLocalClientLinkHopSpoofing(t *testing.T) {
 		t.Fatalf("identify hops = %d, want 0", identFwd[0][1])
 	}
 
-	// Proof returning from WAN: wire 3 → accounted 4 == RemainingHops.
+	// Proof returning from WAN: wire 3 to accounted 4 == RemainingHops.
 	proof := make([]byte, 0, 2+16+1+4)
 	proof = append(proof, 0x00, 0x03)
 	proof = append(proof, linkID...)
 	proof = append(proof, packet.ContextLRProof)
 	proof = append(proof, []byte{0x01, 0x02, 0x03, 0x04}...)
 
-	if !tr.forwardLinkData(proof, out) {
+	if !tr.forwardLinkData(proof[2:18], proof, out) {
 		t.Fatal("forwardLinkData should relay proof from wan")
 	}
 	proofFwd := in.snapshot()
@@ -714,8 +892,8 @@ func buildHT1LinkRequest(t *testing.T, destHash []byte) ([]byte, *packet.Packet)
 // rngit / Python shared-instance case: enable_transport = no must still
 // forward LINKREQUEST from a local client onto a known path.
 func TestRelayBridgedLinkRequestFromLocalClientWhenTransportDisabled(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 
 	in := newLocalClientRelayIface("local-client")
 	out := newRelayIface("wan")
@@ -744,11 +922,11 @@ func TestRelayBridgedLinkRequestFromLocalClientWhenTransportDisabled(t *testing.
 
 // TestHandleLinkRequestFromLocalClientWhenTransportDisabled drives the
 // inbound packet path Python rngit uses: a 1-hop dest is wrapped as
-// HeaderType2 toward the next hop (not this instance) and sent on the
+// HeaderType2 toward this instance's transport identity and sent on the
 // local-client socket. enable_transport = no must still bridge it.
 func TestHandleLinkRequestFromLocalClientWhenTransportDisabled(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	in := newLocalClientRelayIface("local-client")
@@ -760,7 +938,7 @@ func TestHandleLinkRequestFromLocalClientWhenTransportDisabled(t *testing.T) {
 	tr.UpdatePath(destHash, destHash, "wan", 1)
 
 	ht1, _ := buildHT1LinkRequest(t, destHash)
-	wrapped, err := insertHeaderType2(ht1, 0, destHash)
+	wrapped, err := insertHeaderType2(ht1, 0, tr.ourTransportID())
 	if err != nil {
 		t.Fatalf("insertHeaderType2: %v", err)
 	}
@@ -779,8 +957,8 @@ func TestHandleLinkRequestFromLocalClientWhenTransportDisabled(t *testing.T) {
 // non-local-client LINKREQUEST is still claimed and dropped when this
 // node is not a transport.
 func TestRelayBridgedLinkRequestDropsWANWhenTransportDisabled(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("wan-in")
 	out := newRelayIface("wan-out")
@@ -803,8 +981,8 @@ func TestRelayBridgedLinkRequestDropsWANWhenTransportDisabled(t *testing.T) {
 // returning link data for a relay table entry that belongs to a local
 // client, even when enable_transport is no.
 func TestLinkRelayLocalClientWhenTransportDisabled(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 
 	in := newLocalClientRelayIface("local-client")
 	out := newRelayIface("wan")
@@ -824,7 +1002,7 @@ func TestLinkRelayLocalClientWhenTransportDisabled(t *testing.T) {
 	ident = append(ident, packet.ContextLinkIdentify)
 	ident = append(ident, []byte{0xde, 0xad, 0xbe, 0xef}...)
 
-	if !tr.forwardLinkData(ident, in) {
+	if !tr.forwardLinkData(ident[2:18], ident, in) {
 		t.Fatal("forwardLinkData should relay identify from local client")
 	}
 	if n := len(out.snapshot()); n != 1 {
@@ -837,7 +1015,7 @@ func TestLinkRelayLocalClientWhenTransportDisabled(t *testing.T) {
 	proof = append(proof, packet.ContextNone)
 	proof = append(proof, []byte{0x01, 0x02, 0x03, 0x04}...)
 
-	if !tr.forwardLinkData(proof, out) {
+	if !tr.forwardLinkData(proof[2:18], proof, out) {
 		t.Fatal("forwardLinkData should relay return traffic to local client")
 	}
 	if n := len(in.snapshot()); n != 1 {
@@ -850,8 +1028,8 @@ func TestLinkRelayLocalClientWhenTransportDisabled(t *testing.T) {
 // (hops==1 wrap onto the shared instance) even when we are not a
 // transport node.
 func TestForwardTransportPacketFromLocalClientWhenTransportDisabled(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 	id := mustIdentity(t)
 	tr.SetIdentity(id)
 
@@ -879,8 +1057,8 @@ func TestForwardTransportPacketFromLocalClientWhenTransportDisabled(t *testing.T
 
 // TestLinkRelayHopMismatchDrops verifies hop-gated link relay drops bad packets.
 func TestLinkRelayHopMismatchDrops(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("in")
 	out := newRelayIface("out")
@@ -899,7 +1077,7 @@ func TestLinkRelayHopMismatchDrops(t *testing.T) {
 	raw = append(raw, linkID...)
 	raw = append(raw, packet.ContextNone)
 
-	if !tr.forwardLinkData(raw, in) {
+	if !tr.forwardLinkData(raw[2:18], raw, in) {
 		t.Fatal("should claim known link id even when dropping")
 	}
 	if n := len(out.snapshot()); n != 0 {
@@ -910,8 +1088,8 @@ func TestLinkRelayHopMismatchDrops(t *testing.T) {
 // TestLinkRelayDisabledByConfig confirms link data forwarding is gated
 // on EnableTransport even when an entry exists.
 func TestLinkRelayDisabledByConfig(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("in")
 	out := newRelayIface("out")
@@ -929,7 +1107,7 @@ func TestLinkRelayDisabledByConfig(t *testing.T) {
 	raw = append(raw, linkID...)
 	raw = append(raw, packet.ContextNone)
 
-	if !tr.forwardLinkData(raw, in) {
+	if !tr.forwardLinkData(raw[2:18], raw, in) {
 		t.Fatal("forwardLinkData should claim packet (drop) when transport disabled")
 	}
 	if n := len(out.snapshot()) + len(in.snapshot()); n != 0 {
@@ -947,8 +1125,8 @@ func TestLinkRelayDisabledByConfig(t *testing.T) {
 
 // interfaces saw a Send call and the receive interface saw none.
 func TestRebroadcastPathRequestSkipsExcludedIface(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	in := newRelayIface("in")
@@ -960,7 +1138,7 @@ func TestRebroadcastPathRequestSkipsExcludedIface(t *testing.T) {
 
 	destHash := bytes.Repeat([]byte{0x42}, 16)
 
-	tr.rebroadcastPathRequest(destHash, nil, []byte("test-tag-12345678"), in)
+	tr.rebroadcastPathRequest(destHash, nil, []byte("test-tag-12345678"), nil, in)
 
 	if got := len(in.snapshot()); got != 0 {
 		t.Errorf("rebroadcast leaked back to receive interface: %d packets", got)
@@ -973,11 +1151,64 @@ func TestRebroadcastPathRequestSkipsExcludedIface(t *testing.T) {
 	}
 }
 
+// TestRebroadcastPathRequestNilTagFansOut is the regression for relayed
+// discovery path requests egressing on a single interface: drainDiscoveryPRs
+// passes a nil tag, which used to make the first requestPath call consume
+// the per-destination throttle and mint its own random tag while every
+// later interface was suppressed. Python reuses one tag across the fan-out.
+func TestRebroadcastPathRequestNilTagFansOut(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
+	tr.SetIdentity(mustIdentity(t))
+
+	in := newRelayIface("in")
+	a := newRelayIface("ifaceA")
+	b := newRelayIface("ifaceB")
+	_ = tr.RegisterInterface("in", in)
+	_ = tr.RegisterInterface("ifaceA", a)
+	_ = tr.RegisterInterface("ifaceB", b)
+
+	destHash := bytes.Repeat([]byte{0x42}, 16)
+
+	// Nil tag is what drainDiscoveryPRs passes for relayed requests.
+	tr.rebroadcastPathRequest(destHash, nil, nil, nil, in)
+
+	gotA := a.snapshot()
+	gotB := b.snapshot()
+	if len(gotA) != 1 || len(gotB) != 1 {
+		t.Fatalf("relayed PR fan-out = %d/%d packets, want 1/1", len(gotA), len(gotB))
+	}
+
+	// Both emissions must carry the same request tag so the path
+	// response correlates back to the original requester.
+	tagA := pathRequestTagFromRaw(t, gotA[0])
+	tagB := pathRequestTagFromRaw(t, gotB[0])
+	if !bytes.Equal(tagA, tagB) {
+		t.Fatalf("relayed PR tags differ across interfaces: %x vs %x", tagA, tagB)
+	}
+}
+
+// pathRequestTagFromRaw extracts the 16-byte tag from an emitted path
+// request packet: HT1 wire layout is flags|hops|destHash|context|data,
+// and the data payload is destHash|transportID|tag|ext.
+func pathRequestTagFromRaw(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	pkt := &packet.Packet{Raw: raw}
+	if err := pkt.Unpack(); err != nil {
+		t.Fatalf("unpack emitted PR: %v", err)
+	}
+	// data = destHash(16) | transportID(16) | tag(16) | ext
+	if len(pkt.Data) < 48 {
+		t.Fatalf("emitted PR data too short: %d", len(pkt.Data))
+	}
+	return append([]byte(nil), pkt.Data[32:48]...)
+}
+
 // TestRebroadcastPathRequestRespectsTransportFlag confirms that path
 // requests are not rebroadcast when transport is disabled.
 func TestRebroadcastPathRequestRespectsTransportFlag(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	a := newRelayIface("ifaceA")
@@ -986,7 +1217,7 @@ func TestRebroadcastPathRequestRespectsTransportFlag(t *testing.T) {
 	_ = tr.RegisterInterface("ifaceB", b)
 
 	destHash := bytes.Repeat([]byte{0x42}, 16)
-	tr.rebroadcastPathRequest(destHash, nil, []byte("a-tag"), nil)
+	tr.rebroadcastPathRequest(destHash, nil, []byte("a-tag"), nil, nil)
 	if n := len(a.snapshot()) + len(b.snapshot()); n != 0 {
 		t.Fatalf("rebroadcast emitted %d packets while transport disabled", n)
 	}
@@ -996,8 +1227,8 @@ func TestRebroadcastPathRequestRespectsTransportFlag(t *testing.T) {
 // interval (PathRequestMI). The first call schedules a request, the
 // second within the window must be suppressed and emit nothing.
 func TestRequestPathThrottle(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	out := newRelayIface("out")
@@ -1024,8 +1255,8 @@ func TestRequestPathThrottle(t *testing.T) {
 // onto caller-owned destination-hash storage. This guards against
 // side-effects when the caller provides a short slice with spare capacity.
 func TestRequestPathDoesNotMutateInputHash(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	out := newRelayIface("out")
@@ -1052,8 +1283,8 @@ func TestRequestPathDoesNotMutateInputHash(t *testing.T) {
 // interfaces when EnableTransport is false. The receiving interface
 // itself must not be touched (we never send back the way we came).
 func TestHandleAnnouncePacketRespectsTransportFlag(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 
 	in := newRelayIface("in")
 	out := newRelayIface("out")
@@ -1080,5 +1311,197 @@ func TestHandleAnnouncePacketRespectsTransportFlag(t *testing.T) {
 	_ = tr.HandleAnnounce(body, in)
 	if n := len(out.snapshot()); n != 0 {
 		t.Fatalf("announce forwarded while transport disabled: %d packets", n)
+	}
+}
+
+// TestMeshAnnounceForwardedToLocalClientWhenTransportDisabled checks that a
+// WAN announce is sent to a local client when EnableTransport is false.
+// Outbound hops are 2 for wire hops 1. WAN gets nothing.
+func TestMeshAnnounceForwardedToLocalClientWhenTransportDisabled(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
+
+	wan := newRelayIface("wan")
+	localClient := newLocalClientRelayIface("local-client")
+	_ = tr.RegisterInterface("wan", wan)
+	_ = tr.RegisterInterface("local-client", localClient)
+
+	id := mustIdentity(t)
+	raw, dest := signedAnnounceWithContext(t, tr, id, packet.ContextNone)
+	raw[1] = 1
+
+	tr.HandlePacket(raw, wan)
+	waitInboundDrain(t, tr, 50*time.Millisecond)
+
+	got := localClient.snapshot()
+	if len(got) != 1 {
+		t.Fatalf("local-client announce forwards = %d, want 1", len(got))
+	}
+	if got[0][1] != 2 {
+		t.Fatalf("local-client announce hops = %d, want 2", got[0][1])
+	}
+	if !bytes.Equal(got[0][2:], raw[2:]) {
+		t.Fatal("local-client announce payload mutated")
+	}
+	if n := len(wan.snapshot()); n != 0 {
+		t.Fatalf("WAN rebroadcast while transport disabled = %d, want 0", n)
+	}
+	if !tr.HasPath(dest) {
+		t.Fatal("expected path from WAN announce")
+	}
+}
+
+// TestPathResponseAnnounceForwardedToLocalClientWhenTransportDisabled checks
+// that a PATH_RESPONSE announce reaches a local client and is not sent on WAN.
+func TestPathResponseAnnounceForwardedToLocalClientWhenTransportDisabled(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
+
+	wan := newRelayIface("wan")
+	localClient := newLocalClientRelayIface("local-client")
+	_ = tr.RegisterInterface("wan", wan)
+	_ = tr.RegisterInterface("local-client", localClient)
+
+	id := mustIdentity(t)
+	raw, dest := signedAnnounceWithContext(t, tr, id, packet.ContextPathResponse)
+	raw[1] = 1
+
+	tr.HandlePacket(raw, wan)
+	waitInboundDrain(t, tr, 50*time.Millisecond)
+
+	got := localClient.snapshot()
+	if len(got) != 1 {
+		t.Fatalf("local-client PATH_RESPONSE forwards = %d, want 1", len(got))
+	}
+	if got[0][1] != 2 {
+		t.Fatalf("local-client PATH_RESPONSE hops = %d, want 2", got[0][1])
+	}
+	if n := len(wan.snapshot()); n != 0 {
+		t.Fatalf("PATH_RESPONSE WAN rebroadcast = %d, want 0", n)
+	}
+	if !tr.HasPath(dest) {
+		t.Fatal("expected path from PATH_RESPONSE")
+	}
+}
+
+// TestPathResponseAnnounceForwardedToLocalClientWhenTransportEnabled checks
+// PATH_RESPONSE is sent to a local client when EnableTransport is true.
+// Other mesh interfaces get nothing.
+func TestPathResponseAnnounceForwardedToLocalClientWhenTransportEnabled(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
+
+	wan := newRelayIface("wan")
+	out := newRelayIface("out")
+	localClient := newLocalClientRelayIface("local-client")
+	_ = tr.RegisterInterface("wan", wan)
+	_ = tr.RegisterInterface("out", out)
+	_ = tr.RegisterInterface("local-client", localClient)
+
+	id := mustIdentity(t)
+	raw, _ := signedAnnounceWithContext(t, tr, id, packet.ContextPathResponse)
+	raw[1] = 1
+
+	tr.HandlePacket(raw, wan)
+	waitInboundDrain(t, tr, 50*time.Millisecond)
+
+	if n := len(localClient.snapshot()); n != 1 {
+		t.Fatalf("local-client PATH_RESPONSE forwards = %d, want 1", n)
+	}
+	if n := len(out.snapshot()); n != 0 {
+		t.Fatalf("PATH_RESPONSE mesh flood = %d, want 0", n)
+	}
+	if n := len(wan.snapshot()); n != 0 {
+		t.Fatalf("PATH_RESPONSE reflected on WAN = %d, want 0", n)
+	}
+}
+
+// TestLocalClientAnnounceForwardedToWANWhenTransportDisabled checks that an
+// announce from a local client is sent on the WAN when EnableTransport is
+// false, with hops left at 0.
+func TestLocalClientAnnounceForwardedToWANWhenTransportDisabled(t *testing.T) {
+	withFastAnnounceForward(t)
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
+
+	wan := newRelayIface("wan")
+	localClient := newLocalClientRelayIface("local-client")
+	_ = tr.RegisterInterface("wan", wan)
+	_ = tr.RegisterInterface("local-client", localClient)
+
+	id := mustIdentity(t)
+	raw, dest := signedAnnounceWithContext(t, tr, id, packet.ContextNone)
+	raw[1] = 0
+
+	tr.HandlePacket(raw, localClient)
+	waitInboundDrain(t, tr, 20*time.Millisecond)
+	got := waitRelaySends(t, tr, wan, 1)
+	if got[0][1] != 0 {
+		t.Fatalf("WAN announce hops = %d, want 0", got[0][1])
+	}
+	if n := len(localClient.snapshot()); n != 0 {
+		t.Fatalf("announce reflected on originating local client = %d, want 0", n)
+	}
+	if hops := tr.HopsTo(dest); hops != 0 {
+		t.Fatalf("owner path hops = %d, want 0", hops)
+	}
+}
+
+// TestLocalClientAnnounceForwardedToWANWhenTransportEnabled checks hop-0 WAN
+// send of a local-client announce with EnableTransport true.
+func TestLocalClientAnnounceForwardedToWANWhenTransportEnabled(t *testing.T) {
+	withFastAnnounceForward(t)
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
+
+	wan := newRelayIface("wan")
+	localClient := newLocalClientRelayIface("local-client")
+	_ = tr.RegisterInterface("wan", wan)
+	_ = tr.RegisterInterface("local-client", localClient)
+
+	id := mustIdentity(t)
+	raw, dest := signedAnnounceWithContext(t, tr, id, packet.ContextNone)
+	raw[1] = 0
+
+	tr.HandlePacket(raw, localClient)
+	waitInboundDrain(t, tr, 20*time.Millisecond)
+	got := waitRelaySends(t, tr, wan, 1)
+	if got[0][1] != 0 {
+		t.Fatalf("WAN announce hops = %d, want 0", got[0][1])
+	}
+	if hops := tr.HopsTo(dest); hops != 0 {
+		t.Fatalf("owner path hops = %d, want 0", hops)
+	}
+}
+
+// TestLocalClientAnnounceForwardedToPeerClientWhenTransportDisabled checks
+// that a local-client announce is sent to other local clients.
+func TestLocalClientAnnounceForwardedToPeerClientWhenTransportDisabled(t *testing.T) {
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
+
+	src := newLocalClientRelayIface("client-a")
+	peer := newLocalClientRelayIface("client-b")
+	_ = tr.RegisterInterface("client-a", src)
+	_ = tr.RegisterInterface("client-b", peer)
+
+	id := mustIdentity(t)
+	raw, _ := signedAnnounceWithContext(t, tr, id, packet.ContextNone)
+	raw[1] = 0
+
+	tr.HandlePacket(raw, src)
+	waitInboundDrain(t, tr, 50*time.Millisecond)
+	waitRelaySends(t, tr, peer, 1)
+	time.Sleep(50 * time.Millisecond)
+	tr.processDelayedAnnounceJobs()
+	got := peer.snapshot()
+	if len(got) != 1 {
+		t.Fatalf("peer local-client announce forwards = %d, want 1", len(got))
+	}
+	if got[0][1] != 0 {
+		t.Fatalf("peer local-client announce hops = %d, want 0", got[0][1])
+	}
+	if n := len(src.snapshot()); n != 0 {
+		t.Fatalf("announce reflected on originating client = %d, want 0", n)
 	}
 }

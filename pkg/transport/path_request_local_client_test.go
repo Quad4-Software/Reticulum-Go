@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // ---------------------------------------------------------------------------
@@ -51,8 +51,8 @@ func randomDestHash(seed int) []byte {
 // TestLocalClientPR_NilAttachedIface verifies that a nil attached interface
 // does not crash and does not forward anything.
 func TestLocalClientPR_NilAttachedIface(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	wan := newRelayIface("wan")
@@ -63,9 +63,9 @@ func TestLocalClientPR_NilAttachedIface(t *testing.T) {
 	dest := randomDestHash(1)
 	tag := bytes.Repeat([]byte{0x01}, 16)
 
-	// nil iface → isLocalClientInterface(nil) is false, so this falls through
+	// nil iface to isLocalClientInterface(nil) is false, so this falls through
 	// to the "no path known" branch and returns.
-	tr.processPathRequest(dest, nil, nil, tag)
+	tr.processPathRequest(dest, nil, nil, tag, nil)
 
 	if n := countSends(wan); n != 0 {
 		t.Fatalf("nil iface must not forward, got %d sends", n)
@@ -75,8 +75,8 @@ func TestLocalClientPR_NilAttachedIface(t *testing.T) {
 // TestLocalClientPR_EmptyDestHash verifies that an empty destHash does not
 // crash processPathRequest.
 func TestLocalClientPR_EmptyDestHash(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -91,7 +91,7 @@ func TestLocalClientPR_EmptyDestHash(t *testing.T) {
 	// Empty destHash: won't match any local destination or path, so it should
 	// fall through to the local-client forwarding branch. RequestPath will
 	// still send a packet addressed to the well-known PR destination.
-	tr.processPathRequest([]byte{}, lc, nil, bytes.Repeat([]byte{0x02}, 16))
+	tr.processPathRequest([]byte{}, lc, nil, bytes.Repeat([]byte{0x02}, 16), nil)
 
 	// Even with empty destHash, the PR is forwarded (RequestPath uses the
 	// well-known pathRequestDestHash, not the destHash for addressing).
@@ -104,8 +104,8 @@ func TestLocalClientPR_EmptyDestHash(t *testing.T) {
 // TestLocalClientPR_AllOtherInterfacesDisabled verifies that when all other
 // interfaces are disabled, the PR is not forwarded and no error occurs.
 func TestLocalClientPR_AllOtherInterfacesDisabled(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -121,7 +121,7 @@ func TestLocalClientPR_AllOtherInterfacesDisabled(t *testing.T) {
 	dest := randomDestHash(2)
 	tag := bytes.Repeat([]byte{0x03}, 16)
 
-	tr.processPathRequest(dest, lc, nil, tag)
+	tr.processPathRequest(dest, lc, nil, tag, nil)
 
 	if n := countSends(wan); n != 0 {
 		t.Fatalf("disabled interfaces must not receive PR, got %d", n)
@@ -135,8 +135,8 @@ func TestLocalClientPR_AllOtherInterfacesDisabled(t *testing.T) {
 // registered interface is the local client itself, no forwarding happens (no
 // echo back to self).
 func TestLocalClientPR_SingleInterfaceOnlyLocalClient(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -147,7 +147,7 @@ func TestLocalClientPR_SingleInterfaceOnlyLocalClient(t *testing.T) {
 	dest := randomDestHash(3)
 	tag := bytes.Repeat([]byte{0x04}, 16)
 
-	tr.processPathRequest(dest, lc, nil, tag)
+	tr.processPathRequest(dest, lc, nil, tag, nil)
 
 	if n := countSends(lc); n != 0 {
 		t.Fatalf("PR must not echo back to the only local client, got %d", n)
@@ -156,8 +156,8 @@ func TestLocalClientPR_SingleInterfaceOnlyLocalClient(t *testing.T) {
 
 // TestLocalClientPR_MultipleWanInterfaces verifies forwarding to N>1 interfaces.
 func TestLocalClientPR_MultipleWanInterfaces(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -176,7 +176,7 @@ func TestLocalClientPR_MultipleWanInterfaces(t *testing.T) {
 	dest := randomDestHash(4)
 	tag := bytes.Repeat([]byte{0x05}, 16)
 
-	tr.processPathRequest(dest, lc, nil, tag)
+	tr.processPathRequest(dest, lc, nil, tag, nil)
 
 	for i, w := range wans {
 		if n := countSends(w); n != 1 {
@@ -192,8 +192,8 @@ func TestLocalClientPR_MultipleWanInterfaces(t *testing.T) {
 // with transport disabled, a local-client PR for an unknown destination is
 // forwarded (the is_from_local_client branch bypasses transportEnabled()).
 func TestLocalClientPR_TransportDisabledStillForwardsUnknown(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -208,7 +208,7 @@ func TestLocalClientPR_TransportDisabledStillForwardsUnknown(t *testing.T) {
 	dest := randomDestHash(5)
 	tag := bytes.Repeat([]byte{0x06}, 16)
 
-	tr.processPathRequest(dest, lc, nil, tag)
+	tr.processPathRequest(dest, lc, nil, tag, nil)
 
 	if n := countSends(wan); n != 1 {
 		t.Fatalf("local-client PR must forward even with transport disabled, got %d", n)
@@ -219,8 +219,8 @@ func TestLocalClientPR_TransportDisabledStillForwardsUnknown(t *testing.T) {
 // on the same interface that it arrived from, even if that interface is the
 // only one registered alongside the local client.
 func TestLocalClientPR_SelfExclusionStrict(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	// Two local-client interfaces (two shared-instance clients).
@@ -236,7 +236,7 @@ func TestLocalClientPR_SelfExclusionStrict(t *testing.T) {
 	dest := randomDestHash(6)
 	tag := bytes.Repeat([]byte{0x07}, 16)
 
-	tr.processPathRequest(dest, lc1, nil, tag)
+	tr.processPathRequest(dest, lc1, nil, tag, nil)
 
 	if n := countSends(lc1); n != 0 {
 		t.Fatalf("PR must not echo to lc1, got %d", n)
@@ -250,8 +250,8 @@ func TestLocalClientPR_SelfExclusionStrict(t *testing.T) {
 // client PR for a stale (over-TTL) path falls through to the forwarding branch
 // (not the known-path answer branch).
 func TestLocalClientPR_StalePathFallsThroughToForwarding(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -276,7 +276,7 @@ func TestLocalClientPR_StalePathFallsThroughToForwarding(t *testing.T) {
 	}
 	tr.mutex.Unlock()
 
-	tr.processPathRequest(dest, lc, nil, tag)
+	tr.processPathRequest(dest, lc, nil, tag, nil)
 
 	// Expired path is dropped, so hasPath=false. The local-client branch
 	// forwards the PR on wan.
@@ -292,8 +292,8 @@ func TestLocalClientPR_StalePathFallsThroughToForwarding(t *testing.T) {
 // TestLocalClientPR_ConcurrentStress verifies goroutine safety when many
 // goroutines simultaneously send path requests from local-client interfaces.
 func TestLocalClientPR_ConcurrentStress(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -317,7 +317,7 @@ func TestLocalClientPR_ConcurrentStress(t *testing.T) {
 				dest := randomDestHash(gid*100 + j)
 				tag := make([]byte, 16)
 				_, _ = rand.Read(tag)
-				tr.processPathRequest(dest, lc, nil, tag)
+				tr.processPathRequest(dest, lc, nil, tag, nil)
 			}
 		}(i)
 	}
@@ -339,8 +339,8 @@ func TestLocalClientPR_ConcurrentStress(t *testing.T) {
 // queue may asynchronously rebroadcast on lc (correct behavior), so we don't
 // assert lc send count here.
 func TestLocalClientPR_ConcurrentMixedInterfaces(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -367,7 +367,7 @@ func TestLocalClientPR_ConcurrentMixedInterfaces(t *testing.T) {
 			dest := randomDestHash(1000 + i)
 			tag := make([]byte, 16)
 			_, _ = rand.Read(tag)
-			tr.processPathRequest(dest, lc, nil, tag)
+			tr.processPathRequest(dest, lc, nil, tag, nil)
 		}
 	}()
 
@@ -377,7 +377,7 @@ func TestLocalClientPR_ConcurrentMixedInterfaces(t *testing.T) {
 			dest := randomDestHash(2000 + i)
 			tag := make([]byte, 16)
 			_, _ = rand.Read(tag)
-			tr.processPathRequest(dest, gw, nil, tag)
+			tr.processPathRequest(dest, gw, nil, tag, nil)
 		}
 	}()
 
@@ -399,8 +399,8 @@ func TestLocalClientPR_ConcurrentMixedInterfaces(t *testing.T) {
 // never create entries in discoveryPathRequests (the local-client branch is a
 // direct forward, not a queued discovery).
 func TestLocalClientPR_NoDiscoveryPathRequestsLeak(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -416,7 +416,7 @@ func TestLocalClientPR_NoDiscoveryPathRequestsLeak(t *testing.T) {
 		dest := randomDestHash(3000 + i)
 		tag := make([]byte, 16)
 		_, _ = rand.Read(tag)
-		tr.processPathRequest(dest, lc, nil, tag)
+		tr.processPathRequest(dest, lc, nil, tag, nil)
 	}
 
 	tr.mutex.RLock()
@@ -431,8 +431,8 @@ func TestLocalClientPR_NoDiscoveryPathRequestsLeak(t *testing.T) {
 // TestLocalClientPR_NoAnnounceTableLeakForUnknown verifies that local-client
 // PRs for unknown destinations don't leave entries in announceTable.
 func TestLocalClientPR_NoAnnounceTableLeakForUnknown(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -447,7 +447,7 @@ func TestLocalClientPR_NoAnnounceTableLeakForUnknown(t *testing.T) {
 	dest := randomDestHash(4000)
 	tag := bytes.Repeat([]byte{0x09}, 16)
 
-	tr.processPathRequest(dest, lc, nil, tag)
+	tr.processPathRequest(dest, lc, nil, tag, nil)
 
 	tr.mutex.RLock()
 	atCount := len(tr.announceTable)
@@ -465,8 +465,8 @@ func TestLocalClientPR_NoAnnounceTableLeakForUnknown(t *testing.T) {
 // TestLocalClientPR_NoGoroutineLeak verifies that processing many local-client
 // PRs does not leak goroutines.
 func TestLocalClientPR_NoGoroutineLeak(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -484,7 +484,7 @@ func TestLocalClientPR_NoGoroutineLeak(t *testing.T) {
 		dest := randomDestHash(5000 + i)
 		tag := make([]byte, 16)
 		_, _ = rand.Read(tag)
-		tr.processPathRequest(dest, lc, nil, tag)
+		tr.processPathRequest(dest, lc, nil, tag, nil)
 	}
 
 	// Allow any async work to settle.
@@ -501,8 +501,8 @@ func TestLocalClientPR_NoGoroutineLeak(t *testing.T) {
 // discoveryPRTags dedup map doesn't grow unboundedly from local-client PRs
 // (it gets reset at DiscoveryPRTagsCap).
 func TestLocalClientPR_DiscoveryPRTagsNoUnboundedGrowth(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -573,8 +573,8 @@ func TestLocalClientPR_ModeTypeMatrix(t *testing.T) {
 		for _, tt := range types {
 			name := fmt.Sprintf("mode=%s/type=%v", mt.name, tt.ifType)
 			t.Run(name, func(t *testing.T) {
-				tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-				defer tr.Close()
+				tr := NewTransport(unstampedTestConfig(true))
+				defer func() { _ = tr.Close() }()
 				tr.SetIdentity(mustIdentity(t))
 
 				src := newRelayIface("src")
@@ -592,7 +592,7 @@ func TestLocalClientPR_ModeTypeMatrix(t *testing.T) {
 				tag := make([]byte, 16)
 				_, _ = rand.Read(tag)
 
-				tr.processPathRequest(dest, src, nil, tag)
+				tr.processPathRequest(dest, src, nil, tag, nil)
 
 				shouldForward := tt.isLocal || mt.discovers
 				if tt.isLocal {
@@ -630,8 +630,8 @@ func TestLocalClientPR_ModeTypeMatrix(t *testing.T) {
 // unique fresh tag (not the original tag from the incoming PR), so the
 // dedup mechanism doesn't suppress legitimate forwarded PRs.
 func TestLocalClientPR_TagUniqueness(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -650,10 +650,10 @@ func TestLocalClientPR_TagUniqueness(t *testing.T) {
 	origTag := bytes.Repeat([]byte{0xAA}, 16)
 
 	for range 10 {
-		tr.processPathRequest(dest, lc, nil, origTag)
+		tr.processPathRequest(dest, lc, nil, origTag, nil)
 	}
 
-	// Each PR should generate a unique fresh tag → forwarded on wan each time.
+	// Each PR should generate a unique fresh tag to forwarded on wan each time.
 	// (The discoveryPRTags dedup in handlePathRequest may suppress some if the
 	// same destHash+originalTag is seen again, but processPathRequest is
 	// called directly here, bypassing handlePathRequest's dedup.)
@@ -667,8 +667,8 @@ func TestLocalClientPR_TagUniqueness(t *testing.T) {
 // with a known cached announce emit a path response immediately, while remote
 // PRs queue with PATH_REQUEST_GRACE before send.
 func TestLocalClientPR_ImmediateRetransmitForKnownPath(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	cases := []struct {
@@ -707,11 +707,13 @@ func TestLocalClientPR_ImmediateRetransmitForKnownPath(t *testing.T) {
 				HopCount:    1,
 				LastUpdated: time.Now(),
 			}
-			tr.announcePacketCache[destKey(dest)] = &cachedAnnounce{pkt: oldPkt, at: time.Now()}
+			oldCA := newCachedAnnounce(oldPkt)
+			oldCA.at = time.Now()
+			tr.announcePacketCache[destKey(dest)] = oldCA
 			tr.mutex.Unlock()
 
 			before := time.Now()
-			tr.processPathRequest(dest, src, nil, tag)
+			tr.processPathRequest(dest, src, nil, tag, nil)
 
 			if tc.local {
 				if n := countSends(src); n < 1 {
@@ -751,8 +753,8 @@ func TestLocalClientPR_ImmediateRetransmitForKnownPath(t *testing.T) {
 // behavior (drop PR for unknown dest from Full-mode non-local-client interface)
 // is preserved.
 func TestRegression_NonLocalClientFullModeDropsUnknownPath(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	fullIface := newRelayIface("full")
@@ -769,7 +771,7 @@ func TestRegression_NonLocalClientFullModeDropsUnknownPath(t *testing.T) {
 	dest := randomDestHash(8000)
 	tag := bytes.Repeat([]byte{0x0B}, 16)
 
-	tr.processPathRequest(dest, fullIface, nil, tag)
+	tr.processPathRequest(dest, fullIface, nil, tag, nil)
 
 	if n := countSends(wan); n != 0 {
 		t.Fatalf("non-local-client Full-mode PR must not forward, got %d", n)
@@ -780,8 +782,8 @@ func TestRegression_NonLocalClientFullModeDropsUnknownPath(t *testing.T) {
 // a non-local-client PR with transport disabled is still rejected for a known
 // path (the old behavior).
 func TestRegression_NonLocalClientTransportDisabledDropsKnownPath(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: false})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(false))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	gw := newRelayIface("gw")
@@ -808,7 +810,7 @@ func TestRegression_NonLocalClientTransportDisabledDropsKnownPath(t *testing.T) 
 	tr.announceTable[destKey(dest)] = oldEntry
 	tr.mutex.Unlock()
 
-	tr.processPathRequest(dest, gw, nil, tag)
+	tr.processPathRequest(dest, gw, nil, tag, nil)
 
 	tr.mutex.RLock()
 	cur := tr.announceTable[destKey(dest)]
@@ -822,8 +824,8 @@ func TestRegression_NonLocalClientTransportDisabledDropsKnownPath(t *testing.T) 
 // old behavior (forward PR from Gateway-mode interface for unknown dest via
 // discovery queue) is preserved.
 func TestRegression_NonLocalClientGatewayForwardsUnknownPath(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	gw := newRelayIface("gw")
@@ -835,7 +837,7 @@ func TestRegression_NonLocalClientGatewayForwardsUnknownPath(t *testing.T) {
 	dest := randomDestHash(10000)
 	tag := bytes.Repeat([]byte{0x0D}, 16)
 
-	tr.processPathRequest(dest, gw, nil, tag)
+	tr.processPathRequest(dest, gw, nil, tag, nil)
 
 	tr.mutex.RLock()
 	_, ok := tr.discoveryPathRequests[destKey(dest)]
@@ -848,8 +850,8 @@ func TestRegression_NonLocalClientGatewayForwardsUnknownPath(t *testing.T) {
 // TestRegression_NextHopEqualsRequestorSuppressesAnswer verifies that even for
 // local-client PRs, the next-hop-is-requestor suppression still applies.
 func TestRegression_NextHopEqualsRequestorSuppressesAnswer(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc")
@@ -876,7 +878,7 @@ func TestRegression_NextHopEqualsRequestorSuppressesAnswer(t *testing.T) {
 	tr.announceTable[destKey(dest)] = oldEntry
 	tr.mutex.Unlock()
 
-	tr.processPathRequest(dest, lc, requestorTID, tag)
+	tr.processPathRequest(dest, lc, requestorTID, tag, nil)
 
 	tr.mutex.RLock()
 	cur := tr.announceTable[destKey(dest)]
@@ -903,7 +905,7 @@ func FuzzHandlePathRequest(f *testing.F) {
 	f.Add(bytes.Repeat([]byte{0x00}, 16))   // all zeros (tagless)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
+		tr := NewTransport(unstampedTestConfig(true))
 		tr.SetIdentity(mustIdentity(t))
 
 		lc := newLocalClientRelayIface("lc_fuzz")
@@ -920,7 +922,7 @@ func FuzzHandlePathRequest(f *testing.F) {
 
 		// Allow async discovery goroutines to settle before close.
 		time.Sleep(10 * time.Millisecond)
-		tr.Close()
+		_ = tr.Close()
 	})
 }
 
@@ -938,7 +940,7 @@ func FuzzProcessPathRequest(f *testing.F) {
 	f.Add(dest16, empty, tid16, false)
 
 	f.Fuzz(func(t *testing.T, destHash, tag, requestorTID []byte, useLocalClient bool) {
-		tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
+		tr := NewTransport(unstampedTestConfig(true))
 		tr.SetIdentity(mustIdentity(t))
 
 		var src *relayIface
@@ -957,11 +959,11 @@ func FuzzProcessPathRequest(f *testing.F) {
 		}
 
 		// Must never panic regardless of input.
-		tr.processPathRequest(destHash, src, requestorTID, tag)
+		tr.processPathRequest(destHash, src, requestorTID, tag, nil)
 
 		// Allow async discovery goroutines to settle before close.
 		time.Sleep(10 * time.Millisecond)
-		tr.Close()
+		_ = tr.Close()
 	})
 }
 
@@ -973,7 +975,7 @@ func FuzzHandlePathRequestMultipleInterfaces(f *testing.F) {
 	f.Add(bytes.Repeat([]byte{0xAA}, 32), true)
 
 	f.Fuzz(func(t *testing.T, data []byte, useLocalClient bool) {
-		tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
+		tr := NewTransport(unstampedTestConfig(true))
 		tr.SetIdentity(mustIdentity(t))
 
 		var src *relayIface
@@ -995,20 +997,20 @@ func FuzzHandlePathRequestMultipleInterfaces(f *testing.F) {
 
 		// Allow async discovery goroutines to settle before close.
 		time.Sleep(10 * time.Millisecond)
-		tr.Close()
+		_ = tr.Close()
 	})
 }
 
 // ===========================================================================
-// 7. INTEGRATION: handlePathRequest → processPathRequest end-to-end
+// 7. INTEGRATION: handlePathRequest to processPathRequest end-to-end
 // ===========================================================================
 
 // TestE2E_HandlePathRequestFromLocalClientForwards verifies the full
-// handlePathRequest → processPathRequest pipeline for a local-client
+// handlePathRequest to processPathRequest pipeline for a local-client
 // interface, ensuring the data parsing correctly extracts destHash + tag.
 func TestE2E_HandlePathRequestFromLocalClientForwards(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc_e2e")
@@ -1043,8 +1045,8 @@ func TestE2E_HandlePathRequestFromLocalClientForwards(t *testing.T) {
 // TestE2E_HandlePathRequestWithTransportIDFromLocalClient verifies parsing
 // when the path request data includes a requestor transport ID.
 func TestE2E_HandlePathRequestWithTransportIDFromLocalClient(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc_tid")
@@ -1078,8 +1080,8 @@ func TestE2E_HandlePathRequestWithTransportIDFromLocalClient(t *testing.T) {
 // handlePathRequest calls (same destHash+tag) are suppressed by the
 // discoveryPRTags dedup, even for local-client interfaces.
 func TestE2E_DuplicatePRSuppressedByDiscoveryPRTags(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc_dup")
@@ -1117,8 +1119,8 @@ func TestE2E_DuplicatePRSuppressedByDiscoveryPRTags(t *testing.T) {
 // TestE2E_TaglessPRDropped verifies that tagless path requests are dropped by
 // handlePathRequest (matching Python behavior).
 func TestE2E_TaglessPRDropped(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc_tagless")
@@ -1149,8 +1151,8 @@ func TestE2E_TaglessPRDropped(t *testing.T) {
 // processed via handlePathRequest (the accounting path is exercised, even
 // though BaseInterface's implementation is currently a no-op).
 func TestLocalClientPR_ReceivedPathRequestAccounting(t *testing.T) {
-	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	tr := NewTransport(unstampedTestConfig(true))
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(mustIdentity(t))
 
 	lc := newLocalClientRelayIface("lc_acct")

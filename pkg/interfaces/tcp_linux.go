@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build linux && !tinygo
@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 func linuxFdToInt(fd uintptr) (int, bool) {

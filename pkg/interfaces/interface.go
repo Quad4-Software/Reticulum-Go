@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 // Interface is the package-local name for a network interface.
@@ -61,6 +61,10 @@ type BaseInterface struct {
 
 	IFACIdentity common.IFAC
 
+	// IFACPrevious accepts inbound frames from the prior access code.
+	// Outbound masking uses IFACIdentity only.
+	IFACPrevious common.IFAC
+
 	// RecursivePRs enables unknown-path discovery on this interface.
 	RecursivePRs bool
 
@@ -75,6 +79,14 @@ type BaseInterface struct {
 	// Gravity is configured pathing affinity (RNS 1.4.1).
 	Gravity int
 
+	// DestinationCost/PRCost are the per-interface stamp requirements
+	// (RNS 1.6.0 destination_cost / pr_cost). *Set false means inherit the
+	// transport default at validation time.
+	DestinationCost    float64
+	DestinationCostSet bool
+	PRCost             float64
+	PRCostSet          bool
+
 	// ReceiveOnly blocks transmit when true (Python outgoing = no).
 	// Zero value is false so unset interfaces still transmit.
 	ReceiveOnly bool
@@ -87,6 +99,7 @@ type BaseInterface struct {
 	oaFreqDeque        []time.Time
 	icPRBurstActive    bool
 	icPRBurstActivated time.Time
+	icPRBurstCount     int
 	ingressControl     bool
 	egressControl      bool
 	icPRBurstFreqNewV  float64
@@ -98,6 +111,57 @@ type BaseInterface struct {
 	sampleRXB  uint64
 	sampleTXB  uint64
 	sampleTS   time.Time
+
+	protocolViolations uint64
+	ifacViolations     uint64
+	packetFilterHits   uint64
+	arxb, atxb         uint64
+	prxb, ptxb         uint64
+	arxc, atxc         uint64
+	frxb, ftxb         uint64
+	afrxc              uint64
+
+	currentFRXS float64
+	currentFTXS float64
+	sampleFRXB  uint64
+	sampleFTXB  uint64
+
+	hopLimiter     int
+	hopLimiterSet  bool
+	hopLimiterHits uint64
+
+	tunnelsAllowed      bool
+	losslessMedium      bool
+	synthesisEmitted    bool
+	synthesisReceived   bool
+	remoteTransportHash []byte
+	localTunnelID       []byte
+	remoteImpl          string
+	remoteVers          string
+	remoteIsTN          bool
+	remoteDstCost       float64
+	remotePRCost        float64
+	remoteMeta          bool
+
+	// deferInboundIFAC skips ApplyIFACInbound in ProcessIncoming so transport
+	// inbound preprocessing can apply IFAC once (RNS 1.5.0).
+	deferInboundIFAC bool
+	// ifacMu serializes outbound masking over the shared ifacScratch buffer.
+	ifacMu      sync.Mutex
+	ifacScratch []byte
+	prxc, ptxc  uint64
+	sampleARXB  uint64
+	sampleATXB  uint64
+	samplePRXB  uint64
+	samplePTXB  uint64
+	currentARXS float64
+	currentATXS float64
+	currentPRXS float64
+	currentPTXS float64
+
+	announceQueue     []queuedAnnounce
+	announceAllowedAt time.Time
+	announceCap       float64
 }
 
 // NewBaseInterface creates a BaseInterface value for embedding at construction.
@@ -129,6 +193,16 @@ func NewBaseInterface(name string, ifType common.InterfaceType, enabled bool) Ba
 	}
 }
 
+// GetStampCosts reports the per-interface stamp requirements (RNS 1.6.0).
+// A false flag means the value is unset and the transport default applies.
+func (i *BaseInterface) GetStampCosts() (destinationCost float64, prCost float64, destSet, prSet bool) {
+	return i.DestinationCost, i.PRCost, i.DestinationCostSet, i.PRCostSet
+}
+
+func (i *BaseInterface) base() *BaseInterface {
+	return i
+}
+
 func (i *BaseInterface) SetPacketCallback(callback common.PacketCallback) {
 	i.Mutex.Lock()
 	defer i.Mutex.Unlock()
@@ -158,6 +232,32 @@ func (i *BaseInterface) GetIFAC() common.IFAC {
 	return i.IFACIdentity
 }
 
+// SetIFACPrevious stores the prior access code used only on inbound frames.
+func (i *BaseInterface) SetIFACPrevious(id common.IFAC) {
+	i.Mutex.Lock()
+	defer i.Mutex.Unlock()
+	i.IFACPrevious = id
+}
+
+// GetIFACPrevious returns the prior access code, or nil when unset.
+func (i *BaseInterface) GetIFACPrevious() common.IFAC {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	return i.IFACPrevious
+}
+
+func (i *BaseInterface) SetDeferInboundIFAC(deferIFAC bool) {
+	i.Mutex.Lock()
+	i.deferInboundIFAC = deferIFAC
+	i.Mutex.Unlock()
+}
+
+func (i *BaseInterface) DeferInboundIFAC() bool {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	return i.deferInboundIFAC
+}
+
 func (i *BaseInterface) ProcessIncoming(data []byte) {
 	i.ProcessIncomingFrom(data, "")
 }
@@ -167,7 +267,6 @@ func (i *BaseInterface) ProcessIncoming(data []byte) {
 // listener accepting many client connections). See admitIncomingFrom.
 func (i *BaseInterface) ProcessIncomingFrom(data []byte, peerKey string) {
 	i.Mutex.Lock()
-	i.RxBytes += uint64(len(data))
 	i.RxPackets++
 	name := i.Name
 	i.Mutex.Unlock()
@@ -176,10 +275,18 @@ func (i *BaseInterface) ProcessIncomingFrom(data []byte, peerKey string) {
 		return
 	}
 
-	stripped, ok := common.ApplyIFACInbound(i, data)
-	if !ok {
-		debug.Log(debug.DebugVerbose, "Dropped packet failing IFAC policy", "name", i.Name, "size", len(data))
-		return
+	i.Mutex.RLock()
+	deferInbound := i.deferInboundIFAC
+	i.Mutex.RUnlock()
+
+	payload := data
+	if !deferInbound {
+		var ok bool
+		payload, ok = common.ApplyIFACInbound(i, data)
+		if !ok {
+			debug.Log(debug.DebugVerbose, "Dropped packet failing IFAC policy", "name", i.Name, "size", len(data))
+			return
+		}
 	}
 
 	i.Mutex.RLock()
@@ -187,7 +294,7 @@ func (i *BaseInterface) ProcessIncomingFrom(data []byte, peerKey string) {
 	i.Mutex.RUnlock()
 
 	if callback != nil {
-		callback(stripped, i)
+		callback(payload, i)
 	}
 }
 
@@ -199,7 +306,7 @@ func (i *BaseInterface) ProcessIncomingFrom(data []byte, peerKey string) {
 // instead of letting the transport silently swallow every outgoing packet.
 func (i *BaseInterface) ProcessOutgoing(data []byte) error {
 	debug.Log(debug.DebugCritical, "BaseInterface.ProcessOutgoing called directly, concrete interface type must override it", "name", i.Name, "bytes", len(data))
-	return fmt.Errorf("ProcessOutgoing not implemented on abstract interfaces.BaseInterface (name=%q, %d bytes); concrete interface type must override it", i.Name, len(data))
+	return fmt.Errorf("ProcessOutgoing not implemented on abstract interfaces.BaseInterface (name=%q, %d bytes). Concrete interface type must override it", i.Name, len(data))
 }
 
 func (i *BaseInterface) SendPathRequest(packet []byte) error {
@@ -251,6 +358,10 @@ func (i *BaseInterface) Enable() {
 	prevState := i.Enabled
 	i.Enabled = true
 	i.Online = true
+	// Enable resurrects a detached interface. Detach remains the
+	// power-down verb and a later Enable plus Start must be able to
+	// bring it back.
+	i.Detached = false
 
 	debug.Log(debug.DebugInfo, "Interface state changed", "name", i.Name, "enabled_prev", prevState, "enabled", i.Enabled, "online_prev", !i.Online, "online", i.Online)
 }
@@ -260,7 +371,7 @@ func (i *BaseInterface) Disable() {
 	defer i.Mutex.Unlock()
 	i.Enabled = false
 	i.Online = false
-	debug.Log(debug.DebugError, "Interface disabled and offline", "name", i.Name)
+	debug.Log(debug.DebugInfo, "Interface disabled and offline", "name", i.Name)
 }
 
 func (i *BaseInterface) GetName() string {
@@ -377,21 +488,37 @@ func (i *BaseInterface) Send(data []byte, address string) error {
 	if err := common.RejectReceiveOnly(i); err != nil {
 		return err
 	}
-	debug.Log(debug.DebugVerbose, "Interface sending bytes", "name", i.Name, "bytes", len(data), "address", address)
+	if debug.Enabled(debug.DebugTrace) {
+		debug.Log(debug.DebugTrace, "Interface sending bytes", "name", i.Name, "bytes", len(data), "address", address)
+	}
 
-	masked, err := common.ApplyIFACOutbound(i, data)
+	i.ifacMu.Lock()
+	masked, err := common.ApplyIFACOutboundInto(i, i.ifacOutboundScratch(len(data)), data)
+	i.ifacMu.Unlock()
 	if err != nil {
-		debug.Log(debug.DebugCritical, "Failed to mask outgoing packet for IFAC", "name", i.Name, "error", err)
+		debug.Log(debug.DebugError, "Failed to mask outgoing packet for IFAC", "name", i.Name, "error", err)
 		return err
 	}
 
 	if err := i.ProcessOutgoing(masked); err != nil {
-		debug.Log(debug.DebugCritical, "Interface failed to send data", "name", i.Name, "error", err)
+		debug.Log(debug.DebugVerbose, "Interface failed to send data", "name", i.Name, "error", err)
 		return err
 	}
 
 	i.updateBandwidthStats(uint64(len(masked)))
 	return nil
+}
+
+func (i *BaseInterface) ifacOutboundScratch(payloadLen int) []byte {
+	id := i.GetIFAC()
+	if id == nil {
+		return nil
+	}
+	need := payloadLen + id.Size() + 2
+	if cap(i.ifacScratch) < need {
+		i.ifacScratch = make([]byte, need)
+	}
+	return i.ifacScratch[:0]
 }
 
 func (i *BaseInterface) GetConn() net.Conn {
@@ -403,10 +530,12 @@ func (i *BaseInterface) GetBandwidthAvailable() bool {
 	defer i.Mutex.RUnlock()
 
 	elapsed := time.Since(i.lastTx)
-	// Coarse clocks (notably Windows) can report elapsed <= 0 on the same
+	// Coarse clocks (Windows above all) can report elapsed <= 0 on the same
 	// tick as lastTx. Still apply the sampled TX gate in that case.
 	if i.Bitrate <= 0 || elapsed > time.Second {
-		debug.Log(debug.DebugVerbose, "Interface bandwidth available", "name", i.Name, "idle_seconds", elapsed.Seconds())
+		if debug.Enabled(debug.DebugTrace) {
+			debug.Log(debug.DebugTrace, "Interface bandwidth available", "name", i.Name, "idle_seconds", elapsed.Seconds())
+		}
 		return true
 	}
 
@@ -415,11 +544,15 @@ func (i *BaseInterface) GetBandwidthAvailable() bool {
 	// falsely reports multi-Gbps after a few KB and permanently closes the
 	// announce forward gate under normal mesh load.
 	if i.currentTXS <= 0 {
-		debug.Log(debug.DebugVerbose, "Interface bandwidth available", "name", i.Name, "idle_seconds", elapsed.Seconds())
+		if debug.Enabled(debug.DebugTrace) {
+			debug.Log(debug.DebugTrace, "Interface bandwidth available", "name", i.Name, "idle_seconds", elapsed.Seconds())
+		}
 		return true
 	}
 	available := i.currentTXS < maxUsage
-	debug.Log(debug.DebugVerbose, "Interface bandwidth stats", "name", i.Name, "current_bps", i.currentTXS, "max_bps", maxUsage, "usage_percent", (i.currentTXS/maxUsage)*100, "available", available)
+	if debug.Enabled(debug.DebugTrace) {
+		debug.Log(debug.DebugTrace, "Interface bandwidth stats", "name", i.Name, "current_bps", i.currentTXS, "max_bps", maxUsage, "usage_percent", (i.currentTXS/maxUsage)*100, "available", available)
+	}
 	return available
 }
 
@@ -430,14 +563,21 @@ func (i *BaseInterface) updateBandwidthStats(bytes uint64) {
 	i.TxBytes += bytes
 	i.TxPackets++
 	i.lastTx = time.Now()
-
-	debug.Log(debug.DebugVerbose, "Interface updated bandwidth stats", "name", i.Name, "tx_bytes", i.TxBytes, "last_tx", i.lastTx)
+	if debug.Enabled(debug.DebugTrace) {
+		debug.Log(debug.DebugTrace, "Interface updated bandwidth stats", "name", i.Name, "tx_bytes", i.TxBytes, "last_tx", i.lastTx)
+	}
 }
 
 // ReceivedPathRequest records an incoming path request for frequency tracking.
 func (i *BaseInterface) ReceivedPathRequest() {
+	i.ReceivedPathRequestBytes(0)
+}
+
+// ReceivedPathRequestBytes records an incoming path request with byte size.
+func (i *BaseInterface) ReceivedPathRequestBytes(size int) {
 	i.Mutex.Lock()
 	defer i.Mutex.Unlock()
+	i.tallyReceivedPathRequestBytes(size)
 	i.ipFreqDeque = append(i.ipFreqDeque, time.Now())
 	if len(i.ipFreqDeque) > prFreqSamples {
 		i.ipFreqDeque = i.ipFreqDeque[1:]
@@ -446,8 +586,14 @@ func (i *BaseInterface) ReceivedPathRequest() {
 
 // SentPathRequest records an outgoing path request for frequency tracking.
 func (i *BaseInterface) SentPathRequest() {
+	i.SentPathRequestBytes(0)
+}
+
+// SentPathRequestBytes records an outgoing path request with byte size.
+func (i *BaseInterface) SentPathRequestBytes(size int) {
 	i.Mutex.Lock()
 	defer i.Mutex.Unlock()
+	i.tallySentPathRequestBytes(size)
 	i.opFreqDeque = append(i.opFreqDeque, time.Now())
 	if len(i.opFreqDeque) > prFreqSamples {
 		i.opFreqDeque = i.opFreqDeque[1:]
@@ -456,8 +602,14 @@ func (i *BaseInterface) SentPathRequest() {
 
 // ReceivedAnnounce records an incoming announce for frequency tracking.
 func (i *BaseInterface) ReceivedAnnounce() {
+	i.ReceivedAnnounceBytes(0)
+}
+
+// ReceivedAnnounceBytes records an incoming announce with byte size.
+func (i *BaseInterface) ReceivedAnnounceBytes(size int) {
 	i.Mutex.Lock()
 	defer i.Mutex.Unlock()
+	i.tallyReceivedAnnounceBytes(size)
 	i.iaFreqDeque = append(i.iaFreqDeque, time.Now())
 	if len(i.iaFreqDeque) > prFreqSamples {
 		i.iaFreqDeque = i.iaFreqDeque[1:]
@@ -466,8 +618,14 @@ func (i *BaseInterface) ReceivedAnnounce() {
 
 // SentAnnounce records an outgoing announce for frequency tracking.
 func (i *BaseInterface) SentAnnounce() {
+	i.SentAnnounceBytes(0)
+}
+
+// SentAnnounceBytes records an outgoing announce with byte size.
+func (i *BaseInterface) SentAnnounceBytes(size int) {
 	i.Mutex.Lock()
 	defer i.Mutex.Unlock()
+	i.tallySentAnnounceBytes(size)
 	i.oaFreqDeque = append(i.oaFreqDeque, time.Now())
 	if len(i.oaFreqDeque) > prFreqSamples {
 		i.oaFreqDeque = i.oaFreqDeque[1:]
@@ -509,6 +667,24 @@ func (i *BaseInterface) PRBurstActive() bool {
 	return i.icPRBurstActive
 }
 
+// PRBurstActivatedAt returns the unix timestamp the current or most recent
+// path-request burst began, 0 when none has been detected.
+func (i *BaseInterface) PRBurstActivatedAt() float64 {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	if i.icPRBurstActivated.IsZero() {
+		return 0
+	}
+	return float64(i.icPRBurstActivated.Unix())
+}
+
+// PRBurstCount returns how many path-request bursts have been detected.
+func (i *BaseInterface) PRBurstCount() int {
+	i.Mutex.RLock()
+	defer i.Mutex.RUnlock()
+	return i.icPRBurstCount
+}
+
 // SampleTraffic updates current RX/TX bitrates from byte-counter deltas.
 func (i *BaseInterface) SampleTraffic() {
 	i.Mutex.Lock()
@@ -517,6 +693,12 @@ func (i *BaseInterface) SampleTraffic() {
 	if i.sampleTS.IsZero() {
 		i.sampleRXB = i.RxBytes
 		i.sampleTXB = i.TxBytes
+		i.sampleARXB = i.arxb
+		i.sampleATXB = i.atxb
+		i.samplePRXB = i.prxb
+		i.samplePTXB = i.ptxb
+		i.sampleFRXB = i.frxb
+		i.sampleFTXB = i.ftxb
 		i.sampleTS = now
 		return
 	}
@@ -530,6 +712,7 @@ func (i *BaseInterface) SampleTraffic() {
 	i.currentTXS = float64(txDiff*8) / elapsed
 	i.sampleRXB = i.RxBytes
 	i.sampleTXB = i.TxBytes
+	i.sampleTypedTraffic(now, elapsed)
 	i.sampleTS = now
 }
 
@@ -652,6 +835,7 @@ func (i *BaseInterface) ShouldIngressLimitPR() bool {
 	if ipFreq > freqThreshold {
 		i.icPRBurstActive = true
 		i.icPRBurstActivated = time.Now()
+		i.icPRBurstCount++
 		return true
 	}
 	return false

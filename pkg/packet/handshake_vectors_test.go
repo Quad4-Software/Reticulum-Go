@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package packet_test
@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 type handshakeVector struct {
@@ -25,9 +25,10 @@ type handshakeVector struct {
 	Tree           packet.Frame `json:"tree"`
 }
 
-// TestHandshakeVectorPackAndReplay builds known-good announce, PATH_RESPONSE,
-// and LINKREQUEST frames then checks DecodeFrame trees. Vectors are also
-// written under testdata for external porters.
+// TestHandshakeVectorPackAndReplay builds announce, PATH_RESPONSE, and
+// LINKREQUEST frames, then checks DecodeFrame trees. Set
+// RNS_UPDATE_HANDSHAKE_VECTORS=1 to write vectors under testdata. Otherwise,
+// the vectors are written to a temporary directory.
 func TestHandshakeVectorPackAndReplay(t *testing.T) {
 	id, err := identity.NewIdentity()
 	if err != nil {
@@ -100,7 +101,10 @@ func TestHandshakeVectorPackAndReplay(t *testing.T) {
 		}
 	}
 
-	outDir := filepath.Join("testdata")
+	outDir := t.TempDir()
+	if os.Getenv("RNS_UPDATE_HANDSHAKE_VECTORS") == "1" {
+		outDir = "testdata"
+	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}

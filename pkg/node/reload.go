@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package node
@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
 )
 
 func sliceEqual(a, b []string) bool {
@@ -56,6 +56,8 @@ func interfaceConfigsEqualForReload(a, b *common.InterfaceConfig) bool {
 		a.Bitrate == b.Bitrate &&
 		a.MTU == b.MTU &&
 		sliceEqual(a.I2PPeers, b.I2PPeers) &&
+		a.AwareRole == b.AwareRole &&
+		a.AwarePeers == b.AwarePeers &&
 		sliceEqual(a.Devices, b.Devices) &&
 		sliceEqual(a.IgnoredDevices, b.IgnoredDevices) &&
 		a.GroupID == b.GroupID &&
@@ -88,6 +90,8 @@ func interfaceConfigsEqualForReload(a, b *common.InterfaceConfig) bool {
 		a.IFACNetname == b.IFACNetname &&
 		a.IFACNetkey == b.IFACNetkey &&
 		a.PublishIFAC == b.PublishIFAC &&
+		a.PreviousPassphrase == b.PreviousPassphrase &&
+		a.PreviousNetworkName == b.PreviousNetworkName &&
 		a.Command == b.Command &&
 		a.RespawnDelay == b.RespawnDelay &&
 		a.SharedInstanceType == b.SharedInstanceType &&
@@ -152,7 +156,33 @@ func interfaceConfigsEqualForReload(a, b *common.InterfaceConfig) bool {
 		floatEqual(a.RXGain, b.RXGain) &&
 		floatEqual(a.TXGain, b.TXGain) &&
 		a.Modem == b.Modem &&
-		a.SerialNum == b.SerialNum
+		a.SerialNum == b.SerialNum &&
+		a.TXPower == b.TXPower &&
+		a.SpreadingFactor == b.SpreadingFactor &&
+		a.CodingRate == b.CodingRate &&
+		a.FlowControl == b.FlowControl &&
+		a.IDInterval == b.IDInterval &&
+		a.IDCallsign == b.IDCallsign &&
+		floatEqual(a.AirtimeLimitShort, b.AirtimeLimitShort) &&
+		a.AirtimeLimitShortSet == b.AirtimeLimitShortSet &&
+		floatEqual(a.AirtimeLimitLong, b.AirtimeLimitLong) &&
+		a.AirtimeLimitLongSet == b.AirtimeLimitLongSet &&
+		a.VPort == b.VPort &&
+		a.VPortSet == b.VPortSet &&
+		subInterfaceConfigsEqualForReload(a.SubInterfaces, b.SubInterfaces)
+}
+
+func subInterfaceConfigsEqualForReload(a, b map[string]*common.InterfaceConfig) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, ac := range a {
+		bc, ok := b[name]
+		if !ok || !interfaceConfigsEqualForReload(ac, bc) {
+			return false
+		}
+	}
+	return true
 }
 
 func (n *Node) tearDownInterface(iface interfaces.Interface) {
@@ -161,6 +191,7 @@ func (n *Node) tearDownInterface(iface interfaces.Interface) {
 	}
 	name := iface.GetName()
 	n.transport.UnregisterInterface(name)
+	n.wiringMu.Lock()
 	if buf, ok := n.buffers[name]; ok {
 		_ = buf.Close()
 		delete(n.buffers, name)
@@ -169,6 +200,7 @@ func (n *Node) tearDownInterface(iface interfaces.Interface) {
 		_ = ch.Close()
 		delete(n.channels, name)
 	}
+	n.wiringMu.Unlock()
 	_ = iface.Stop()
 }
 
@@ -222,14 +254,14 @@ func (n *Node) ReloadInterfaces(newCfg *common.ReticulumConfig) error {
 			if newCfg.PanicOnInterfaceErr {
 				return fmt.Errorf("interface %s: %w", name, err)
 			}
-			debug.Log(debug.DebugCritical, "ReloadInterfaces: skip interface", "name", name, "error", err)
+			debug.Log(debug.DebugError, "ReloadInterfaces: skip interface", "name", name, "error", err)
 			continue
 		}
 		if err := niface.Start(); err != nil {
 			if newCfg.PanicOnInterfaceErr {
 				return fmt.Errorf("start %s: %w", name, err)
 			}
-			debug.Log(debug.DebugCritical, "ReloadInterfaces: start failed", "name", name, "error", err)
+			debug.Log(debug.DebugError, "ReloadInterfaces: start failed", "name", name, "error", err)
 			continue
 		}
 		ni, ok := niface.(common.NetworkInterface)
@@ -242,7 +274,7 @@ func (n *Node) ReloadInterfaces(newCfg *common.ReticulumConfig) error {
 			if newCfg.PanicOnInterfaceErr {
 				return err
 			}
-			debug.Log(debug.DebugCritical, "ReloadInterfaces: ReplaceInterface failed", "name", name, "error", err)
+			debug.Log(debug.DebugError, "ReloadInterfaces: ReplaceInterface failed", "name", name, "error", err)
 			continue
 		}
 		n.handleInterface(ni)

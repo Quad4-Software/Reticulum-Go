@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func establishInteropLink(t *testing.T) (initiator *Link, responder *Link, cleanup func()) {
@@ -28,14 +28,14 @@ func establishInteropLinkPipe(t *testing.T, asyncDelivery bool) (initiator *Link
 	t.Helper()
 	skipHeavyLinkTestsIfShort(t)
 
-	cfgA := &common.ReticulumConfig{}
+	cfgA := unstampedLinkConfig()
 	trA := transport.NewTransport(cfgA)
 	idA, err := identity.New()
 	if err != nil {
 		t.Fatalf("identity.New A: %v", err)
 	}
 
-	cfgB := &common.ReticulumConfig{}
+	cfgB := unstampedLinkConfig()
 	trB := transport.NewTransport(cfgB)
 
 	var pipeA, pipeB common.NetworkInterface
@@ -90,7 +90,13 @@ func establishInteropLinkPipe(t *testing.T, asyncDelivery bool) (initiator *Link
 	if err := destA.Announce(false, nil, nil); err != nil {
 		t.Fatalf("Announce: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	pathDeadline := time.Now().Add(10 * time.Second)
+	for !trB.HasPath(destA.GetHash()) && time.Now().Before(pathDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !trB.HasPath(destA.GetHash()) {
+		t.Fatal("trB never learned path to destA")
+	}
 
 	estB := make(chan struct{}, 1)
 	initiatorLink := NewLink(destA, trB, pipeB, func(*Link) {
@@ -130,8 +136,8 @@ func establishInteropLinkPipe(t *testing.T, asyncDelivery bool) (initiator *Link
 	}
 
 	cleanup = func() {
-		trA.Close()
-		trB.Close()
+		_ = trA.Close()
+		_ = trB.Close()
 	}
 	return initiatorLink, r, cleanup
 }
@@ -290,18 +296,18 @@ func TestLinkInterop_MultipleRoundTripsStable(t *testing.T) {
 }
 
 func boundaryName(size, mdu int) string {
-	switch {
-	case size == 1:
+	switch size {
+	case 1:
 		return "size_1"
-	case size == mdu:
+	case mdu:
 		return "size_mdu"
-	case size == mdu-1:
+	case mdu - 1:
 		return "size_mdu_minus_1"
-	case size == mdu/2:
+	case mdu / 2:
 		return "size_half_mdu"
-	case size == 16:
+	case 16:
 		return "size_16"
-	case size == 64:
+	case 64:
 		return "size_64"
 	default:
 		return "size_other"

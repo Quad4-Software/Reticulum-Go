@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-//go:build (linux || darwin || freebsd || openbsd || windows) && !js
+//go:build !js
 
 package interfaces
 
@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 type memSerialPair struct {
@@ -100,7 +100,7 @@ func TestSerialInterfaceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Stop()
+	defer func() { _ = a.Stop() }()
 
 	b, err := NewSerialInterface("b", true, SerialOptions{
 		Device:    "mem-b",
@@ -110,7 +110,7 @@ func TestSerialInterfaceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer b.Stop()
+	defer func() { _ = b.Stop() }()
 
 	var got atomic.Pointer[[]byte]
 	b.SetPacketCallback(func(data []byte, _ common.NetworkInterface) {
@@ -151,7 +151,7 @@ func TestSerialInterfaceReceiveOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Stop()
+	defer func() { _ = a.Stop() }()
 	a.SetOutgoingAllowed(false)
 	if err := a.Send([]byte("x"), ""); err == nil {
 		t.Fatal("expected receive-only reject")
@@ -188,7 +188,7 @@ func TestSerialConcurrentSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Stop()
+	defer func() { _ = a.Stop() }()
 	b, err := NewSerialInterface("b", true, SerialOptions{
 		Device: "b",
 		Open:   func(SerialOptions) (SerialPort, error) { return bPort, nil },
@@ -196,7 +196,7 @@ func TestSerialConcurrentSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer b.Stop()
+	defer func() { _ = b.Stop() }()
 
 	var n atomic.Int32
 	b.SetPacketCallback(func([]byte, common.NetworkInterface) { n.Add(1) })

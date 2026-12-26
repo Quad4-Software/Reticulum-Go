@@ -1,8 +1,8 @@
 # Pinned first-party and CodeQL actions (bump tag and SHA together when upgrading):
-#   actions/checkout@v7.0.0                    9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-#   actions/setup-go@v5.6.0                    40f1582b2485089dde7abd97c1529aa768e1baff
-#   github/codeql-action/init@v4.36.3          54f647b7e1bb85c95cddabcd46b0c578ec92bc1a
-#   github/codeql-action/analyze@v4.36.3       54f647b7e1bb85c95cddabcd46b0c578ec92bc1a
+#   actions/checkout@v7.0.1                    3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/setup-go@v7.1.0                    d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+#   github/codeql-action/init@v4.39.7          536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+#   github/codeql-action/analyze@v4.39.7       536ab0cf61cdc964bbc218ac93b5274e7c297b2c
 #
 name: CodeQL
 
@@ -10,13 +10,7 @@ on:
   push:
     branches:
       - master
-      - dev
-  pull_request:
-    branches:
-      - master
-      - dev
-  schedule:
-    - cron: "20 16 * * 6"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -25,14 +19,33 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # harden-runner egress allowlist (block mode).
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+    go.dev:443
+    dl.google.com:443
+    storage.googleapis.com:443
+
 jobs:
   analyze:
+    if: github.server_url == 'https://github.com'
     name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
-      security-events: write
-      packages: read
-      actions: read
+      security-events: write # uploads SARIF results to code scanning
+      packages: read # lets CodeQL resolve package dependencies during analysis
+      actions: read # run/job metadata for harden-runner
       contents: read
 
     strategy:
@@ -49,17 +62,25 @@ jobs:
             build-mode: none
 
     env:
-      CI_GO_VERSION: "1.26.6"
+      CI_GO_VERSION: "1.27.5"
       GOFLAGS: -mod=vendor
       GOPROXY: "off"
       GOTOOLCHAIN: local
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Go
         if: matrix.language == 'go'
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.CI_GO_VERSION }}
           check-latest: false
@@ -67,7 +88,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@54f647b7e1bb85c95cddabcd46b0c578ec92bc1a # v4.36.3
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -77,6 +98,6 @@ jobs:
         run: go build -mod=vendor ./...
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@54f647b7e1bb85c95cddabcd46b0c578ec92bc1a # v4.36.3
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/sandbox"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/sandbox"
 )
 
 // runSandboxChild applies the sandbox in this process and probes allowed I/O.
@@ -56,7 +56,7 @@ func runSandboxChild() int {
 		fmt.Fprintf(os.Stderr, "pre-apply udp: %v\n", err)
 		return 1
 	}
-	defer udp.Close()
+	defer func() { _ = udp.Close() }()
 
 	if err := sandbox.Apply(cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "sandbox apply: %v\n", err)

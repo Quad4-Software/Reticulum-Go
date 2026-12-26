@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package resource
@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"quad4/pbt/pkg/pbt"
+	"git.quad4.io/libraries/pbt/pkg/pbt"
 )
 
 func TestNewResourceFromBytes(t *testing.T) {
@@ -40,7 +40,7 @@ func TestNewResourceFromFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	r, err := New(f, false)
 	if err != nil {
@@ -187,7 +187,29 @@ func TestPBTResourceSegmentsReassemble(t *testing.T) {
 			}
 			return bytes.Equal(buf.Bytes(), data)
 		},
-		pbt.WithShrinker(pbt.SliceShrinker[byte]()),
 	)
 	pbt.Check(t, prop, pbt.WithRuns(80), pbt.WithSeed(17))
+}
+
+func TestNewAllowsBodiesLargerThanMaxPartsEstimate(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "large.bin")
+	f, err := os.Create(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	size := int64(MaxSegments)*int64(DefaultSegmentSize) + 4096
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(f, false)
+	if err != nil {
+		t.Fatalf("New rejected split-sized file: %v", err)
+	}
+	if r.GetDataSize() != size {
+		t.Fatalf("data size %d want %d", r.GetDataSize(), size)
+	}
 }

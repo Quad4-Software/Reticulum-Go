@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package channel
@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // ErrLinkNotReady is returned when a send is attempted on a non-ready outlet
@@ -60,6 +60,8 @@ type Channel struct {
 	link              transport.LinkInterface
 	sendMu            sync.Mutex
 	mutex             sync.RWMutex
+	dispatchMu        sync.Mutex
+	readyCh           chan struct{}
 	txRing            []*Envelope
 	rxRing            []rxEnvelope
 	window            int
@@ -98,10 +100,11 @@ type Envelope struct {
 
 // NewChannel creates a new Channel for the given link.
 func NewChannel(link transport.LinkInterface) *Channel {
-	return &Channel{
+	c := &Channel{
 		link:              link,
 		messageHandlers:   make([]messageHandlerEntry, InitialHandlerCapacity),
 		factories:         make(map[uint16]MessageConstructor),
+		readyCh:           make(chan struct{}),
 		mutex:             sync.RWMutex{},
 		windowMax:         WindowMaxSlow,
 		windowMin:         WindowMinSlow,
@@ -109,6 +112,13 @@ func NewChannel(link transport.LinkInterface) *Channel {
 		windowFlexibility: WindowFlexibility,
 		maxTries:          DefaultMaxTries,
 	}
+	if link != nil && link.GetRTT() > RTTSlow {
+		c.window = 1
+		c.windowMax = 1
+		c.windowMin = 1
+		c.windowFlexibility = 1
+	}
+	return c
 }
 
 // outletReady reports whether the link may accept channel traffic.
@@ -237,6 +247,14 @@ func (c *Channel) Send(msg MessageBase) error {
 	return nil
 }
 
+// dropReceiptTracking releases delivery tracking on outlets that keep it.
+// Optional interface: outlets without receipt tracking simply ignore it.
+func (c *Channel) dropReceiptTracking(packet any) {
+	if d, ok := c.link.(interface{ DropPacketReceipt(any) }); ok {
+		d.DropPacketReceipt(packet)
+	}
+}
+
 // handleTimeout handles packet timeout events
 func (c *Channel) handleTimeout(packet any) {
 	if packet == nil {
@@ -254,6 +272,8 @@ func (c *Channel) handleTimeout(packet any) {
 		if env.Tries >= c.maxTries {
 			c.txRing = append(c.txRing[:i], c.txRing[i+1:]...)
 			releaseEnvelope(env)
+			c.dropReceiptTracking(packet)
+			c.signalReadyLocked()
 			return
 		}
 		env.Tries++
@@ -261,6 +281,8 @@ func (c *Channel) handleTimeout(packet any) {
 			debug.Log(debug.DebugInfo, "Failed to resend packet", "error", err)
 			c.txRing = append(c.txRing[:i], c.txRing[i+1:]...)
 			releaseEnvelope(env)
+			c.dropReceiptTracking(packet)
+			c.signalReadyLocked()
 			return
 		}
 		timeout := c.packetTimeoutLocked(env.Tries)
@@ -288,18 +310,46 @@ func (c *Channel) handleDelivered(packet any) {
 		c.txRing = append(c.txRing[:i], c.txRing[i+1:]...)
 		releaseEnvelope(env)
 		c.adjustWindowOnDeliveredLocked(rtt)
+		c.signalReadyLocked()
 		break
 	}
 }
 
+// signalReadyLocked wakes WaitReady/WaitTxIdle waiters after the TX ring or
+// window changed. Caller must hold c.mutex.
+func (c *Channel) signalReadyLocked() {
+	close(c.readyCh)
+	c.readyCh = make(chan struct{})
+}
+
+// NotifyClosed wakes WaitReady waiters so they observe a dead outlet. The
+// owning link calls this when it closes. Other outlet types may call it on
+// equivalent teardown.
+func (c *Channel) NotifyClosed() {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	c.signalReadyLocked()
+}
+
+// packetTimeoutSeconds matches Python Channel._get_packet_timeout_time:
+// pow(1.5, tries-1) * max(rtt*2.5, 0.025) * (tx_ring_len + 1.5).
+func packetTimeoutSeconds(tries int, rtt float64, txRingLen int) float64 {
+	if tries < 1 {
+		tries = 1
+	}
+	if txRingLen < 0 {
+		txRingLen = 0
+	}
+	return math.Pow(TimeoutBaseMultiplier, float64(tries-1)) * math.Max(rtt*TimeoutRingMultiplier, RTTMinThreshold) * (float64(txRingLen) + TimeoutRingOffset)
+}
+
 // packetTimeoutLocked computes the retry timeout. Caller must hold c.mutex.
 func (c *Channel) packetTimeoutLocked(tries int) time.Duration {
-	rtt := c.link.GetRTT()
-	if rtt < RTTMinThreshold {
-		rtt = RTTMinThreshold
+	rtt := 0.0
+	if c.link != nil {
+		rtt = c.link.GetRTT()
 	}
-
-	timeout := math.Pow(TimeoutBaseMultiplier, float64(tries-1)) * rtt * TimeoutRingMultiplier * float64(len(c.txRing)+TimeoutRingOffset)
+	timeout := packetTimeoutSeconds(tries, rtt, len(c.txRing))
 	return time.Duration(timeout * float64(time.Second))
 }
 
@@ -342,7 +392,7 @@ func (c *Channel) HandleInbound(data []byte) error {
 	}
 
 	c.mutex.RLock()
-	stale := staleRXSequence(sequence, c.nextRxSequence)
+	stale := staleRXSequence(sequence, c.nextRxSequence) || farAheadRXSequence(sequence, c.nextRxSequence)
 	ctor := c.factories[msgType]
 	c.mutex.RUnlock()
 	if stale {
@@ -366,8 +416,17 @@ func (c *Channel) HandleInbound(data []byte) error {
 		}
 	}
 
+	// dispatchMu serializes emplace, drain and handler dispatch per channel.
+	// Parallel transport workers may race to drain the RX ring. Without this,
+	// a worker holding a drained envelope can be preempted before its handler
+	// runs while another worker dispatches a later sequence first. Python
+	// delivers serially from a single inbound_job consumer. dispatchMu gives
+	// the same ordering without shrinking the packet worker pool.
+	c.dispatchMu.Lock()
+	defer c.dispatchMu.Unlock()
+
 	c.mutex.Lock()
-	if staleRXSequence(sequence, c.nextRxSequence) {
+	if staleRXSequence(sequence, c.nextRxSequence) || farAheadRXSequence(sequence, c.nextRxSequence) {
 		c.mutex.Unlock()
 		return nil
 	}
@@ -402,6 +461,15 @@ func staleRXSequence(seq, next uint16) bool {
 		return seq > windowOverflow
 	}
 	return true
+}
+
+// farAheadRXSequence reports whether seq is more than WINDOW_MAX ahead of
+// nextRx, matching the Python Channel._receive check
+// "envelope.sequence > self._next_rx_sequence + self.WINDOW_MAX". The
+// comparison is deliberately non-modular, as in upstream: a peer cannot
+// pin the RX ring with sequences the honest window would never reach.
+func farAheadRXSequence(seq, next uint16) bool {
+	return uint32(seq) > uint32(next)+uint32(WindowMax)
 }
 
 func (c *Channel) emplaceRXLocked(env rxEnvelope) bool {
@@ -475,7 +543,10 @@ func (c *Channel) IsReadyToSend() bool {
 	return len(c.txRing) < c.window
 }
 
-// WaitReady blocks until IsReadyToSend or ctx is done.
+// WaitReady blocks until IsReadyToSend or ctx is done. Waiters wake on TX-ring
+// removal, window growth, channel close, or outlet teardown (NotifyClosed).
+// A coarse 1s recheck remains as a backstop for outlets that cannot signal
+// teardown, such as the transport wrapper used by node wiring.
 func (c *Channel) WaitReady(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -484,13 +555,19 @@ func (c *Channel) WaitReady(ctx context.Context) error {
 		if c.link != nil && !outletReady(c.link.GetStatus()) {
 			return ErrLinkNotReady
 		}
+		// Capture the current generation before checking readiness so a signal
+		// arriving between the check and the wait is not lost.
+		c.mutex.RLock()
+		ch := c.readyCh
+		c.mutex.RUnlock()
 		if c.IsReadyToSend() {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(5 * time.Millisecond):
+		case <-ch:
+		case <-time.After(time.Second):
 		}
 	}
 }
@@ -585,13 +662,23 @@ func (c *Channel) WaitTxIdle(timeout time.Duration) bool {
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		if c.TxRingLen() == 0 {
+		c.mutex.RLock()
+		idle := len(c.txRing) == 0
+		ch := c.readyCh
+		c.mutex.RUnlock()
+		if idle {
 			return true
 		}
-		if time.Now().After(deadline) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return c.TxRingLen() == 0
 		}
-		time.Sleep(5 * time.Millisecond)
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ch:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 }
 
@@ -607,9 +694,13 @@ func (c *Channel) Close() error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	for _, env := range c.txRing {
+		if env != nil && env.Packet != nil {
+			c.dropReceiptTracking(env.Packet)
+		}
 		releaseEnvelope(env)
 	}
 	c.txRing = nil
 	c.rxRing = nil
+	c.signalReadyLocked()
 	return nil
 }

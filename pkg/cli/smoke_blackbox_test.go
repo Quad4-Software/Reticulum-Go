@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // Smoke and black-box coverage for dump via the public Main dispatcher.
@@ -40,7 +40,7 @@ func TestSmokeDumpViaMain(t *testing.T) {
 func TestBlackBoxDumpHelpAndVersion(t *testing.T) {
 	var out bytes.Buffer
 	code := Main([]string{"dump", "-h"}, Options{Stdout: &out, Stderr: &out, VersionLine: "v-test"})
-	if code != 0 && code != 2 {
+	if code != 2 {
 		t.Fatalf("dump -h code=%d out=%s", code, out.String())
 	}
 	if !strings.Contains(out.String(), "-hex") {

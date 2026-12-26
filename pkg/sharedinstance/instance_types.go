@@ -6,8 +6,8 @@
 package sharedinstance
 
 import (
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
 )
 
 // Mode describes how this process participates in the shared instance.
@@ -33,6 +33,7 @@ type Hooks struct {
 	UnregisterInterface func(name string)
 	HandleInterface     func(iface common.NetworkInterface)
 	OnClientAttach      func()
+	ManageInterface     func(action, name string) any
 }
 
 func (i *Instance) Close() {

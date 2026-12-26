@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package destination
@@ -7,8 +7,8 @@ import (
 	"bytes"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 func TestGroupTokenRoundTrip(t *testing.T) {
@@ -86,7 +86,7 @@ func TestGroupAnnounceRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := &mockTransport{
-		config: &common.ReticulumConfig{},
+		config: unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{
 			"if-a": newRecordingInterface("if-a"),
 		},

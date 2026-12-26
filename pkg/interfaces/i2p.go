@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-//go:build !tinygo
+//go:build !rns_slim && !tinygo
 
 package interfaces
 
@@ -14,11 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/i2p"
-	"quad4/reticulum-go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/i2p"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
 )
 
 const (
@@ -30,32 +29,28 @@ const (
 	i2pDialTimeout     = 2 * time.Minute
 )
 
+func init() {
+	registerBuiltinFromConfig("I2PInterface", newI2PFromConfig)
+}
+
+func newI2PFromConfig(name string, cfg *common.InterfaceConfig, ctx *FromConfigContext) (Interface, error) {
+	parent, err := NewI2PInterface(name, cfg, ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, peerAddr := range cfg.I2PPeers {
+		peerName := name + " to " + peerAddr
+		peer := NewI2PInterfacePeer(parent, peerName, peerAddr, MaxReconnectTriesFromConfig(cfg), cfg)
+		parent.registerSpawnedPeer(peer)
+	}
+	return parent, nil
+}
+
 const (
 	i2pTunnelStateInit   = 0x00
 	i2pTunnelStateActive = 0x01
 	i2pTunnelStateStale  = 0x02
 )
-
-// FromConfigContext carries runtime dependencies for interface types that
-// need storage paths, transport identity, or dynamic peer registration.
-type FromConfigContext struct {
-	I2PStoragePath        string
-	TransportID           []byte
-	RegisterPeer          func(name string, peer common.NetworkInterface) error
-	UnregisterPeer        func(name string)
-	SetupPeer             func(peer common.NetworkInterface)
-	SynthesizeTunnel      func(TunnelPeer)
-	VoidTunnel            func(TunnelPeer)
-	DefaultGravity        int
-	WatchInterfaces       bool
-	DiscoverInterfaces    bool
-	PanicOnInterfaceError bool
-	BackboneHub           *backbone.Hub
-	SpawnBackbone         func(client *BackboneClientInterface)
-	SpawnLocal            LocalSpawnHook
-	// ConfigDir is the directory containing config and the interfaces/ plugin tree.
-	ConfigDir string
-}
 
 // I2PInterface is the parent listener for inbound I2P peers and optional SAM
 // server tunnel publication.
@@ -101,10 +96,13 @@ type I2PInterfacePeer struct {
 	lastWrite         time.Time
 	lastError         string
 	tunnelState       atomic.Uint32
-	wdReset           atomic.Bool
+	wdGen             atomic.Uint64
 	done              chan struct{}
 	stopOnce          sync.Once
 	peerKey           string
+
+	AutoconnectHash   []byte
+	AutoconnectSource []byte
 }
 
 // i2pAcceptedPeerSeq gives each accepted I2P peer a unique protect fair-share
@@ -145,6 +143,8 @@ func NewI2PInterface(name string, cfg *common.InterfaceConfig, ctx *FromConfigCo
 		serverDone:        make(chan struct{}),
 		acceptDone:        make(chan struct{}),
 	}
+	parent.SetTunnelsAllowed(true)
+	parent.SetLosslessMedium(true)
 	parent.In = true
 	parent.Out = false
 	parent.MTU = DefaultMTU
@@ -174,6 +174,20 @@ func (p *I2PInterface) Start() error {
 	p.Mutex.Lock()
 	p.listener = ln
 	p.Online = true
+	// A closed done means a previous Stop. Restart needs fresh channels and
+	// fresh onces or the new loops exit immediately.
+	select {
+	case <-p.serverDone:
+		p.serverDone = make(chan struct{})
+		p.serverStop = sync.Once{}
+	default:
+	}
+	select {
+	case <-p.acceptDone:
+		p.acceptDone = make(chan struct{})
+		p.acceptStop = sync.Once{}
+	default:
+	}
 	p.Mutex.Unlock()
 
 	go p.acceptLoop()
@@ -319,7 +333,6 @@ func (p *I2PInterface) serverTunnelLoop() {
 			}
 			continue
 		}
-		backoff = i2pServerRetryWait
 		if dest != nil {
 			p.b32 = dest.Base32()
 			p.Mutex.Lock()
@@ -328,10 +341,8 @@ func (p *I2PInterface) serverTunnelLoop() {
 		}
 		// Park until shutdown. Accept loop inside the server tunnel
 		// retries transient SAM accept failures on its own.
-		select {
-		case <-p.serverDone:
-			return
-		}
+		<-p.serverDone
+		return
 	}
 }
 
@@ -344,9 +355,11 @@ func (p *I2PInterface) registerSpawnedPeer(peer *I2PInterfacePeer) {
 	p.spawnMu.Lock()
 	p.spawned = append(p.spawned, peer)
 	p.spawnMu.Unlock()
+	drop := func() { p.removeSpawnedPeer(peer) }
 	if p.ctx != nil && p.ctx.RegisterPeer != nil {
 		if err := p.ctx.RegisterPeer(peer.GetName(), peer); err != nil {
 			debug.Log(debug.DebugError, "Failed to register I2P peer", "name", peer.GetName(), "error", err)
+			drop()
 			return
 		}
 	}
@@ -355,7 +368,36 @@ func (p *I2PInterface) registerSpawnedPeer(peer *I2PInterfacePeer) {
 	}
 	if err := peer.Start(); err != nil {
 		debug.Log(debug.DebugError, "Failed to start I2P peer", "name", peer.GetName(), "error", err)
+		drop()
 	}
+}
+
+// ListSpawnedPeers returns outbound peers registered on this parent.
+func (p *I2PInterface) ListSpawnedPeers() []Interface {
+	p.spawnMu.Lock()
+	defer p.spawnMu.Unlock()
+	out := make([]Interface, len(p.spawned))
+	for i, peer := range p.spawned {
+		out[i] = peer
+	}
+	return out
+}
+
+// AutoconnectPeer dials dest as a new outbound peer with discovery metadata.
+func (p *I2PInterface) AutoconnectPeer(name, dest string, peerCfg *common.InterfaceConfig, endpointHash, source []byte) *I2PInterfacePeer {
+	maxReconn := -1
+	if peerCfg != nil {
+		maxReconn = MaxReconnectTriesFromConfig(peerCfg)
+	}
+	peer := NewI2PInterfacePeer(p, name, dest, maxReconn, peerCfg)
+	if len(endpointHash) > 0 {
+		peer.AutoconnectHash = append([]byte(nil), endpointHash...)
+	}
+	if len(source) > 0 {
+		peer.AutoconnectSource = append([]byte(nil), source...)
+	}
+	p.registerSpawnedPeer(peer)
+	return peer
 }
 
 func NewI2PInterfacePeer(parent *I2PInterface, name, targetDest string, maxReconnect int, cfg *common.InterfaceConfig) *I2PInterfacePeer {
@@ -379,6 +421,8 @@ func NewI2PInterfacePeer(parent *I2PInterface, name, targetDest string, maxRecon
 	peer.MTU = DefaultMTU
 	peer.Bitrate = i2pBitrateGuess
 	peer.Mode = common.IFModeFull
+	peer.SetTunnelsAllowed(true)
+	peer.SetLosslessMedium(true)
 	applyI2PPeerConfig(peer, cfg)
 	go peer.tunnelSetupLoop()
 	return peer
@@ -399,6 +443,8 @@ func newI2PInterfacePeerAccepted(parent *I2PInterface, name string, conn net.Con
 	peer.MTU = parent.MTU
 	peer.Bitrate = parent.Bitrate
 	peer.Mode = common.IFModeFull
+	peer.SetTunnelsAllowed(true)
+	peer.SetLosslessMedium(true)
 	applyI2PPeerConfig(peer, parent.cfg)
 	peer.Online = true
 	_ = setI2PConnTimeouts(conn)
@@ -489,7 +535,23 @@ func (peer *I2PInterfacePeer) InterfaceConfig() *common.InterfaceConfig {
 	return peer.parent.cfg
 }
 
+// TargetDest returns the configured I2P destination for initiator peers.
+func (peer *I2PInterfacePeer) TargetDest() string {
+	return peer.targetDest
+}
+
+// DetachAutoconnectFromParent removes this peer from its parent spawned list.
+func (peer *I2PInterfacePeer) DetachAutoconnectFromParent() {
+	if peer.parent != nil {
+		peer.parent.removeSpawnedPeer(peer)
+	}
+}
+
 func (peer *I2PInterfacePeer) onConnected() {
+	// RNS 1.6.1: each new connection restarts tunnel synthesis state.
+	peer.wantsTunnel = true
+	peer.SetRemoteTransportHash(nil)
+	peer.SetSynthesisReceived(false)
 	if peer.wantsTunnel && peer.parent != nil && peer.parent.ctx != nil && peer.parent.ctx.SynthesizeTunnel != nil {
 		peer.parent.ctx.SynthesizeTunnel(peer)
 	}
@@ -604,7 +666,10 @@ func (peer *I2PInterfacePeer) reconnect() {
 		}
 		time.Sleep(i2pReconnectWait)
 		attempts++
-		if peer.maxReconnectTries >= 0 && attempts > peer.maxReconnectTries {
+		// ReconnectNever (-2) means zero retries: exhaust on the first pass.
+		// Other negative values are unlimited.
+		capped := peer.maxReconnectTries >= 0 || peer.maxReconnectTries == ReconnectNever
+		if capped && attempts > max(peer.maxReconnectTries, 0) {
 			debug.Log(debug.DebugError, "I2P peer max reconnect attempts reached", "name", peer.Name)
 			peer.teardown()
 			return
@@ -665,7 +730,8 @@ func (peer *I2PInterfacePeer) ProcessOutgoing(data []byte) error {
 }
 
 func (peer *I2PInterfacePeer) readLoop() {
-	go peer.readWatchdog()
+	gen := peer.wdGen.Add(1)
+	go peer.readWatchdog(gen)
 	peer.Mutex.Lock()
 	peer.lastRead = time.Now()
 	peer.lastWrite = time.Now()
@@ -701,9 +767,7 @@ func (peer *I2PInterfacePeer) readLoop() {
 			detached := peer.Detached
 			peer.Mutex.Unlock()
 			peer.tunnelState.Store(i2pTunnelStateInit)
-			peer.wdReset.Store(true)
 			time.Sleep(2 * time.Second)
-			peer.wdReset.Store(false)
 			if initiator && !detached {
 				go peer.reconnect()
 			} else {
@@ -718,28 +782,39 @@ func (peer *I2PInterfacePeer) readLoop() {
 	}
 }
 
+// SpawnedParent returns the owning I2PInterface for counter propagation
+// (Python parent_interface).
+func (peer *I2PInterfacePeer) SpawnedParent() common.NetworkInterface {
+	if peer.parent != nil {
+		return peer.parent
+	}
+	return nil
+}
+
 func (peer *I2PInterfacePeer) deliverFrame(data []byte) {
 	if len(data) == 0 {
 		return
 	}
 	peer.Mutex.Lock()
-	peer.RxBytes += uint64(len(data))
 	peer.RxPackets++
 	peer.Mutex.Unlock()
 	if peer.parentCount && peer.parent != nil {
 		peer.parent.Mutex.Lock()
-		peer.parent.RxBytes += uint64(len(data))
 		peer.parent.RxPackets++
 		peer.parent.Mutex.Unlock()
 	}
 	peer.ProcessIncomingFrom(data, peer.peerKey)
 }
 
-func (peer *I2PInterfacePeer) readWatchdog() {
-	for !peer.wdReset.Load() {
+// A new readLoop after a fast reconnect starts a new watchdog. The
+// generation check retires any older one still sleeping. A shared reset
+// flag would also retire the replacement watchdog started inside the
+// reset window, leaving the new conn unmonitored.
+func (peer *I2PInterfacePeer) readWatchdog(gen uint64) {
+	for {
 		time.Sleep(time.Second)
-		if peer.wdReset.Load() {
-			break
+		if peer.wdGen.Load() != gen {
+			return
 		}
 		peer.Mutex.RLock()
 		lastRead := peer.lastRead

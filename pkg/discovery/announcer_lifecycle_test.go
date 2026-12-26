@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package discovery
@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestInterfaceAnnouncerStartStop(t *testing.T) {
 	tr := transport.NewTransport(&common.ReticulumConfig{EnableTransport: true})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	id, err := identity.New()
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestResolveReachableOn(t *testing.T) {
 
 func TestInterfaceDiscoveryHandlerFilters(t *testing.T) {
 	tr := transport.NewTransport(nil)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	var saw int
 	d := NewInterfaceDiscovery(tr, DefaultStampValue, func(*ReceivedAnnounceInfo) { saw++ })
 	d.Start()

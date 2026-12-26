@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // simInboxSize bounds in-flight packets per duplex side. The sender
@@ -124,7 +124,7 @@ func newSimNode(t testing.TB, idx int) *simNode {
 	if err != nil {
 		t.Fatalf("identity.New: %v", err)
 	}
-	cfg := &common.ReticulumConfig{EnableTransport: true}
+	cfg := unstampedTestConfig(true)
 	tr := NewTransport(cfg)
 	tr.SetIdentity(id)
 

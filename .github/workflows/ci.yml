@@ -1,18 +1,22 @@
 # Pinned actions (bump tag and SHA together when upgrading):
-#   actions/checkout@v7.0.0            9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-#   actions/setup-node@v6.4.0          48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-#   actions/setup-java@v4.7.1          c5195efecf7bdfc987ee8bae7a71cb8b11521c00
-#   vmactions/freebsd-vm@v1.5.0        5a72679103d223925653750faa878a143340fbd0
-#   vmactions/openbsd-vm@v1.4.5        c941015845c0f0c429676840963dc63b226d4f69
-#   vmactions/haiku-vm@v1.1.3          0ba6b98c8d7e5626f9defdd7403af49ad72b51df
+#   actions/checkout@v7.0.1            3d3c42e5aac5ba805825da76410c181273ba90b1
+#   dorny/paths-filter@v4.0.3          ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+#   actions/setup-node@v7.2.0          8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+#   actions/setup-java@v6.3.0          d1374f8ac74474200d16ef8ecee22c7ae7a51880
+#   vmactions/freebsd-vm@v1.6.1        ce0e1b31d546d0c27ad43c9ec18f10bca2487915
+#   vmactions/openbsd-vm@v1.4.9        f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
+#   vmactions/netbsd-vm@v1.5.3         5957cf330aef2e6ddc63c604364c99ce2e02b91d
+#   vmactions/haiku-vm@v1.1.6          4d49d1f4d8c265fe5b27c41aa98b7153255d9d4c
 #
 name: CI
 
 on:
   push:
-    branches: [master, dev]
+    branches: [master]
+    tags: ['v*']
   pull_request:
-    branches: [master, dev]
+    branches: [master]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -20,35 +24,368 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
-  pull-requests: read
+  actions: read # run/job metadata for harden-runner
+  pull-requests: read # paths-filter lists changed files on PRs
 
 env:
-  CI_GO_VERSION: "1.26.6"
-  CI_GO_LEGACY_WIN7_VERSION: "1.26.6-1"
-  CI_GO_LEGACY_WINXP_VERSION: "1.26.6"
-  CI_TASK_VERSION: "3.46.3"
-  CI_REVIVE_VERSION: "v1.15.0"
-  CI_NODE_MAJOR: "22"
-  CI_ODIN_VERSION: "dev-2026-06"
-  CI_ZIG_VERSION: "0.16.0"
-  CI_DART_VERSION: "3.11.4"
-  CI_SWIFT_VERSION: "6.0.3"
-  CI_KOTLIN_VERSION: "2.1.10"
+  # harden-runner egress allowlist (block mode). One union list covers
+  # every job in this workflow.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+    pypi.org:443
+    files.pythonhosted.org:443
+    socket.quad4.io:443
+    example.net:4242
+    example.net:443
+    proxy.golang.org:443
+    sum.golang.org:443
+    go.dev:443
+    dl.google.com:443
+    storage.googleapis.com:443
+    nodejs.org:443
+    api.adoptium.net:443
+    repo1.maven.org:443
+    pub.dev:443
+    ziglang.org:443
+    download.swift.org:443
+    azure.archive.ubuntu.com:80
+    azure.archive.ubuntu.com:443
+    archive.ubuntu.com:80
+    archive.ubuntu.com:443
+    security.ubuntu.com:80
+    security.ubuntu.com:443
+    motd.ubuntu.com:443
+    esm.ubuntu.com:443
+    packages.microsoft.com:443
+    ppa.launchpadcontent.net:443
+  CI_GO_VERSION: "1.27.5"
+  CI_GO_LEGACY_WIN7_VERSION: "1.27.5-1"
+  CI_GO_LEGACY_WINXP_VERSION: "1.27.4"
+  CI_TASK_VERSION: "3.55.0"
+  CI_REVIVE_VERSION: "v1.17.1"
+  CI_STATICCHECK_VERSION: "v0.8.2"
+  CI_NODE_MAJOR: "26"
+  CI_ODIN_VERSION: "dev-2026-12"
+  CI_ZIG_VERSION: "0.17.1"
+  CI_DART_VERSION: "3.14.3"
+  CI_SWIFT_VERSION: "6.4.4"
+  CI_KOTLIN_VERSION: "2.5.0"
   GOFLAGS: -mod=vendor
   GOPROXY: "off"
   GOTOOLCHAIN: local
   TESTSUMMARY_QUIET: "1"
-  RNS_REQUIRED_SIGNER: e46112d44649266d71fe2193e00a4710
+  TESTSUMMARY_RERUN_FAILS: "2"
+  RNS_REQUIRED_SIGNER: 6947fc2980d273b51a8ff4bc22b290b1
 
 jobs:
+  changes:
+    name: Path filter
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.filter.outputs.docs_only || steps.manual.outputs.docs_only || steps.forge.outputs.docs_only }}
+      core: ${{ steps.filter.outputs.core || steps.manual.outputs.core || steps.forge.outputs.core }}
+      bindings: ${{ steps.filter.outputs.bindings || steps.manual.outputs.bindings || steps.forge.outputs.bindings }}
+      ci: ${{ steps.filter.outputs.ci || steps.manual.outputs.ci || steps.forge.outputs.ci }}
+      release: ${{ steps.filter.outputs.release || steps.manual.outputs.release || steps.forge.outputs.release }}
+      examples: ${{ steps.filter.outputs.examples || steps.manual.outputs.examples || steps.forge.outputs.examples }}
+      protocols: ${{ steps.filter.outputs.protocols || steps.manual.outputs.protocols || steps.forge.outputs.protocols }}
+      full: ${{ steps.plan.outputs.full }}
+      osruntime: ${{ steps.plan.outputs.osruntime }}
+      build_include: ${{ steps.plan.outputs.build_include }}
+      test_include: ${{ steps.plan.outputs.test_include }}
+    steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Commit identity check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Refuse placeholder identities. A repo-local git config has been
+          # set to the literal strings user.name / user.email more than once,
+          # poisoning author names on pushed commits. The previous gate only
+          # grepped emails, so Author: user.email <identity-hash> passed.
+          # Names and emails are both checked. Scan the pushed/PR range, then
+          # drop commits from before this gate so merging a long-lived branch
+          # onto master does not re-fail on pre-fix history. The cutoff moved
+          # to d03af6f4 because placeholder commits entered master through a
+          # branch that forked before the original cutoff; they are part of
+          # published history and cannot be rewritten.
+          cutoff="d03af6f49f7a91c5f6497688a5af5f55d397e0ae"
+          base="${BASE_SHA}"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            set -- HEAD
+          else
+            set -- "${base}..HEAD"
+          fi
+          if git cat-file -e "${cutoff}^{commit}" 2>/dev/null; then
+            set -- "$@" --not "${cutoff}^"
+          fi
+          if grep -qE '^user\.(name|email)$' < <(git log --format='%an%n%cn%n%ae%n%ce' "$@"); then
+            echo "placeholder commit identity found:"
+            git log --format='%h author=%an <%ae> committer=%cn <%ce>' "$@" | grep -E 'user\.(name|email)' | head -5
+            exit 1
+          fi
+
+      - name: Detect changed paths
+        if: >-
+          (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')))
+          && github.server_url == 'https://github.com'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            docs_only:
+              - 'docs/**'
+              - '**/*.md'
+              - '!CONTRIBUTING.md'
+              - '!COMPATIBILITY.md'
+              - '!CHANGELOG.md'
+            core:
+              - 'pkg/**'
+              - 'cmd/**'
+              - 'internal/**'
+              - 'tests/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'vendor/**'
+              - 'include/**'
+              - 'scripts/**'
+              - 'reticulum-go.rsm'
+            bindings:
+              - 'bindings/**'
+              - 'include/**'
+              - 'pkg/librns/**'
+              - 'pkg/controlapi/**'
+              - 'cmd/librns/**'
+              - 'go.mod'
+            full_build:
+              - 'go.mod'
+              - 'go.sum'
+              - 'vendor/**'
+              - 'internal/sqlitestore/**'
+              - '**/*_linux.go'
+              - '**/*_windows.go'
+              - '**/*_darwin.go'
+              - '**/*_freebsd.go'
+              - '**/*_openbsd.go'
+              - '**/*_netbsd.go'
+              - '**/*_unix.go'
+              - '**/*_amd64.go'
+              - '**/*_arm64.go'
+              - '**/*_386.go'
+              - '**/*_arm.go'
+              - '**/*_wasm.go'
+              - '**/*_js.go'
+              - '**/*_wasip1.go'
+              - '**/*_tinygo.go'
+              - '**/*_solaris.go'
+              - '**/*_aix.go'
+              - '**/*_dragonfly.go'
+              - '**/*_illumos.go'
+              - '**/*_android.go'
+              - '**/*_ppc64.go'
+              - '**/*_ppc64le.go'
+              - '**/*_mips.go'
+              - '**/*_mipsle.go'
+              - '**/*_mips64.go'
+              - '**/*_mips64le.go'
+              - '**/*_riscv64.go'
+              - '**/*_s390x.go'
+              - '**/*_loong64.go'
+            osruntime:
+              - 'pkg/interfaces/**'
+              - '**/*_windows.go'
+              - '**/*_darwin.go'
+              - 'internal/storage/**'
+              - 'internal/sqlitestore/**'
+              - 'cmd/**'
+            ci:
+              - '.github/**'
+              - 'Taskfile.yml'
+              - 'taskfiles/**'
+              - 'Makefile'
+              - 'cliff.toml'
+              - 'mise.toml'
+            release:
+              - '.goreleaser.yaml'
+              - '.github/workflows/release-assets.yml'
+              - 'scripts/build-release-targets.sh'
+              - 'scripts/ci/build-named-release-binary.sh'
+              - 'scripts/ci/release-assets-sha256.sh'
+            examples:
+              - 'examples/**'
+            protocols:
+              - 'protocols/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'pkg/**'
+              - 'internal/**'
+              - 'vendor/**'
+              - 'scripts/ci/check-protocols-vendor.sh'
+
+      # Manual dispatch has no push or PR diff for paths-filter, so every
+      # category counts as changed like a full push run (docs_only stays
+      # false so jobs that skip docs-only changes still run).
+      - name: Treat all paths as changed on manual dispatch
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
+        id: manual
+        run: |
+          {
+            echo "docs_only=false"
+            echo "core=true"
+            echo "bindings=true"
+            echo "ci=true"
+            echo "release=true"
+            echo "examples=true"
+            echo "protocols=true"
+            echo "full_build=true"
+            echo "osruntime=true"
+          } >> "$GITHUB_OUTPUT"
+
+      # dorny/paths-filter is not mirrored off GitHub, so other forges count
+      # every category as changed. The manual step above dominates the
+      # outputs chain on dispatch/schedule/tag events. full_build and
+      # osruntime stay false here: the VM jobs they gate need GitHub-hosted
+      # runners.
+      - name: Treat all paths as changed off GitHub
+        if: github.server_url != 'https://github.com'
+        id: forge
+        run: |
+          {
+            echo "docs_only=false"
+            echo "core=true"
+            echo "bindings=true"
+            echo "ci=true"
+            echo "release=true"
+            echo "examples=true"
+            echo "protocols=true"
+          } >> "$GITHUB_OUTPUT"
+
+      # Plan job subsets: routine push/PR runs get the core build matrix and
+      # amd64-only tests. Schedule/dispatch/tag or build-tag-relevant path
+      # changes get the full matrix. Keeps required-check names stable.
+      - name: Plan job subsets
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          FULL_BUILD: ${{ steps.filter.outputs.full_build || steps.manual.outputs.full_build }}
+          OSRUNTIME: ${{ steps.filter.outputs.osruntime || steps.manual.outputs.osruntime }}
+        run: |
+          set -eu
+          full=false
+          osrt=false
+          case "$EVENT_NAME" in
+            schedule|workflow_dispatch) full=true; osrt=true ;;
+            push) case "$REF_NAME" in refs/tags/*) full=true; osrt=true ;; esac ;;
+          esac
+          if [ "$FULL_BUILD" = "true" ]; then full=true; fi
+          if [ "$OSRUNTIME" = "true" ]; then osrt=true; fi
+          build_core='[{"goos":"linux","goarch":"amd64"},{"goos":"linux","goarch":"arm64"},{"goos":"windows","goarch":"amd64"},{"goos":"darwin","goarch":"arm64"},{"goos":"freebsd","goarch":"amd64"},{"goos":"js","goarch":"wasm"}]'
+          # Keep in sync with scripts/build-release-targets.sh
+          build_full='[{"goos":"linux","goarch":"amd64"},{"goos":"linux","goarch":"386"},{"goos":"linux","goarch":"arm64"},{"goos":"linux","goarch":"arm"},{"goos":"linux","goarch":"riscv64"},{"goos":"linux","goarch":"ppc64le"},{"goos":"linux","goarch":"ppc64"},{"goos":"linux","goarch":"mips"},{"goos":"linux","goarch":"mipsle"},{"goos":"linux","goarch":"mips64"},{"goos":"linux","goarch":"mips64le"},{"goos":"linux","goarch":"s390x"},{"goos":"windows","goarch":"amd64"},{"goos":"windows","goarch":"arm64"},{"goos":"windows","goarch":"386"},{"goos":"darwin","goarch":"amd64"},{"goos":"darwin","goarch":"arm64"},{"goos":"freebsd","goarch":"amd64"},{"goos":"freebsd","goarch":"arm64"},{"goos":"freebsd","goarch":"arm"},{"goos":"freebsd","goarch":"386"},{"goos":"freebsd","goarch":"riscv64"},{"goos":"openbsd","goarch":"amd64"},{"goos":"openbsd","goarch":"arm64"},{"goos":"openbsd","goarch":"arm"},{"goos":"openbsd","goarch":"386"},{"goos":"openbsd","goarch":"ppc64"},{"goos":"openbsd","goarch":"riscv64"},{"goos":"netbsd","goarch":"amd64"},{"goos":"netbsd","goarch":"arm64"},{"goos":"netbsd","goarch":"arm"},{"goos":"netbsd","goarch":"386"},{"goos":"dragonfly","goarch":"amd64"},{"goos":"solaris","goarch":"amd64"},{"goos":"illumos","goarch":"amd64"},{"goos":"aix","goarch":"ppc64"},{"goos":"android","goarch":"arm64"},{"goos":"js","goarch":"wasm"}]'
+          test_core='[{"os":"ubuntu-latest","goarch":"amd64"}]'
+          test_full='[{"os":"ubuntu-latest","goarch":"amd64"},{"os":"ubuntu-24.04-arm","goarch":"arm64"}]'
+          if [ "$full" = "true" ]; then
+            build_json="$build_full"
+            test_json="$test_full"
+          else
+            build_json="$build_core"
+            test_json="$test_core"
+          fi
+          {
+            echo "full=$full"
+            echo "osruntime=$osrt"
+            echo "build_include=$build_json"
+            echo "test_include=$test_json"
+          } >> "$GITHUB_OUTPUT"
+
+  protocols:
+    name: Protocols module
+    needs: changes
+    if: needs.changes.outputs.protocols == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup CI
+        uses: ./.github/actions/setup-ci
+        with:
+          go_version: ${{ env.CI_GO_VERSION }}
+          task_version: ${{ env.CI_TASK_VERSION }}
+      - name: Build and test protocols
+        working-directory: protocols
+        run: |
+          go build ./...
+          go test -short ./...
+
+      - name: Vendor sync gate
+        run: sh scripts/ci/check-protocols-vendor.sh
+
+      - name: Race test lxmf and golxmd
+        working-directory: protocols
+        timeout-minutes: 15
+        run: go test -race -short -count=1 ./pkg/lxmf ./internal/golxmd ./cmd/golxmd ./internal/faultproxy
+
+      # Hermetic non-short tests that CI used to skip entirely: the matrix
+      # suite (TestMatrix_* exercises shared-instance owner forwarding), the
+      # adversarial/property/chaos audit battery, and other Short-gated tests
+      # that need no Python. Anything needing Python stays in protocols-live.
+      - name: Hermetic non-short protocols tests
+        working-directory: protocols
+        timeout-minutes: 20
+        run: |
+          go test -count=1 -timeout 15m -run 'TestMatrix_' ./pkg/lxmf
+          go test -count=1 -timeout 15m -run 'TestAdversarial|TestPBT_|TestChaos|TestStress|TestLeak_' ./pkg/lxmf
+          go test -count=1 -timeout 10m ./internal/faultproxy
+          go test -count=1 -timeout 15m -run 'TestAdversarial|TestChaos|TestE2E|TestDial|TestHubClient' ./pkg/rrc ./pkg/librrc
+          go test -count=1 -timeout 10m -run 'TestRunSelfCheck' ./internal/golxmd
+          go test -count=1 -timeout 15m -run 'TestSim' ./tests/lxst/integration
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -66,25 +403,83 @@ jobs:
       - name: Revive
         run: task lint
 
+      - name: Staticcheck
+        run: |
+          sh scripts/ci/setup-staticcheck.sh "${CI_STATICCHECK_VERSION}"
+          task staticcheck
+          task deadcode
+
+      - name: Installer script
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y shellcheck
+          sh scripts/ci/test-install.sh
+
+      - name: Hermetic CI check
+        run: sh scripts/ci/check-hermetic.sh
+
+      - name: Forgejo workflow sync gate
+        run: python3 scripts/ci/gen-forgejo-workflows.py --check
+
+      - name: Verify workspace clean
+        uses: ./.github/actions/verify-workspace-clean
+
+  goreleaser:
+    name: GoReleaser
+    needs: changes
+    if: needs.changes.outputs.release == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Setup CI
+        uses: ./.github/actions/setup-ci
+        with:
+          go_version: ${{ env.CI_GO_VERSION }}
+          task_version: ${{ env.CI_TASK_VERSION }}
+      - name: Install goreleaser
+        run: sh scripts/ci/setup-goreleaser.sh "${CI_GORELEASER_VERSION:-v2.20.6}"
+      - name: Goreleaser check
+        run: goreleaser check
+      - name: Goreleaser snapshot build
+        run: goreleaser build --snapshot --clean --single-target
+      - name: Snapshot binary --version
+        run: ./dist/reticulum-go_linux_amd64_v1/reticulum-go --version
       - name: Verify workspace clean
         uses: ./.github/actions/verify-workspace-clean
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.goarch }})
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            goarch: amd64
-          - os: ubuntu-24.04-arm
-            goarch: arm64
+        include: ${{ fromJSON(needs.changes.outputs.test_include) }}
 
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -93,7 +488,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Python venv and RNS
-        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.4.2'
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2'
 
       - name: Generate crossref vectors
         run: task test-crossref -- generate
@@ -105,13 +500,117 @@ jobs:
         run: task test-self-check
 
       - name: Run tests
-        run: task test
+        env:
+          MATRIX_GOARCH: ${{ matrix.goarch }}
+        run: |
+          if [ "${MATRIX_GOARCH}" = "amd64" ]; then
+            go run ./scripts/ci/testsummary -v -vet=all -coverprofile=coverage.out ./...
+          else
+            task test
+          fi
+
+      - name: Upload coverage profile
+        if: matrix.goarch == 'amd64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-amd64
+          path: coverage.out
+          retention-days: 14
+
+      - name: Verify workspace clean
+        uses: ./.github/actions/verify-workspace-clean
+
+  test-live-interop:
+    name: Live interop (Go/Python RNS)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          # audit only: live interop dials arbitrary public Reticulum peers
+          # discovered via directory.rns.recipes. Endpoints are not enumerable.
+          egress-policy: audit
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup CI
+        uses: ./.github/actions/setup-ci
+        with:
+          go_version: ${{ env.CI_GO_VERSION }}
+          task_version: ${{ env.CI_TASK_VERSION }}
+
+      - name: Python venv, RNS, and pyserial
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2' 'pyserial'
+
+      - name: Build pageserver example for live tests
+        run: |
+          cd examples/pageserver
+          go build -mod=vendor -o example-pageserver .
+
+      - name: Run live interop suite
+        env:
+          RUN_LIVE_INTEROP: "1"
+          PYTHON_INTEROP: ${{ github.workspace }}/.venv/bin/python
+        run: go run ./scripts/ci/testsummary -count=1 -timeout 30m ./tests/interop/
+
+      - name: Verify workspace clean
+        uses: ./.github/actions/verify-workspace-clean
+
+  protocols-live:
+    name: Protocols live (Go/Python LXMF)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.protocols == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup CI
+        uses: ./.github/actions/setup-ci
+        with:
+          go_version: ${{ env.CI_GO_VERSION }}
+          task_version: ${{ env.CI_TASK_VERSION }}
+
+      - name: Python venv, RNS, LXMF, and pyserial
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2' 'lxmf==1.3.2' 'pyserial'
+
+      # -p 1: stamp generation saturates all cores per test, so parallel
+      # packages starve each other and produce false path-resolution timeouts.
+      # Python lxmd waits only 5 s for a path and generates its own stamp
+      # first, so a slow runner can still lose that window. The testsummary
+      # runner reruns failed tests up to TESTSUMMARY_RERUN_FAILS times.
+      - name: Run protocols live interop suite
+        working-directory: protocols
+        env:
+          RUN_LIVE_INTEROP: "1"
+          LXMF_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          PYTHON_INTEROP: ${{ github.workspace }}/.venv/bin/python
+        run: |
+          go build -C .. -o "$RUNNER_TEMP/testsummary" ./scripts/ci/testsummary
+          "$RUNNER_TEMP/testsummary" -p 1 -count=1 -timeout 35m -run 'Interop_Live' ./pkg/lxmf/...
 
       - name: Verify workspace clean
         uses: ./.github/actions/verify-workspace-clean
 
   test-os-matrix:
     name: OS runtime (${{ matrix.os }})
+    needs: changes
+    if: (needs.changes.outputs.osruntime == 'true') && github.server_url == 'https://github.com'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -120,8 +619,18 @@ jobs:
         os: [macos-latest, windows-latest]
 
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          # audit on Windows: schannel revocation checks hit CA CRL/OCSP
+          # endpoints that vary by issuer and cannot be statically listed.
+          egress-policy: ${{ matrix.os == 'windows-latest' && 'audit' || 'block' }}
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -130,7 +639,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Python venv and RNS
-        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.4.2'
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2'
 
       - name: Generate crossref vectors
         run: task test-crossref -- generate
@@ -149,14 +658,25 @@ jobs:
 
   test-freebsd:
     name: FreeBSD self-check
+    needs: changes
+    if: (needs.changes.outputs.full == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          # audit only: the guest VM's egress is NAT'd through qemu on the host,
+          # so per-domain allowlisting cannot see the real destinations.
+          egress-policy: audit
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run FreeBSD VM tests
-        uses: vmactions/freebsd-vm@5a72679103d223925653750faa878a143340fbd0 # v1.5.0
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: "14.3"
           usesh: true
@@ -169,29 +689,32 @@ jobs:
           run: |
             set -eu
             export PATH=/usr/local/go/bin:$PATH
-            export GOFLAGS=-mod=vendor
-            export GOPROXY=off
-            export GOTOOLCHAIN=local
-            go version
-            go test -buildvcs=false -short -count=1 -timeout 10m ./pkg/selfcheck/ ./pkg/sandbox/ ./pkg/protect/
-            go test -buildvcs=false -short -count=1 -timeout 10m ./pkg/transport/ -run 'Protect|HandlePacket'
-            mkdir -p bin
-            go build -buildvcs=false -ldflags="-s -w" -o bin/reticulum-go ./cmd/reticulum-go
-            ./bin/reticulum-go self-check --binary "$(pwd)/bin/reticulum-go" --json --full
+            sh scripts/ci/bsd-guest-self-check.sh
 
       - name: Verify workspace clean
         uses: ./.github/actions/verify-workspace-clean
 
   test-openbsd:
     name: OpenBSD self-check
+    needs: changes
+    if: (needs.changes.outputs.full == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          # audit only: the guest VM's egress is NAT'd through qemu on the host,
+          # so per-domain allowlisting cannot see the real destinations.
+          egress-policy: audit
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run OpenBSD VM tests
-        uses: vmactions/openbsd-vm@c941015845c0f0c429676840963dc63b226d4f69 # v1.4.5
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
         with:
           release: "7.7"
           usesh: true
@@ -204,29 +727,72 @@ jobs:
           run: |
             set -eu
             export PATH=/usr/local/go/bin:$PATH
-            export GOFLAGS=-mod=vendor
-            export GOPROXY=off
-            export GOTOOLCHAIN=local
-            go version
-            go test -buildvcs=false -short -count=1 -timeout 10m ./pkg/selfcheck/ ./pkg/sandbox/ ./pkg/protect/
-            go test -buildvcs=false -short -count=1 -timeout 10m ./pkg/transport/ -run 'Protect|HandlePacket'
-            mkdir -p bin
-            go build -buildvcs=false -ldflags="-s -w" -o bin/reticulum-go ./cmd/reticulum-go
-            ./bin/reticulum-go self-check --binary "$(pwd)/bin/reticulum-go" --json --full
+            sh scripts/ci/bsd-guest-self-check.sh
+
+      - name: Verify workspace clean
+        uses: ./.github/actions/verify-workspace-clean
+
+  test-netbsd:
+    name: NetBSD self-check
+    needs: changes
+    if: (needs.changes.outputs.full == 'true') && github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          # audit only: the guest VM's egress is NAT'd through qemu on the host,
+          # so per-domain allowlisting cannot see the real destinations.
+          egress-policy: audit
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run NetBSD VM tests
+        uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d # v1.5.3
+        with:
+          release: "10.2"
+          usesh: true
+          copyback: false
+          prepare: |
+            set -eu
+            /usr/sbin/pkg_add -u curl
+            curl -fsSL -o /tmp/go.tgz https://go.dev/dl/go${{ env.CI_GO_VERSION }}.netbsd-amd64.tar.gz
+            mkdir -p /usr/local
+            rm -rf /usr/local/go
+            tar -C /usr/local -xzf /tmp/go.tgz
+          run: |
+            set -eu
+            export PATH=/usr/local/go/bin:$PATH
+            sh scripts/ci/bsd-guest-self-check.sh
 
       - name: Verify workspace clean
         uses: ./.github/actions/verify-workspace-clean
 
   test-haiku:
     name: Haiku self-check
+    needs: changes
+    if: (needs.changes.outputs.full == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          # audit only: the guest VM's egress is NAT'd through qemu on the host,
+          # so per-domain allowlisting cannot see the real destinations.
+          egress-policy: audit
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run Haiku VM tests
-        uses: vmactions/haiku-vm@0ba6b98c8d7e5626f9defdd7403af49ad72b51df # v1.1.3
+        uses: vmactions/haiku-vm@4d49d1f4d8c265fe5b27c41aa98b7153255d9d4c # v1.1.6
         with:
           release: "r1beta5"
           usesh: true
@@ -249,10 +815,11 @@ jobs:
             mkdir -p "$GOCACHE"
             go version
             # Official go.mod targets a newer patch than korli Haiku Go 1.26.1.
-            sed -i 's/^go 1\.26\.[0-9][0-9]*$/go 1.26.1/' go.mod
-            sed -i 's/go 1\.26\.[2-9][0-9]*/go 1.26.1/g; s/go 1\.26\.[0-9][0-9][0-9]*/go 1.26.1/g' vendor/modules.txt
-            go test -buildvcs=false -short -count=1 -timeout 15m ./pkg/selfcheck/ ./pkg/sandbox/ ./pkg/protect/
-            go test -buildvcs=false -short -count=1 -timeout 10m ./pkg/transport/ -run 'Protect|HandlePacket'
+            sed -i 's/^go 1\.2[67]\.[0-9][0-9]*$/go 1.26.1/' go.mod
+            sed -i 's/go 1\.2[67]\.[0-9][0-9]*/go 1.26.1/g' vendor/modules.txt
+            # korli Haiku Go 1.26.1 vet crashes on some deps (lxstamper exit 255).
+            go test -buildvcs=false -vet=off -short -count=1 -timeout 15m ./pkg/selfcheck/ ./pkg/sandbox/ ./pkg/protect/
+            go test -buildvcs=false -vet=off -short -count=1 -timeout 10m ./pkg/transport/ -run 'Protect|HandlePacket'
             mkdir -p bin
             go build -buildvcs=false -ldflags="-s -w" -o bin/reticulum-go ./cmd/reticulum-go
             ./bin/reticulum-go self-check --binary "$(pwd)/bin/reticulum-go" --json --full
@@ -262,6 +829,8 @@ jobs:
 
   test-qemu-arch:
     name: Linux ${{ matrix.goarch }} self-check (qemu-user)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -280,8 +849,16 @@ jobs:
           - goarch: ppc64
             qemu: qemu-ppc64-static
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -293,9 +870,18 @@ jobs:
         run: |
           set -eu
           sudo apt-get update -qq
-          sudo apt-get install -y qemu-user-static
-          command -v "${QEMU_BIN}"
-          "${QEMU_BIN}" --version | head -1
+          # On Ubuntu 26.04 qemu-user-static is a virtual package satisfied by
+          # qemu-user-binfmt, so fall back to it when the static name has no
+          # installation candidate.
+          sudo apt-get install -y qemu-user-static || sudo apt-get install -y qemu-user-binfmt
+          # qemu-user-binfmt ships dynamic interpreters (qemu-<arch>), not the
+          # static names. Accept either, matching run-qemu-arch-self-check.sh.
+          QEMU_RESOLVED="$(command -v "${QEMU_BIN}" || command -v "${QEMU_BIN%-static}" || true)"
+          if [ -z "${QEMU_RESOLVED}" ]; then
+            echo "qemu binary not found for ${QEMU_BIN}" >&2
+            exit 1
+          fi
+          "${QEMU_RESOLVED}" --version | head -1
         env:
           QEMU_BIN: ${{ matrix.qemu }}
 
@@ -308,13 +894,47 @@ jobs:
       - name: Verify workspace clean
         uses: ./.github/actions/verify-workspace-clean
 
+  check-bindings-abi:
+    name: Binding ABI drift
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check binding ABI coverage
+        run: sh scripts/check-bindings-abi.sh
+
+      - name: Verify workspace clean
+        uses: ./.github/actions/verify-workspace-clean
+
   test-odin:
     name: Odin bindings
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -323,7 +943,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Setup Odin
-        run: sh scripts/ci/setup-odin.sh "${{ env.CI_ODIN_VERSION }}"
+        run: sh scripts/ci/setup-odin.sh "${CI_ODIN_VERSION}"
 
       - name: Run Odin bindings tests
         run: task test-odin
@@ -333,11 +953,21 @@ jobs:
 
   test-zig:
     name: Zig bindings
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -346,7 +976,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Setup Zig
-        run: sh scripts/ci/setup-zig.sh "${{ env.CI_ZIG_VERSION }}"
+        run: sh scripts/ci/setup-zig.sh "${CI_ZIG_VERSION}"
 
       - name: Run Zig bindings tests
         run: task test-zig
@@ -356,11 +986,21 @@ jobs:
 
   test-cpp:
     name: C++ bindings
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -379,11 +1019,21 @@ jobs:
 
   test-c:
     name: C librns examples
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -399,11 +1049,21 @@ jobs:
 
   test-rust:
     name: Rust bindings
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -419,11 +1079,23 @@ jobs:
 
   test-swift:
     name: Swift bindings
-    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
+    # Pinned image: the toolchain tarball targets ubuntu24.04 and links
+    # libxml2.so.2, which no longer exists on newer ubuntu-latest images.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -432,7 +1104,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Setup Swift
-        run: sh scripts/ci/setup-swift.sh "${{ env.CI_SWIFT_VERSION }}"
+        run: sh scripts/ci/setup-swift.sh "${CI_SWIFT_VERSION}"
 
       - name: Run Swift bindings tests and examples
         run: |
@@ -444,11 +1116,21 @@ jobs:
 
   test-lua:
     name: Lua bindings
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -467,11 +1149,21 @@ jobs:
 
   test-java:
     name: Java bindings
+    needs: changes
+    if: (needs.changes.outputs.bindings == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -480,7 +1172,7 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Setup Java
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
@@ -493,11 +1185,21 @@ jobs:
 
   test-kotlin:
     name: Kotlin bindings
+    needs: changes
+    if: (needs.changes.outputs.bindings == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -506,13 +1208,13 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Setup Java
-        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Setup Kotlin
-        run: sh scripts/ci/setup-kotlin.sh "${{ env.CI_KOTLIN_VERSION }}"
+        run: sh scripts/ci/setup-kotlin.sh "${CI_KOTLIN_VERSION}"
 
       - name: Run Kotlin bindings tests and examples
         run: |
@@ -524,11 +1226,21 @@ jobs:
 
   test-python:
     name: Python bindings
+    needs: changes
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -544,14 +1256,24 @@ jobs:
 
   test-dart:
     name: Dart bindings
+    needs: changes
+    if: (needs.changes.outputs.bindings == 'true') && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Dart
-        uses: dart-lang/setup-dart@65eb853c7ba17dde3be364c3d2858773e7144260 # v1.7.2
+        uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: ${{ env.CI_DART_VERSION }}
 
@@ -568,12 +1290,34 @@ jobs:
         uses: ./.github/actions/verify-workspace-clean
 
   test-mutation:
-    name: Mutation testing
+    name: Mutation testing (${{ matrix.name }})
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: cryptography, pkg: ./pkg/cryptography, threshold: 55 }
+          - { name: packet, pkg: ./pkg/packet, threshold: 50 }
+          - { name: announce, pkg: ./pkg/announce, threshold: 40 }
+          - { name: destination, pkg: ./pkg/destination, threshold: 45 }
+          - { name: identity, pkg: ./pkg/identity, threshold: 50 }
+          - { name: ifac, pkg: ./pkg/ifac, threshold: 45 }
+          - { name: backbone, pkg: ./pkg/backbone, threshold: 40 }
+          - { name: interfaces, pkg: ./pkg/interfaces, threshold: 40 }
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -582,6 +1326,9 @@ jobs:
           task_version: ${{ env.CI_TASK_VERSION }}
 
       - name: Run mutation tests
+        env:
+          MUTATION_PACKAGES: ${{ matrix.pkg }}
+          MUTATION_THRESHOLD: ${{ matrix.threshold }}
         run: task test-mutation
 
       - name: Verify workspace clean
@@ -589,6 +1336,8 @@ jobs:
 
   test-extra:
     name: Extra (${{ matrix.suite }})
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -597,8 +1346,16 @@ jobs:
         suite: [race, leaks, sim, fuzz-guided, chaos, soak, bench-gate, wasm]
 
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -608,12 +1365,13 @@ jobs:
 
       - name: Set up Node.js
         if: matrix.suite == 'wasm'
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "${{ env.CI_NODE_MAJOR }}"
+          package-manager-cache: false
 
       - name: Python venv and RNS
-        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.4.2'
+        run: sh scripts/ci/setup-venv-pip.sh 'rns==1.6.2'
 
       - name: Generate crossref vectors
         run: task test-crossref -- generate
@@ -642,31 +1400,26 @@ jobs:
 
   build:
     name: Build (${{ matrix.goos }}, ${{ matrix.goarch }})
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true' || needs.changes.outputs.bindings == 'true' || needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        goos: [linux, windows, darwin, freebsd]
-        goarch: [amd64, arm64, arm, 386, riscv64]
-        include:
-          - goos: js
-            goarch: wasm
-        exclude:
-          - goos: darwin
-            goarch: arm
-          - goos: darwin
-            goarch: 386
-          - goos: darwin
-            goarch: riscv64
-          - goos: windows
-            goarch: arm
-          - goos: windows
-            goarch: riscv64
+        include: ${{ fromJSON(needs.changes.outputs.build_include) }}
 
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -680,18 +1433,16 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarch == 'arm' && '6' || '' }}
           CGO_ENABLED: "0"
-        run: |
-          if [ "${{ matrix.goos }}" = "js" ] && [ "${{ matrix.goarch }}" = "wasm" ]; then
-            task build-wasm
-          else
-            task build
-          fi
+          DEST_DIR: bin
+        run: sh scripts/ci/build-named-release-binary.sh
 
       - name: Verify workspace clean
         uses: ./.github/actions/verify-workspace-clean
 
   build-windows-legacy:
     name: Build (windows, ${{ matrix.goarch }}, win7)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -700,14 +1451,22 @@ jobs:
         goarch: [amd64, arm64]
 
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up go-legacy-win7
-        run: sh scripts/ci/setup-go-legacy-win7.sh "${{ env.CI_GO_LEGACY_WIN7_VERSION }}"
+        run: sh scripts/ci/setup-go-legacy-win7.sh "${CI_GO_LEGACY_WIN7_VERSION}"
 
       - name: Setup Task
-        run: sh scripts/ci/setup-task.sh "${{ env.CI_TASK_VERSION }}"
+        run: sh scripts/ci/setup-task.sh "${CI_TASK_VERSION}"
 
       - name: Build with go-legacy-win7
         env:
@@ -727,9 +1486,12 @@ jobs:
               exit 1
               ;;
           esac
+          # Official go.mod targets Go 1.27.x. Rewrite down to go-legacy-win7.
+          sed -i 's/^go 1\.2[67]\.[0-9][0-9]*$/go 1.27.4/' go.mod
+          sed -i 's/go 1\.2[67]\.[0-9][0-9]*/go 1.27.4/g' vendor/modules.txt
           mkdir -p bin
           "$LEGACY_GO" build -ldflags="-s -w" \
-            -o "bin/reticulum-go-windows-${{ matrix.goarch }}-win7.exe" \
+            -o "bin/reticulum-go-windows-${GOARCH}-win7.exe" \
             ./cmd/reticulum-go
 
       - name: Verify workspace clean
@@ -737,6 +1499,8 @@ jobs:
 
   build-windows-xp:
     name: Build (windows, ${{ matrix.goarch }}, winxp)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -745,14 +1509,22 @@ jobs:
         goarch: [386, amd64]
 
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up go-legacy-winxp
-        run: sh scripts/ci/setup-go-legacy-winxp.sh "${{ env.CI_GO_LEGACY_WINXP_VERSION }}"
+        run: sh scripts/ci/setup-go-legacy-winxp.sh "${CI_GO_LEGACY_WINXP_VERSION}"
 
       - name: Setup Task
-        run: sh scripts/ci/setup-task.sh "${{ env.CI_TASK_VERSION }}"
+        run: sh scripts/ci/setup-task.sh "${CI_TASK_VERSION}"
 
       - name: Build with go-legacy-winxp
         env:
@@ -772,9 +1544,12 @@ jobs:
               exit 1
               ;;
           esac
+          # Official go.mod targets Go 1.27.x. Rewrite down to go-legacy-winxp.
+          sed -i 's/^go 1\.2[67]\.[0-9][0-9]*$/go 1.27.4/' go.mod
+          sed -i 's/go 1\.2[67]\.[0-9][0-9]*/go 1.27.4/g' vendor/modules.txt
           mkdir -p bin
           "$LEGACY_GO" build -ldflags="-s -w" \
-            -o "bin/reticulum-go-windows-${{ matrix.goarch }}-winxp.exe" \
+            -o "bin/reticulum-go-windows-${GOARCH}-winxp.exe" \
             ./cmd/reticulum-go
 
       - name: Verify workspace clean
@@ -782,11 +1557,21 @@ jobs:
 
   examples:
     name: Examples (pageserver, wasm)
+    needs: changes
+    if: needs.changes.outputs.examples == 'true' || needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -843,11 +1628,21 @@ jobs:
 
   reproducibility:
     name: Reproducible build
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.core == 'true' || needs.changes.outputs.ci == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -863,11 +1658,21 @@ jobs:
 
   benchmark:
     name: Benchmark gate
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci

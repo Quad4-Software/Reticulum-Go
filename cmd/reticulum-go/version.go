@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package main
@@ -56,5 +56,5 @@ func versionLine() string {
 }
 
 func printVersion(w io.Writer) {
-	fmt.Fprintln(w, versionLine())
+	_, _ = fmt.Fprintln(w, versionLine())
 }

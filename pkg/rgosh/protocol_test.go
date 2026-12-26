@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rgosh
@@ -20,15 +20,6 @@ func (m *memSender) Send(msg Message) error {
 	defer m.mu.Unlock()
 	m.msgs = append(m.msgs, msg)
 	return nil
-}
-
-func (m *memSender) last() Message {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.msgs) == 0 {
-		return nil
-	}
-	return m.msgs[len(m.msgs)-1]
 }
 
 func (m *memSender) ofType(t uint16) int {
@@ -181,7 +172,7 @@ func TestStreamDecompressBomb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Unpack will decompress; if under limit OK. Use artificial oversize by
+	// Unpack will decompress. If under limit OK. Use artificial oversize by
 	// packing compressed flag with data that decompresses large.
 	got := &StreamMessage{}
 	if err := got.Unpack(packed); err != nil && err != ErrDecompressBomb {

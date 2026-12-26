@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package common
@@ -192,6 +192,38 @@ func (c *ReticulumConfig) EffectiveMaxPacketHandlers() int {
 		return DefaultMaxPacketHandlers
 	}
 	return c.MaxPacketHandlers
+}
+
+// InboundDataQueueLength returns qlen_in_data when set.
+func (c *ReticulumConfig) InboundDataQueueLength() int {
+	if c == nil {
+		return 0
+	}
+	return c.QLenInboundData
+}
+
+// InboundAnnounceQueueLength returns qlen_in_announce when set.
+func (c *ReticulumConfig) InboundAnnounceQueueLength() int {
+	if c == nil {
+		return 0
+	}
+	return c.QLenInboundAnnounce
+}
+
+// InboundPRQueueLength returns qlen_in_pr when set.
+func (c *ReticulumConfig) InboundPRQueueLength() int {
+	if c == nil {
+		return 0
+	}
+	return c.QLenInboundPR
+}
+
+// InboundILQueueLength returns qlen_in_il when set.
+func (c *ReticulumConfig) InboundILQueueLength() int {
+	if c == nil {
+		return 0
+	}
+	return c.QLenInboundIL
 }
 
 // ParseByteSize parses a decimal byte count with an optional K, M, or G suffix

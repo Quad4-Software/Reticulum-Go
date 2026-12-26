@@ -1,5 +1,5 @@
 # Pinned first-party actions (bump tag and SHA together when upgrading):
-#   actions/checkout@v7.0.0            9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+#   actions/checkout@v7.0.1            3d3c42e5aac5ba805825da76410c181273ba90b1
 #
 name: Go Publish
 
@@ -7,18 +7,31 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Git tag and release name (must match the ref this run is dispatched on)
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
+    permissions:
+      contents: write # creates the GitHub release and uploads assets
+      id-token: write # OIDC token for sigstore signing
+      attestations: write # build provenance attestation
     uses: ./.github/workflows/release-assets.yml
     with:
-      tag_name: ${{ github.ref_name }}
+      tag_name: ${{ inputs.tag_name || github.ref_name }}
       prerelease: false
-    secrets: inherit
+    secrets:
+      COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+      COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}

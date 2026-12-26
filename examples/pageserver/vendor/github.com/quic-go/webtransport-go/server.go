@@ -37,7 +37,7 @@ var quicConnKey = quicConnKeyType{}
 
 func ConfigureHTTP3Server(s *http3.Server) {
 	if s.AdditionalSettings == nil {
-		s.AdditionalSettings = make(map[uint64]uint64, 6)
+		s.AdditionalSettings = make(map[uint64]uint64, 3)
 	}
 	// send the old setting for backwards compatibility with older clients
 	s.AdditionalSettings[settingsEnableWebtransportDraft06] = 1
@@ -45,11 +45,6 @@ func ConfigureHTTP3Server(s *http3.Server) {
 
 	// Safari requires SETTINGS_WT_MAX_SESSIONS >= 1 (draft-ietf-webtrans-http3-14)
 	s.AdditionalSettings[settingsWebTransportMaxSessions] = 1<<62 - 1
-
-	// Required when SETTINGS_WT_MAX_SESSIONS > 1
-	s.AdditionalSettings[settingsWebTransportInitialMaxStreamsUni] = 1 << 60
-	s.AdditionalSettings[settingsWebTransportInitialMaxStreamsBidi] = 1 << 60
-	s.AdditionalSettings[settingsWebTransportInitialMaxData] = 1 << 60
 
 	s.EnableDatagrams = true
 	origConnContext := s.ConnContext
@@ -64,6 +59,10 @@ func ConfigureHTTP3Server(s *http3.Server) {
 
 type Server struct {
 	H3 *http3.Server
+
+	// Config is the WebTransport configuration used for new sessions.
+	// If nil, the zero value is used.
+	Config *Config
 
 	// ApplicationProtocols is a list of application protocols that can be negotiated,
 	// see section 3.3 of https://www.ietf.org/archive/id/draft-ietf-webtrans-http3-15 for details.
@@ -89,6 +88,7 @@ type Server struct {
 
 	initOnce sync.Once
 	initErr  error
+	config   Config
 
 	connsMx sync.Mutex
 	conns   map[*quic.Conn]*sessionManager
@@ -111,6 +111,14 @@ func (s *Server) timeout() time.Duration {
 }
 
 func (s *Server) init() error {
+	if s.Config != nil {
+		s.config = *s.Config
+	}
+	if s.H3 != nil {
+		ConfigureHTTP3Server(s.H3)
+		s.config.addSettings(s.H3.AdditionalSettings)
+	}
+
 	s.ctx, s.ctxCancel = context.WithCancel(context.Background())
 
 	s.conns = make(map[*quic.Conn]*sessionManager)
@@ -140,6 +148,7 @@ func (s *Server) serve(conn net.PacketConn) error {
 	}
 	quicConf.EnableDatagrams = true
 	quicConf.EnableStreamResetPartialDelivery = true
+	quicConf.RequireStreamCreditRelease = true
 	ln, err := quic.ListenEarly(conn, s.H3.TLSConfig, quicConf)
 	if err != nil {
 		return err
@@ -170,6 +179,7 @@ func (s *Server) serve(conn net.PacketConn) error {
 }
 
 // ServeQUICConn serves a single QUIC connection.
+// The QUIC connection must have datagrams, stream reset partial delivery and stream credit release enabled.
 func (s *Server) ServeQUICConn(conn *quic.Conn) error {
 	connState := conn.ConnectionState()
 	if !connState.SupportsDatagrams.Local {
@@ -177,6 +187,9 @@ func (s *Server) ServeQUICConn(conn *quic.Conn) error {
 	}
 	if !connState.SupportsStreamResetPartialDelivery.Local {
 		return errors.New("webtransport: QUIC Stream Resets with Partial Delivery required, enable it via QUICConfig.EnableStreamResetPartialDelivery")
+	}
+	if !connState.RequireStreamCreditRelease {
+		return errors.New("webtransport: QUIC stream credit release required, enable it via QUICConfig.RequireStreamCreditRelease")
 	}
 	if err := s.initialize(); err != nil {
 		return err
@@ -235,28 +248,31 @@ func (s *Server) ServeQUICConn(conn *quic.Conn) error {
 			wg.Go(func() {
 				typ, err := quicvarint.Peek(str)
 				if err != nil {
+					// This might also have been an HTTP/3 request stream.
+					rejectStream(str, http3.ErrCodeRequestIncomplete)
 					return
 				}
 				if typ != webTransportFrameType {
 					http3Conn.HandleRequestStream(str)
 					return
 				}
+				r := &byteCountingReader{ByteReader: quicvarint.NewReader(str)}
 				// read the frame type (already peeked)
-				if _, err := quicvarint.Read(quicvarint.NewReader(str)); err != nil {
+				if _, err := quicvarint.Read(r); err != nil {
+					rejectStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				// read the session ID
-				id, err := quicvarint.Read(quicvarint.NewReader(str))
+				id, err := quicvarint.Read(r)
 				if err != nil {
-					str.CancelRead(quic.StreamErrorCode(http3.ErrCodeGeneralProtocolError))
-					str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeGeneralProtocolError))
+					rejectStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				if !isValidSessionID(id) {
 					conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeIDError), "")
 					return
 				}
-				sessMgr.AddStream(str, sessionID(id))
+				sessMgr.AddStream(str, sessionID(id), r.BytesRead)
 			})
 		}
 	}()
@@ -273,6 +289,8 @@ func (s *Server) ServeQUICConn(conn *quic.Conn) error {
 			wg.Go(func() {
 				typ, err := quicvarint.Peek(str)
 				if err != nil {
+					// The peer may close a unidirectional stream before sending the stream type (RFC 9114, Section 6.2).
+					rejectUniStream(str, http3.ErrCodeNoError)
 					return
 				}
 				if typ != webTransportUniStreamType {
@@ -280,21 +298,22 @@ func (s *Server) ServeQUICConn(conn *quic.Conn) error {
 					return
 				}
 				// read the stream type (already peeked) before passing to AddUniStream
-				r := quicvarint.NewReader(str)
+				r := &byteCountingReader{ByteReader: quicvarint.NewReader(str)}
 				if _, err := quicvarint.Read(r); err != nil {
+					rejectUniStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				// read the session ID
 				id, err := quicvarint.Read(r)
 				if err != nil {
-					str.CancelRead(quic.StreamErrorCode(http3.ErrCodeGeneralProtocolError))
+					rejectUniStream(str, http3.ErrCodeGeneralProtocolError)
 					return
 				}
 				if !isValidSessionID(id) {
 					conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeIDError), "")
 					return
 				}
-				sessMgr.AddUniStream(str, sessionID(id))
+				sessMgr.AddUniStream(str, sessionID(id), r.BytesRead)
 			})
 		}
 	}()
@@ -399,6 +418,8 @@ func (s *Server) Upgrade(w http.ResponseWriter, r *http.Request) (*Session, erro
 	defer timer.Stop()
 	select {
 	case <-settingser.ReceivedSettings():
+	case <-conn.Context().Done():
+		return nil, context.Cause(conn.Context())
 	case <-timer.C:
 		return nil, errors.New("webtransport: didn't receive the client's SETTINGS on time")
 	}
@@ -414,24 +435,45 @@ func (s *Server) Upgrade(w http.ResponseWriter, r *http.Request) (*Session, erro
 		}
 		w.Header().Add(wtProtocolHeader, v)
 	}
-	w.WriteHeader(http.StatusOK)
-	w.(http.Flusher).Flush()
 
 	str := w.(http3.HTTPStreamer).HTTPStream()
 	sessID := sessionID(str.StreamID())
+	fc := s.config.sessionFlowControl(settings)
 
 	// The session manager should already exist because ServeQUICConn creates it
 	// before any HTTP requests can be processed on this connection.
 	s.connsMx.Lock()
-	defer s.connsMx.Unlock()
-
 	sessMgr, ok := s.conns[conn]
 	if !ok {
+		s.connsMx.Unlock()
 		return nil, errors.New("webtransport: connection session manager not found")
 	}
+	// Multiple sessions on one HTTP/3 connection require WebTransport flow control.
+	if !fc.Enabled && sessMgr.HasSession() {
+		s.connsMx.Unlock()
+		str.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+		str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+		return nil, errors.New("webtransport: multiple sessions require flow control")
+	}
 
-	sess := newSession(context.WithoutCancel(r.Context()), sessID, conn, str, selectedProtocol)
+	sess := newSession(
+		context.WithoutCancel(r.Context()),
+		sessID,
+		conn,
+		str,
+		selectedProtocol,
+		fc,
+	)
 	sessMgr.AddSession(sessID, sess)
+	s.connsMx.Unlock()
+
+	w.WriteHeader(http.StatusOK)
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		sess.closeWithError(err, nil)
+		return nil, err
+	}
+	// Capsules can't be written before the response header was sent.
+	go sess.writeToConnectStream()
 	return sess, nil
 }
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package sdr
@@ -133,6 +133,9 @@ func (d *RTLTCP) StartRX(ctx context.Context, out chan<- []Complex64) error {
 				}
 				return
 			}
+			if n == 0 {
+				return
+			}
 			if n < 2 {
 				continue
 			}
@@ -148,7 +151,6 @@ func (d *RTLTCP) StartRX(ctx context.Context, out chan<- []Complex64) error {
 			case out <- samples:
 			case <-ctx.Done():
 				return
-			default:
 			}
 		}
 	}()

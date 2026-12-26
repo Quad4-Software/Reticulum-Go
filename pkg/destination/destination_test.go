@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package destination
@@ -14,10 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 type mockTransport struct {
@@ -82,7 +83,7 @@ func (r *recordingInterface) GetBandwidthAvailable() bool { return r.bwOK }
 
 func TestNewDestination(t *testing.T) {
 	id, _ := identity.New()
-	transport := &mockTransport{config: &common.ReticulumConfig{}}
+	transport := &mockTransport{config: unstampedTestConfig()}
 
 	dest, err := New(id, In|Out, Single, "testapp", transport, "testaspect")
 	if err != nil {
@@ -235,7 +236,7 @@ func TestAnnounceFanoutAndFreshness(t *testing.T) {
 		"if-b": newRecordingInterface("if-b"),
 		"if-c": newRecordingInterface("if-c"),
 	}
-	tr := &mockTransport{config: &common.ReticulumConfig{}, interfaces: ifaces}
+	tr := &mockTransport{config: unstampedTestConfig(), interfaces: ifaces}
 
 	dest, err := New(id, In|Out, Single, "testapp", tr, "testaspect")
 	if err != nil {
@@ -246,6 +247,7 @@ func TestAnnounceFanoutAndFreshness(t *testing.T) {
 	const announces = 4
 	before := time.Now().Unix()
 	for i := range announces {
+		releaseAnnounceTimebase(dest)
 		if err := dest.Announce(false, nil, nil); err != nil {
 			t.Fatalf("Announce iter %d: %v", i, err)
 		}
@@ -280,7 +282,7 @@ func TestAnnounceFanoutAndFreshness(t *testing.T) {
 
 	for rh, n := range seenRandomHashes {
 		if n != len(ifaces) {
-			t.Fatalf("random hash %x appeared on %d/%d interfaces; expected exactly one announce per interface", []byte(rh), n, len(ifaces))
+			t.Fatalf("random hash %x appeared on %d/%d interfaces. Expected exactly one announce per interface", []byte(rh), n, len(ifaces))
 		}
 	}
 	if got, want := len(seenRandomHashes), announces; got != want {
@@ -306,7 +308,7 @@ func TestAnnounceSkipsOfflineOrDisabledInterfaces(t *testing.T) {
 	disabled.enabled = false
 
 	tr := &mockTransport{
-		config: &common.ReticulumConfig{},
+		config: unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{
 			"healthy":  healthy,
 			"offline":  offline,
@@ -320,6 +322,7 @@ func TestAnnounceSkipsOfflineOrDisabledInterfaces(t *testing.T) {
 	}
 
 	for i := range 3 {
+		releaseAnnounceTimebase(dest)
 		if err := dest.Announce(false, nil, nil); err != nil {
 			t.Fatalf("Announce iter %d: %v", i, err)
 		}
@@ -347,7 +350,7 @@ func TestAnnounceSkipsReceiveOnlyInterfaces(t *testing.T) {
 	ro.SetOutgoingAllowed(false)
 
 	tr := &mockTransport{
-		config: &common.ReticulumConfig{},
+		config: unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{
 			"tx": tx,
 			"ro": ro,
@@ -367,6 +370,7 @@ func TestAnnounceSkipsReceiveOnlyInterfaces(t *testing.T) {
 	if got := len(ro.Sent()); got != 0 {
 		t.Fatalf("receive-only got %d announces, want 0", got)
 	}
+	releaseAnnounceTimebase(dest)
 	if err := dest.Announce(false, nil, ro); err == nil {
 		t.Fatal("Announce attached receive-only should fail with 0 writable interfaces")
 	} else if !errors.Is(err, common.ErrDestAnnounceNoWritable) {
@@ -388,7 +392,7 @@ func TestAnnounceOnlyReceiveOnlyReturnsNoWritable(t *testing.T) {
 	ro := newRecordingInterface("ro")
 	ro.SetOutgoingAllowed(false)
 	tr := &mockTransport{
-		config: &common.ReticulumConfig{},
+		config: unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{
 			"ro": ro,
 		},
@@ -413,7 +417,7 @@ func TestAnnounceRejectsOutOnly(t *testing.T) {
 	}
 	tx := newRecordingInterface("tx")
 	tr := &mockTransport{
-		config: &common.ReticulumConfig{},
+		config: unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{
 			"tx": tx,
 		},
@@ -440,7 +444,7 @@ func TestAnnounceSkipsAccessPointInterfaces(t *testing.T) {
 	ap := newRecordingInterface("ap")
 	ap.Mode = common.IFModeAccessPoint
 	tr := &mockTransport{
-		config: &common.ReticulumConfig{},
+		config: unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{
 			"full": full,
 			"ap":   ap,
@@ -459,6 +463,7 @@ func TestAnnounceSkipsAccessPointInterfaces(t *testing.T) {
 	if got := len(ap.Sent()); got != 0 {
 		t.Fatalf("access-point got %d announces, want 0", got)
 	}
+	releaseAnnounceTimebase(dest)
 	if err := dest.Announce(false, nil, ap); err != nil {
 		t.Fatalf("attached AP path response: %v", err)
 	}
@@ -660,6 +665,47 @@ func TestHandleIncomingLinkRequestWithHandler(t *testing.T) {
 	RegisterIncomingLinkHandler(nil)
 	if err := d.HandleIncomingLinkRequest(&packet.Packet{PacketType: packet.PacketTypeLinkReq}, nil, nil); err == nil {
 		t.Fatal("expected error after handler cleared")
+	}
+}
+
+func TestAcceptsLinksFalseDropsLinkRequest(t *testing.T) {
+	id, _ := identity.New()
+	d, _ := New(id, In, Single, "app", &mockTransport{})
+	d.AcceptsLinks(false)
+
+	handlerCalled := false
+	RegisterIncomingLinkHandler(func(pkt *packet.Packet, dest *Destination, transport any, iface common.NetworkInterface) (any, error) {
+		handlerCalled = true
+		return struct{}{}, nil
+	})
+	defer RegisterIncomingLinkHandler(nil)
+
+	// Refused requests drop silently like Python incoming_link_request, not
+	// as errors that would log-spam per hostile packet.
+	if err := d.HandleIncomingLinkRequest(&packet.Packet{PacketType: packet.PacketTypeLinkReq}, nil, nil); err != nil {
+		t.Fatalf("refused link request returned error: %v", err)
+	}
+	if handlerCalled {
+		t.Fatal("handler invoked for destination that does not accept links")
+	}
+}
+
+func TestAcceptsLinksTrueInvokesHandler(t *testing.T) {
+	id, _ := identity.New()
+	d, _ := New(id, In, Single, "app", &mockTransport{})
+
+	handlerCalled := false
+	RegisterIncomingLinkHandler(func(pkt *packet.Packet, dest *Destination, transport any, iface common.NetworkInterface) (any, error) {
+		handlerCalled = true
+		return struct{}{}, nil
+	})
+	defer RegisterIncomingLinkHandler(nil)
+
+	if err := d.HandleIncomingLinkRequest(&packet.Packet{PacketType: packet.PacketTypeLinkReq}, nil, nil); err != nil {
+		t.Fatalf("HandleIncomingLinkRequest: %v", err)
+	}
+	if !handlerCalled {
+		t.Fatal("handler not invoked for default (accepting) destination")
 	}
 }
 
@@ -988,7 +1034,7 @@ func TestAnnounceFailsWithNoInterfaces(t *testing.T) {
 		t.Fatalf("identity.New: %v", err)
 	}
 	tr := &mockTransport{
-		config:     &common.ReticulumConfig{},
+		config:     unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{},
 	}
 	dest, err := New(id, In|Out, Single, "testapp", tr, "aspect")
@@ -1009,7 +1055,7 @@ func TestAnnounceFailsWhenAllInterfacesUnusable(t *testing.T) {
 	offline := newRecordingInterface("offline")
 	offline.online = false
 	tr := &mockTransport{
-		config: &common.ReticulumConfig{},
+		config: unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{
 			"offline": offline,
 		},
@@ -1052,14 +1098,14 @@ func TestHandleIncomingLinkRequestMissingHandlerMessage(t *testing.T) {
 	}
 }
 
-func TestAnnounceThrottlesBurst(t *testing.T) {
+func TestAnnounceTimebaseDefersOnce(t *testing.T) {
 	id, err := identity.New()
 	if err != nil {
 		t.Fatalf("identity.New: %v", err)
 	}
 	iface := newRecordingInterface("udp")
 	tr := &mockTransport{
-		config: &common.ReticulumConfig{},
+		config: unstampedTestConfig(),
 		interfaces: map[string]common.NetworkInterface{
 			"udp": iface,
 		},
@@ -1068,17 +1114,39 @@ func TestAnnounceThrottlesBurst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	for i := range announceBurstMax {
-		if err := dest.Announce(false, nil, nil); err != nil {
-			t.Fatalf("announce %d: %v", i, err)
-		}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
 	}
-	err = dest.Announce(false, nil, nil)
-	if !errors.Is(err, common.ErrDestAnnounceThrottled) {
-		t.Fatalf("got %v, want ErrDestAnnounceThrottled", err)
+	if got := len(iface.Sent()); got != 1 {
+		t.Fatalf("first announce sent %d, want 1", got)
 	}
 	if err := dest.Announce(true, nil, nil); err != nil {
-		t.Fatalf("path-response announce should skip app throttle: %v", err)
+		t.Fatalf("path response in the same second: %v", err)
+	}
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("path response sent %d, want 2", got)
+	}
+	var logs bytes.Buffer
+	debug.SetExtraWriter(&logs)
+	t.Cleanup(func() { debug.SetExtraWriter(nil) })
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("same-second announces sent %d, want 2 until the retry", got)
+	}
+	if strings.Count(logs.String(), "already deferred") != 1 {
+		t.Fatalf("drop warning count = %d, want 1\n%s", strings.Count(logs.String(), "already deferred"), logs.String())
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) && len(iface.Sent()) < 3 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := len(iface.Sent()); got != 3 {
+		t.Fatalf("deferred retry sent %d, want 3", got)
 	}
 }
 
@@ -1099,5 +1167,130 @@ func TestParseName(t *testing.T) {
 	}
 	if _, _, err := ParseName("   "); err == nil {
 		t.Fatal("whitespace-only name should error")
+	}
+}
+
+func releaseAnnounceTimebase(d *Destination) {
+	d.mutex.Lock()
+	d.timebaseGen++
+	d.announceTimebase = 0
+	d.timebaseDeferred = false
+	d.mutex.Unlock()
+}
+
+func TestAnnounceTimebaseClockStepEmitsOnce(t *testing.T) {
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := newRecordingInterface("udp")
+	tr := &mockTransport{
+		config: unstampedTestConfig(),
+		interfaces: map[string]common.NetworkInterface{
+			"udp": iface,
+		},
+	}
+	dest, err := New(id, In, Single, "testapp", tr, "aspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dest.mutex.Lock()
+	dest.announceTimebase = time.Now().Unix() + 3600
+	dest.mutex.Unlock()
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("clock step sent %d, want 2", got)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("same second after the step sent %d, want 2", got)
+	}
+}
+
+func TestAnnounceTimebaseClockStepDropsPendingRetry(t *testing.T) {
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := newRecordingInterface("udp")
+	tr := &mockTransport{
+		config: unstampedTestConfig(),
+		interfaces: map[string]common.NetworkInterface{
+			"udp": iface,
+		},
+	}
+	dest, err := New(id, In, Single, "testapp", tr, "aspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dest.mutex.Lock()
+	dest.announceTimebase = time.Now().Unix() + 3600
+	dest.mutex.Unlock()
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("clock step with a pending retry sent %d, want 2", got)
+	}
+	time.Sleep(3 * time.Second)
+	if got := len(iface.Sent()); got != 2 {
+		t.Fatalf("invalidated retry also fired, sent %d", got)
+	}
+}
+
+func TestAnnounceTimebaseSmallSkewStillDefers(t *testing.T) {
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface := newRecordingInterface("udp")
+	tr := &mockTransport{
+		config: unstampedTestConfig(),
+		interfaces: map[string]common.NetworkInterface{
+			"udp": iface,
+		},
+	}
+	dest, err := New(id, In, Single, "testapp", tr, "aspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dest.mutex.Lock()
+	dest.announceTimebase = time.Now().Unix() + 1
+	dest.timebaseDeferred = false
+	dest.mutex.Unlock()
+	if err := dest.Announce(false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(iface.Sent()); got != 1 {
+		t.Fatalf("one-second skew sent %d, want 1 until the retry", got)
+	}
+}
+
+// unstampedTestConfig forces stamp generation and enforcement off so announces
+// run synchronously and assertable on the wire.
+func unstampedTestConfig() *common.ReticulumConfig {
+	return &common.ReticulumConfig{
+		Stamps: common.StampsConfig{
+			EnforceStampsSet:     true,
+			StampDestinationsSet: true,
+			StampPRsSet:          true,
+			StampLRsSet:          true,
+		},
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package announce
@@ -8,8 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 // FuzzHandleAnnounce ensures announce wire parsing never panics and enforces
@@ -20,7 +19,7 @@ func FuzzHandleAnnounce(f *testing.F) {
 		f.Fatal(err)
 	}
 	destHash := DestinationHash(id, "fuzzapp")
-	ann, err := New(id, destHash, "fuzzapp", []byte("app"), false, &common.ReticulumConfig{})
+	ann, err := New(id, destHash, "fuzzapp", []byte("app"), false, unenforcedAnnounceConfig())
 	if err != nil {
 		f.Fatal(err)
 	}

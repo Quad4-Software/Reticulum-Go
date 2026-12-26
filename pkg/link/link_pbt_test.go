@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -7,12 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/pbt/pkg/pbt"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/libraries/pbt/pkg/pbt"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 func TestPBTLinkStatusLaws(t *testing.T) {
@@ -21,9 +20,9 @@ func TestPBTLinkStatusLaws(t *testing.T) {
 		"link status laws under random ops",
 		op,
 		func(kind int) bool {
-			cfg := &common.ReticulumConfig{}
+			cfg := unstampedLinkConfig()
 			tr := transport.NewTransport(cfg)
-			defer tr.Close()
+			defer func() { _ = tr.Close() }()
 			id, err := identity.New()
 			if err != nil {
 				return false

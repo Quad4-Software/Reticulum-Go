@@ -1,17 +1,18 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 func TestFirstHopTimeoutUnknownPathUsesPerHopDefault(t *testing.T) {
@@ -133,6 +134,54 @@ func TestSlowestOnlineBitrateSkipsReceiveOnly(t *testing.T) {
 	}
 }
 
+func TestMediumPathTimeoutNoInterfaceIsZero(t *testing.T) {
+	tr := NewTransport(common.DefaultConfig())
+	defer func() { _ = tr.Close() }()
+	if got := tr.MediumPathTimeout(); got != 0 {
+		t.Fatalf("medium path timeout = %v, want 0", got)
+	}
+}
+
+func TestMediumPathTimeoutMatchesPython(t *testing.T) {
+	tr := NewTransport(common.DefaultConfig())
+	defer func() { _ = tr.Close() }()
+	slow := &bitrateIface{}
+	slow.BaseInterface = interfaces.NewBaseInterface("lora", common.IFTypeUDP, true)
+	slow.Online = true
+	slow.bitrate = 125
+	fast := &bitrateIface{}
+	fast.BaseInterface = interfaces.NewBaseInterface("tcp", common.IFTypeTCP, true)
+	fast.Online = true
+	fast.bitrate = 10_000_000
+	if err := tr.RegisterInterface("lora", slow); err != nil {
+		t.Fatalf("register slow: %v", err)
+	}
+	if err := tr.RegisterInterface("tcp", fast); err != nil {
+		t.Fatalf("register fast: %v", err)
+	}
+	// Python: 2*(MTU*8/max(125, 5)) + DEFAULT_PER_HOP_TIMEOUT
+	want := 2*(float64(packet.MTU)*8/125) + float64(EstablishmentTimeoutPerHop)
+	if got := tr.MediumPathTimeout(); got != want {
+		t.Fatalf("medium path timeout = %v, want %v", got, want)
+	}
+}
+
+func TestMediumPathTimeoutFloorsAtMinimumBitrate(t *testing.T) {
+	tr := NewTransport(common.DefaultConfig())
+	defer func() { _ = tr.Close() }()
+	drip := &bitrateIface{}
+	drip.BaseInterface = interfaces.NewBaseInterface("drip", common.IFTypeUDP, true)
+	drip.Online = true
+	drip.bitrate = 1
+	if err := tr.RegisterInterface("drip", drip); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	want := 2*(float64(packet.MTU)*8/float64(common.BitrateMinimum)) + float64(EstablishmentTimeoutPerHop)
+	if got := tr.MediumPathTimeout(); got != want {
+		t.Fatalf("medium path timeout = %v, want %v (floor at %d bit/s)", got, want, common.BitrateMinimum)
+	}
+}
+
 func TestDiscoveryTimeoutUsesSlowestOutgoingFanout(t *testing.T) {
 	tr := NewTransport(common.DefaultConfig())
 	slow := &bitrateIface{}
@@ -237,5 +286,37 @@ func TestAwaitPathReturnsWhenPathLearned(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("AwaitPath did not return after path update")
+	}
+}
+
+func TestAwaitPathRetryUsesPathRequestMI(t *testing.T) {
+	tr := NewTransport(&common.ReticulumConfig{EnableTransport: true})
+	defer func() { _ = tr.Close() }()
+	tr.SetIdentity(mustIdentity(t))
+
+	out := newRelayIface("out")
+	if err := tr.RegisterInterface("out", out); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	dest := bytes.Repeat([]byte{0x77}, 16)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- tr.AwaitPath(ctx, dest)
+	}()
+
+	select {
+	case <-time.After(5 * time.Second):
+	case err := <-done:
+		if err == nil {
+			t.Fatal("unexpected path before timeout")
+		}
+	}
+
+	if n := len(out.snapshot()); n != 1 {
+		t.Fatalf("AwaitPath emitted %d path requests in 5s, want 1 while inside PathRequestMI", n)
 	}
 }

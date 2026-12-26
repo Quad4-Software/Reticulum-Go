@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package selfcheck
@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 func checkRuntime() []Result {
@@ -34,7 +34,7 @@ func checkRuntime() []Result {
 		out = append(out, result("runtime/tempdir", SeverityFail, err.Error()))
 		return out
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	probe := filepath.Join(dir, "probe")
 	if err := os.WriteFile(probe, []byte("ok"), fileModePrivate); err != nil {
 		out = append(out, result("runtime/tempdir", SeverityFail, err.Error()))
@@ -113,7 +113,7 @@ func checkIdentityFile(opts Options) []Result {
 	if err != nil {
 		return []Result{result(nameIdentityFile, SeverityFail, err.Error())}
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 
 	id, err := identity.New()
 	if err != nil {

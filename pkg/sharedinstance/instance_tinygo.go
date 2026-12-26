@@ -6,8 +6,8 @@
 package sharedinstance
 
 import (
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // Attach is a no-op on TinyGo: local shared-instance sockets are not supported.

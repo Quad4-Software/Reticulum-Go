@@ -1,0 +1,2 @@
+# osv-scanner ignore list. Each entry names a finding that does not apply to
+# this repository, with the reason a scanner should keep ignoring it.

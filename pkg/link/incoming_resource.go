@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -7,26 +7,26 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"slices"
 	"sync"
 	"time"
 
-	"quad4/bzip2/pkg/bzip2"
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/health"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/protect"
-	"quad4/reticulum-go/pkg/resource"
+	"git.quad4.io/libraries/bzip2/pkg/bzip2"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
 )
 
 const (
 	hashmapNotExhausted = 0x00
 	hashmapExhausted    = 0xff
+	hashmapIsEmpty      = 0xfe
 
 	// incomingResourceRetryInterval is how often the receive-side watchdog
 	// polls for a stalled transfer.
@@ -44,6 +44,11 @@ const (
 	// are required before shrinking windowMax (keeps the fast ceiling
 	// unless the path is repeatedly unhealthy).
 	incomingResourceWindowMaxShrinkStalls = 3
+
+	// incomingResourceMaxStallRetries bounds consecutive unproductive
+	// re-request rounds before the transfer is aborted and the bound
+	// request receipt failed (Python Resource.MAX_RETRIES).
+	incomingResourceMaxStallRetries = 16
 )
 
 // incomingPartPool recycles part payload buffers. ContextResource payloads
@@ -51,12 +56,14 @@ const (
 // packet is recycled by the transport.
 var incomingPartPool = sync.Pool{
 	New: func() any {
-		return make([]byte, 0, 512)
+		b := make([]byte, 0, 512)
+		return &b
 	},
 }
 
 func cloneIncomingPart(data []byte) []byte {
-	b, _ := incomingPartPool.Get().([]byte)
+	p := incomingPartPool.Get().(*[]byte)
+	b := *p
 	if cap(b) < len(data) {
 		b = make([]byte, len(data))
 	} else {
@@ -70,7 +77,8 @@ func releaseIncomingPart(b []byte) {
 	if b == nil {
 		return
 	}
-	incomingPartPool.Put(b[:0])
+	b = b[:0]
+	incomingPartPool.Put(&b)
 }
 
 // IncomingResource is delivered to resource concluded callbacks when the
@@ -80,6 +88,8 @@ type IncomingResource struct {
 	Data     []byte
 	Metadata map[string]any
 	Hash     []byte
+	// AppFlag mirrors ResourceAdvertisement.app_flag (RNS 1.6.0 flags bit 6).
+	AppFlag bool
 }
 
 type mapHashKey [resource.MapHashLen]byte
@@ -92,7 +102,7 @@ type incomingResourceAsm struct {
 	// It must be computed from the link MDU, matching both
 	// ResourceAdvertisement.Pack (the initial segment 0) and
 	// chooseHashmapUpdateSegment/HashmapSegment on the sending side
-	// (subsequent HMU segments) -- NOT from the resource part SDU (sdu
+	// (subsequent HMU segments), NOT from the resource part SDU (sdu
 	// above), which is a different, smaller value used purely for sizing
 	// actual part payloads. Using the wrong value here silently
 	// desynchronizes every segment offset beyond the first (whose offset
@@ -114,6 +124,7 @@ type incomingResourceAsm struct {
 	windowMax            int
 	consecutiveStalls    int
 	lastProgressAt       time.Time
+	cc                   resourceCC
 
 	startedAt      time.Time
 	reqRounds      int
@@ -124,6 +135,11 @@ type incomingResourceAsm struct {
 	hmuWaitNanos   int64
 	hmuWaitStarted time.Time
 	protectRelease func()
+
+	// request is the pending request receipt this transfer is answering
+	// when the resource is a response. Nil for request-side and
+	// application resources.
+	request *RequestReceipt
 }
 
 func (rx *incomingResourceAsm) applyHashmapSegment(segment int, hashmapBytes []byte) int {
@@ -247,7 +263,7 @@ func (l *Link) flushIncomingResourceStats(rx *incomingResourceAsm, outcome strin
 		debug.DebugInfo,
 		"Incoming resource transfer stats",
 		"link_id",
-		fmt.Sprintf("%x", l.linkID),
+		debug.Hex(l.linkID),
 		"outcome",
 		outcome,
 		"parts",
@@ -270,8 +286,22 @@ func (l *Link) flushIncomingResourceStats(rx *incomingResourceAsm, outcome strin
 		rx.windowMax,
 		"hmu_wait_ms",
 		rx.hmuWaitNanos/int64(time.Millisecond),
+		"cc_class",
+		rx.cc.class.String(),
+		"cc_rate_bps",
+		int64(rx.cc.rateBps),
+		"cc_srtt_ms",
+		int64(rx.cc.srtt*1000),
+		"cc_known_rate",
+		rx.cc.knownRate,
 	)
 	if outcome == "complete" {
+		l.lastResourceWindow = rx.window
+		if rx.cc.knownRate && rx.cc.rateBps > 0 {
+			l.lastResourceRateBps = rx.cc.rateBps
+			l.lastResourceRateKnown = true
+		}
+		l.lastResourceClass = rx.cc.class
 		health.Inc(l.attachedIfaceName(), health.KindResourceComplete)
 	}
 }
@@ -302,7 +332,7 @@ func (l *Link) beginIncomingResource(adv *resource.ResourceAdvertisement) error 
 	if adv.TransferSize > maxTransfer {
 		return errors.New("incoming resource transfer_size exceeds parts*sdu")
 	}
-	if len(adv.Hashmap) == 0 || len(adv.Hashmap)%resource.MapHashLen != 0 {
+	if len(adv.Hashmap)%resource.MapHashLen != 0 {
 		return errors.New("invalid advertisement hashmap")
 	}
 
@@ -324,17 +354,21 @@ func (l *Link) beginIncomingResource(adv *resource.ResourceAdvertisement) error 
 		consecutiveCompleted: -1,
 		window:               resource.WindowMaxSlow,
 		windowMin:            resource.WindowMin,
-		windowMax:            resource.WindowMaxFast,
 		lastProgressAt:       now,
 		startedAt:            now,
 		protectRelease:       release,
+	}
+	rx.cc.seed(l.lastResourceClass, l.lastResourceRateBps, l.lastResourceRateKnown, l.rtt)
+	rx.windowMax = rx.cc.classWindowMax()
+	if w := startIncomingWindow(l.lastResourceWindow, resource.WindowMin, rx.windowMax, resource.WindowMaxSlow); w != rx.window {
+		rx.window = w
 	}
 	rx.applyHashmapSegment(0, adv.Hashmap)
 	debug.Log(
 		debug.DebugInfo,
 		"Incoming resource started",
 		"link_id",
-		fmt.Sprintf("%x", l.linkID),
+		debug.Hex(l.linkID),
 		"parts",
 		adv.Parts,
 		"transfer_size",
@@ -344,8 +378,20 @@ func (l *Link) beginIncomingResource(adv *resource.ResourceAdvertisement) error 
 	)
 
 	l.incomingMu.Lock()
+	old := l.incomingRx
 	l.incomingRx = rx
+	var oldRelease func()
+	var oldReq *RequestReceipt
+	if old != nil {
+		oldRelease, oldReq = l.clearIncomingResourceLocked(old, "superseded")
+	}
 	l.incomingMu.Unlock()
+	if oldRelease != nil {
+		oldRelease()
+	}
+	if oldReq != nil {
+		l.failPendingRequest(oldReq)
+	}
 	go l.watchIncomingResource(rx)
 	return l.queueIncomingResourceReqNext()
 }
@@ -360,7 +406,7 @@ func (l *Link) queueIncomingResourceReqNext() error {
 				debug.DebugInfo,
 				"Incoming resource request failed",
 				"link_id",
-				fmt.Sprintf("%x", l.linkID),
+				debug.Hex(l.linkID),
 				"error",
 				err,
 			)
@@ -396,7 +442,34 @@ func (l *Link) tickIncomingResourceWatchdog(rx *incomingResourceAsm) bool {
 		return false
 	}
 	idle := time.Since(rx.lastProgressAt)
-	if idle < incomingResourceStallGrace {
+	grace := rx.cc.stallGrace(
+		int64(rx.outstandingParts)*int64(rx.sdu),
+		int64(rx.hashmapSegLen)*int64(resource.MapHashLen),
+		rx.waitingForHmu,
+		l.transportReliable(),
+		rx.consecutiveStalls,
+	)
+	if idle < grace {
+		// Parts may still be trickling in while the hashmap update we
+		// asked for is long overdue: lastProgressAt keeps moving, so the
+		// general stall check never fires and the transfer can sit quiet
+		// on the wire long enough for the peer's keepalive to mark the
+		// link stale. Re-request just the HMU, leaving in-flight parts
+		// and window state alone.
+		if rx.waitingForHmu && !rx.hmuWaitStarted.IsZero() {
+			hmuGrace := rx.cc.stallGrace(
+				0,
+				int64(rx.hashmapSegLen)*int64(resource.MapHashLen),
+				true,
+				l.transportReliable(),
+				rx.consecutiveStalls,
+			)
+			if time.Since(rx.hmuWaitStarted) >= hmuGrace {
+				l.incomingMu.Unlock()
+				l.reRequestIncomingHMU(rx)
+				return true
+			}
+		}
 		l.incomingMu.Unlock()
 		return true
 	}
@@ -408,6 +481,7 @@ func (l *Link) tickIncomingResourceWatchdog(rx *incomingResourceAsm) bool {
 	}
 	stalledOnHmu := rx.waitingForHmu
 	rx.markHmuWaitLocked(false)
+	rx.cc.noteStallDuringRound()
 	// Drop in-flight reservations so the re-request can ask for the same
 	// missing parts again. Only shrink the window after repeated stalls so
 	// a single lost REQ on an otherwise healthy path does not collapse
@@ -418,6 +492,7 @@ func (l *Link) tickIncomingResourceWatchdog(rx *incomingResourceAsm) bool {
 	rx.outstandingParts = 0
 	rx.consecutiveStalls++
 	rx.stallRetries++
+	abort := rx.consecutiveStalls >= incomingResourceMaxStallRetries
 	if rx.consecutiveStalls >= incomingResourceWindowShrinkStalls && rx.window > rx.windowMin && rx.windowMin > 0 {
 		rx.window--
 	}
@@ -433,7 +508,7 @@ func (l *Link) tickIncomingResourceWatchdog(rx *incomingResourceAsm) bool {
 		debug.DebugInfo,
 		"Incoming resource stalled, re-requesting",
 		"link_id",
-		fmt.Sprintf("%x", l.linkID),
+		debug.Hex(l.linkID),
 		"idle",
 		idle,
 		"was_waiting_for_hmu",
@@ -442,19 +517,41 @@ func (l *Link) tickIncomingResourceWatchdog(rx *incomingResourceAsm) bool {
 		rx.window,
 		"window_max",
 		rx.windowMax,
+		"grace_ms",
+		grace.Milliseconds(),
+		"idle_ms",
+		idle.Milliseconds(),
+		"cc_class",
+		rx.cc.class.String(),
+		"cc_rate_bps",
+		int64(rx.cc.rateBps),
 		"consecutive_stalls",
 		rx.consecutiveStalls,
 	)
 	health.Inc(l.attachedIfaceName(), health.KindResourceStall)
+	if abort {
+		debug.Log(
+			debug.DebugWarning,
+			"Incoming resource exceeded max stall retries, aborting",
+			"link_id",
+			debug.Hex(l.linkID),
+		)
+		l.resetIncomingResource()
+		if l.status.Load() == int32(StatusActive) && rx.adv != nil && len(rx.adv.Hash) == sha256.Size {
+			_ = l.rejectResource(rx.adv.Hash) // #nosec G104 - best effort RESOURCE_RCL
+		}
+		return false
+	}
 	if err := l.sendIncomingResourceReqNext(); err != nil {
 		debug.Log(
 			debug.DebugInfo,
 			"Incoming resource re-request failed",
 			"link_id",
-			fmt.Sprintf("%x", l.linkID),
+			debug.Hex(l.linkID),
 			"error",
 			err,
 		)
+		l.resetIncomingResource()
 		return false
 	}
 	return true
@@ -464,10 +561,6 @@ func (l *Link) sendIncomingResourceReqNext() error {
 	l.incomingMu.Lock()
 	rx := l.incomingRx
 	if rx == nil {
-		l.incomingMu.Unlock()
-		return nil
-	}
-	if rx.waitingForHmu {
 		l.incomingMu.Unlock()
 		return nil
 	}
@@ -499,6 +592,7 @@ func (l *Link) sendIncomingResourceReqNext() error {
 	requestedHashes := make([]byte, 0, slotsNeeded*resource.MapHashLen)
 	requestedIdx := make([]int, 0, slotsNeeded)
 	exhausted := false
+	waitingHmu := rx.waitingForHmu
 	for pn := searchStart; pn < end; pn++ {
 		if rx.partSlots[pn] != nil || rx.inflight[pn] {
 			continue
@@ -512,13 +606,45 @@ func (l *Link) sendIncomingResourceReqNext() error {
 			}
 			continue
 		}
+		if waitingHmu {
+			break
+		}
 		exhausted = true
 		break
+	}
+
+	// RNS 1.6.0: when the advertisement carried an empty hashmap ("m": b"",
+	// oversized adv deferred to HMU), hashmap[0] is unknown, so request the
+	// initial hashmap with HASHMAP_IS_EMPTY (0xFE) instead of part hashes.
+	if rx.hashmapHeight == 0 {
+		if waitingHmu {
+			l.incomingMu.Unlock()
+			return nil
+		}
+		rx.markHmuWaitLocked(true)
+		rx.hmuRounds++
+		reqBody := append([]byte{hashmapIsEmpty}, rx.adv.Hash...)
+		iface := l.attachedIfaceName()
+		debug.Log(debug.DebugInfo, "Incoming resource requesting initial hashmap (empty adv)", "link_id", debug.Hex(l.linkID))
+		l.incomingMu.Unlock()
+		health.Inc(iface, health.KindResourceReq)
+		if err := l.SendPacketWithContext(reqBody, packet.ContextResourceReq); err != nil {
+			return err
+		}
+		return nil
 	}
 
 	if len(requestedHashes) == 0 && !exhausted {
 		l.incomingMu.Unlock()
 		return nil
+	}
+
+	// A request is actually going out: close the previous measurement
+	// round (bytes received since the last REQ) and start a new one.
+	now := time.Now()
+	rx.cc.closeRound(now, rx.bytesReceived)
+	if rx.cc.takeClassChanged() {
+		rx.windowMax = rx.cc.classWindowMax()
 	}
 
 	var prefix []byte
@@ -539,11 +665,11 @@ func (l *Link) sendIncomingResourceReqNext() error {
 			debug.DebugInfo,
 			"Incoming resource requesting HMU",
 			"link_id",
-			fmt.Sprintf("%x", l.linkID),
+			debug.Hex(l.linkID),
 			"hashmap_height",
 			rx.hashmapHeight,
 			"anchor_hash",
-			fmt.Sprintf("%x", last),
+			debug.Hex(last),
 		)
 	} else {
 		prefix = []byte{hashmapNotExhausted}
@@ -554,13 +680,14 @@ func (l *Link) sendIncomingResourceReqNext() error {
 	}
 	rx.outstandingParts += len(requestedIdx)
 	rx.reqRounds++
+	rx.cc.noteRequestSent(now, rx.bytesReceived)
 	reqBody := append(prefix, rx.adv.Hash...)
 	reqBody = append(reqBody, requestedHashes...)
 	debug.Log(
 		debug.DebugVerbose,
 		"Incoming resource requesting parts",
 		"link_id",
-		fmt.Sprintf("%x", l.linkID),
+		debug.Hex(l.linkID),
 		"search_start",
 		searchStart,
 		"window",
@@ -614,7 +741,7 @@ func (l *Link) queueIncomingResourceHMUPrefetch() {
 				debug.DebugInfo,
 				"Incoming resource HMU prefetch failed",
 				"link_id",
-				fmt.Sprintf("%x", l.linkID),
+				debug.Hex(l.linkID),
 				"error",
 				err,
 			)
@@ -656,7 +783,7 @@ func (l *Link) sendIncomingResourceHMUPrefetch() error {
 		debug.DebugInfo,
 		"Incoming resource prefetching HMU",
 		"link_id",
-		fmt.Sprintf("%x", l.linkID),
+		debug.Hex(l.linkID),
 		"hashmap_height",
 		rx.hashmapHeight,
 		"known_ahead",
@@ -680,23 +807,143 @@ func (l *Link) sendIncomingResourceHMUPrefetch() error {
 	return nil
 }
 
+// reRequestIncomingHMU re-issues the HMU request when the hashmap update
+// is overdue even though parts are still arriving. Unlike the stall path it
+// does not drop in-flight part reservations or shrink the window: a lost
+// HMU reply says nothing about part loss.
+func (l *Link) reRequestIncomingHMU(rx *incomingResourceAsm) {
+	l.incomingMu.Lock()
+	if l.incomingRx != rx || !rx.waitingForHmu {
+		l.incomingMu.Unlock()
+		return
+	}
+	if rx.hashmapHeight == 0 || rx.hashmapHeight-1 >= len(rx.mapHashes) {
+		l.incomingMu.Unlock()
+		return
+	}
+	last := rx.mapHashes[rx.hashmapHeight-1]
+	if len(last) != resource.MapHashLen {
+		l.incomingMu.Unlock()
+		return
+	}
+	waited := time.Since(rx.hmuWaitStarted)
+	// Restart the HMU wait measurement around the fresh request.
+	rx.markHmuWaitLocked(false)
+	rx.markHmuWaitLocked(true)
+	rx.hmuRounds++
+	reqBody := append([]byte{hashmapExhausted}, last...)
+	reqBody = append(reqBody, rx.adv.Hash...)
+	debug.Log(
+		debug.DebugInfo,
+		"Incoming resource HMU overdue, re-requesting",
+		"link_id",
+		debug.Hex(l.linkID),
+		"waited_ms",
+		waited.Milliseconds(),
+		"hashmap_height",
+		rx.hashmapHeight,
+		"outstanding_parts",
+		rx.outstandingParts,
+	)
+	l.incomingMu.Unlock()
+
+	if err := l.SendPacketWithContext(reqBody, packet.ContextResourceReq); err != nil {
+		debug.Log(
+			debug.DebugInfo,
+			"Incoming resource HMU re-request failed",
+			"link_id",
+			debug.Hex(l.linkID),
+			"error",
+			err,
+		)
+	}
+}
+
+// clearIncomingResourceLocked releases rx part buffers and takes over its
+// protect release and bound request receipt. Caller must hold incomingMu.
+// The post-unlock caller is responsible for calling the returned release
+// and failing the returned receipt.
+func (l *Link) clearIncomingResourceLocked(rx *incomingResourceAsm, outcome string) (func(), *RequestReceipt) {
+	l.flushIncomingResourceStats(rx, outcome)
+	for i := range rx.partSlots {
+		releaseIncomingPart(rx.partSlots[i])
+		rx.partSlots[i] = nil
+	}
+	release := rx.protectRelease
+	rx.protectRelease = nil
+	req := rx.request
+	rx.request = nil
+	return release, req
+}
+
 func (l *Link) resetIncomingResource() {
 	l.incomingMu.Lock()
 	rx := l.incomingRx
-	var release func()
-	if rx != nil {
-		l.flushIncomingResourceStats(rx, "reset")
-		for i := range rx.partSlots {
-			releaseIncomingPart(rx.partSlots[i])
-			rx.partSlots[i] = nil
-		}
-		release = rx.protectRelease
-		rx.protectRelease = nil
-	}
 	l.incomingRx = nil
+	var release func()
+	var req *RequestReceipt
+	if rx != nil {
+		release, req = l.clearIncomingResourceLocked(rx, "reset")
+	}
 	l.incomingMu.Unlock()
 	if release != nil {
 		release()
+	}
+	if req != nil {
+		l.failPendingRequest(req)
+	}
+}
+
+// abortResponseResourceFor cancels the incoming transfer bound to req, if
+// the receipt still owns the active incoming resource. The bound receipt is
+// failed by the reset and the sender gets a best-effort RESOURCE_RCL,
+// matching Python resource.cancel.
+func (l *Link) abortResponseResourceFor(req *RequestReceipt) {
+	l.incomingMu.Lock()
+	rx := l.incomingRx
+	if rx == nil || rx.request != req {
+		l.incomingMu.Unlock()
+		return
+	}
+	l.incomingRx = nil
+	var cancelHash []byte
+	if rx.adv != nil {
+		cancelHash = append([]byte(nil), rx.adv.Hash...)
+	}
+	release, bound := l.clearIncomingResourceLocked(rx, "aborted")
+	l.incomingMu.Unlock()
+	if release != nil {
+		release()
+	}
+	if bound != nil {
+		l.failPendingRequest(bound)
+	}
+	if l.status.Load() == int32(StatusActive) && len(cancelHash) == sha256.Size {
+		_ = l.rejectResource(cancelHash) // #nosec G104 - best effort RESOURCE_RCL
+	}
+}
+
+// bindIncomingResponseRequest attaches the matched request receipt to the
+// incoming resource just created for adv. Binding after begin keeps the
+// receipt on the exact transfer carrying its response. If the receipt
+// already concluded (its timeout fired between matching and binding) the
+// transfer is aborted, matching Python response_resource_progress which
+// cancels the resource for a FAILED receipt.
+func (l *Link) bindIncomingResponseRequest(adv *resource.ResourceAdvertisement, req *RequestReceipt) {
+	l.incomingMu.Lock()
+	rx := l.incomingRx
+	if rx == nil || rx.adv != adv {
+		l.incomingMu.Unlock()
+		return
+	}
+	rx.request = req
+	l.incomingMu.Unlock()
+
+	// StatusReceiving is valid here: a split response binds each segment to
+	// the same receipt while earlier segment progress already moved it past
+	// pending. Abort only once the receipt has concluded.
+	if s := req.GetStatus(); s != StatusPending && s != StatusReceiving {
+		l.abortResponseResourceFor(req)
 	}
 }
 
@@ -719,7 +966,7 @@ func (l *Link) applyIncomingHashmapUpdate(resHash []byte, segment int, hashmapBy
 			debug.DebugVerbose,
 			"Ignoring HMU for inactive/mismatched resource",
 			"link_id",
-			fmt.Sprintf("%x", l.linkID),
+			debug.Hex(l.linkID),
 		)
 		l.incomingMu.Unlock()
 		return nil
@@ -735,7 +982,7 @@ func (l *Link) applyIncomingHashmapUpdate(resHash []byte, segment int, hashmapBy
 		cancelHash := append([]byte(nil), rx.adv.Hash...)
 		l.incomingMu.Unlock()
 		debug.Log(debug.DebugError, "Invalid HMU received, cancelling transfer",
-			"link_id", fmt.Sprintf("%x", l.linkID))
+			"link_id", debug.Hex(l.linkID))
 		l.resetIncomingResource()
 		if l.status.Load() == int32(StatusActive) && len(cancelHash) == sha256.Size {
 			_ = l.rejectResource(cancelHash) // #nosec G104 - best effort RESOURCE_RCL
@@ -750,7 +997,7 @@ func (l *Link) applyIncomingHashmapUpdate(resHash []byte, segment int, hashmapBy
 			debug.DebugVerbose,
 			"Incoming duplicate HMU applied",
 			"link_id",
-			fmt.Sprintf("%x", l.linkID),
+			debug.Hex(l.linkID),
 			"segment",
 			segment,
 			"entries",
@@ -763,7 +1010,7 @@ func (l *Link) applyIncomingHashmapUpdate(resHash []byte, segment int, hashmapBy
 			debug.DebugVerbose,
 			"Incoming HMU applied",
 			"link_id",
-			fmt.Sprintf("%x", l.linkID),
+			debug.Hex(l.linkID),
 			"segment",
 			segment,
 			"entries",
@@ -797,7 +1044,7 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 			if release != nil {
 				release()
 			}
-			return l.deliverIncomingResource(inner, adv)
+			return l.deliverIncomingResource(inner, adv, rx)
 		}
 		l.incomingMu.Unlock()
 		return nil
@@ -814,7 +1061,6 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 	sum := hb.Sum(nil)
 	mh := sum[:resource.MapHashLen]
 
-	idx := -1
 	// Match Python: only consider map hashes inside the active receive
 	// window starting at consecutive_completed. A global scan lets 4-byte
 	// map-hash collisions steal an earlier empty slot and leave the
@@ -825,7 +1071,7 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 		win = resource.Window
 	}
 	windowEnd := min(windowStart+win, rx.totalParts)
-	idx = rx.lookupMapHash(mh, windowStart, windowEnd)
+	idx := rx.lookupMapHash(mh, windowStart, windowEnd)
 	if idx < 0 {
 		for i := windowStart; i < windowEnd; i++ {
 			if rx.partSlots[i] != nil {
@@ -870,7 +1116,7 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 					debug.DebugVerbose,
 					"Incoming resource duplicate part ignored",
 					"link_id",
-					fmt.Sprintf("%x", l.linkID),
+					debug.Hex(l.linkID),
 					"part_index",
 					i,
 					"part_len",
@@ -884,17 +1130,18 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 			debug.DebugInfo,
 			"Incoming resource part map hash mismatch",
 			"link_id",
-			fmt.Sprintf("%x", l.linkID),
+			debug.Hex(l.linkID),
 			"part_len",
 			len(data),
 			"map_hash",
-			fmt.Sprintf("%x", mh),
+			debug.Hex(mh),
 		)
 		l.incomingMu.Unlock()
 		return errors.New("incoming resource part map hash mismatch")
 	}
 	rx.partSlots[idx] = cloneIncomingPart(data)
 	rx.lastProgressAt = time.Now()
+	rx.cc.noteFirstPart(rx.lastProgressAt)
 	rx.consecutiveStalls = 0
 	rx.partsReceived++
 	rx.bytesReceived += int64(len(data))
@@ -910,7 +1157,7 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 		debug.DebugVerbose,
 		"Incoming resource part accepted",
 		"link_id",
-		fmt.Sprintf("%x", l.linkID),
+		debug.Hex(l.linkID),
 		"part_index",
 		idx,
 		"consecutive_completed",
@@ -930,7 +1177,7 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 		if release != nil {
 			release()
 		}
-		return l.deliverIncomingResource(inner, adv)
+		return l.deliverIncomingResource(inner, adv, rx)
 	}
 
 	// Prefetch next HMU segment while current parts are still draining.
@@ -947,8 +1194,8 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 		win = resource.Window
 	}
 	needRefill := false
-	if !rx.waitingForHmu && (rx.outstandingParts == 0 || rx.outstandingParts <= win/2) {
-		if rx.outstandingParts == 0 {
+	if rx.outstandingParts == 0 || rx.outstandingParts <= win/2 {
+		if rx.consecutiveStalls == 0 {
 			growIncomingResourceWindow(rx)
 		}
 		needRefill = true
@@ -964,9 +1211,25 @@ func (l *Link) appendIncomingResourcePart(data []byte) error {
 	return nil
 }
 
+// startIncomingWindow returns the receive window for a new advertisement.
+// last is the window from the previous completed resource on this link, or 0.
+func startIncomingWindow(last, minW, maxW, defaultW int) int {
+	if last <= 0 {
+		return defaultW
+	}
+	if last > maxW {
+		return maxW
+	}
+	if last < minW {
+		return minW
+	}
+	return last
+}
+
 // growIncomingResourceWindow advances the receive window toward windowMax
-// after a completed outstanding set, matching Python Resource.request_next
-// pacing (WINDOW -> WINDOW_MAX_FAST on healthy paths).
+// on a healthy refill. Python grows only when outstanding_parts hits 0.
+// Half-window pipelining never reaches 0 against a slower sender, so the
+// window must also grow on a healthy half-window refill.
 func growIncomingResourceWindow(rx *incomingResourceAsm) {
 	if rx == nil {
 		return
@@ -997,10 +1260,12 @@ func consecutivePrefix(slots [][]byte) int {
 // reportIncomingResourceProgress updates the bytes-received counter on the
 // pending request receipt (if this incoming resource is a response to a
 // Link.Request call) so callers can surface download progress/speed/ETA
-// while a large multi-part transfer is still in flight. Must be called with
+// while a large multi-part transfer is still in flight. The first accepted
+// part moves the receipt into StatusReceiving, suspending the request
+// timeout like Python RequestReceipt.RECEIVING. Must be called with
 // l.incomingMu held.
 func (l *Link) reportIncomingResourceProgress(rx *incomingResourceAsm) {
-	pending := l.incomingResourceRequest
+	pending := rx.request
 	if pending == nil {
 		return
 	}
@@ -1009,8 +1274,15 @@ func (l *Link) reportIncomingResourceProgress(rx *incomingResourceAsm) {
 		received += int64(len(rx.partSlots[i]))
 	}
 	pending.mutex.Lock()
+	if pending.status == StatusPending {
+		pending.status = StatusReceiving
+	}
 	pending.bytesReceived = received
+	pcb := pending.progressCb
 	pending.mutex.Unlock()
+	if pcb != nil {
+		go pcb(pending)
+	}
 }
 
 func (l *Link) incomingTransferComplete(rx *incomingResourceAsm) bool {
@@ -1038,7 +1310,7 @@ func (l *Link) concatIncomingParts(rx *incomingResourceAsm) []byte {
 	return b
 }
 
-func (l *Link) deliverIncomingResource(inner []byte, adv *resource.ResourceAdvertisement) error {
+func (l *Link) deliverIncomingResource(inner []byte, adv *resource.ResourceAdvertisement, rx *incomingResourceAsm) error {
 	payload, err := l.assembleIncomingPayload(inner, adv)
 	if err != nil {
 		return err
@@ -1047,32 +1319,38 @@ func (l *Link) deliverIncomingResource(inner []byte, adv *resource.ResourceAdver
 		debug.DebugInfo,
 		"Incoming resource assembled",
 		"link_id",
-		fmt.Sprintf("%x", l.linkID),
+		debug.Hex(l.linkID),
 		"inner_len",
 		len(inner),
 		"payload_len",
 		len(payload),
 	)
-	if err := l.sendIncomingResourceProof(payload, adv.Hash); err != nil {
-		return err
-	}
+
+	l.incomingMu.Lock()
+	pending := rx.request
+	rx.request = nil
+	l.incomingMu.Unlock()
 
 	if adv.Split && adv.TotalSegments > 1 {
-		return l.handleSplitSegmentComplete(payload, adv)
+		if err := l.sendIncomingResourceProof(payload, adv.Hash); err != nil {
+			return err
+		}
+		return l.handleSplitSegmentComplete(payload, adv, pending)
 	}
 
 	if adv.IsRequest {
+		if err := l.sendIncomingResourceProof(payload, adv.Hash); err != nil {
+			return err
+		}
 		requestID := identity.TruncatedHash(payload)
-		debug.Log(debug.DebugInfo, "Incoming request resource complete", "request_id", fmt.Sprintf("%x", requestID), "payload_len", len(payload))
+		debug.Log(debug.DebugInfo, "Incoming request resource complete", "request_id", debug.Hex(requestID), "payload_len", len(payload))
 		return l.handleRequest(payload, requestID)
 	}
 
-	l.incomingMu.Lock()
-	pending := l.incomingResourceRequest
-	l.incomingResourceRequest = nil
-	l.incomingMu.Unlock()
-
 	if pending != nil {
+		if err := l.sendIncomingResourceProof(payload, adv.Hash); err != nil {
+			return err
+		}
 		responsePayload, metadata := splitResourceMetadata(payload, adv)
 		l.completeRequestWithResourcePayload(pending, responsePayload, metadata)
 		return nil
@@ -1080,15 +1358,22 @@ func (l *Link) deliverIncomingResource(inner []byte, adv *resource.ResourceAdver
 
 	filePayload, metadata := splitResourceMetadata(payload, adv)
 	if l.resourceConcludedCallback != nil {
-		if metadata != nil {
+		if metadata != nil || adv.AppFlag {
 			l.resourceConcludedCallback(IncomingResource{
 				Data:     filePayload,
 				Metadata: metadata,
 				Hash:     append([]byte(nil), adv.Hash...),
+				AppFlag:  adv.AppFlag,
 			})
 		} else {
 			l.resourceConcludedCallback(filePayload)
 		}
+	}
+	// Proof is best-effort after the app callback so a transport send failure
+	// cannot swallow resource.concluded for an already-assembled payload.
+	if err := l.sendIncomingResourceProof(payload, adv.Hash); err != nil {
+		debug.Log(debug.DebugWarning, "Incoming resource proof send failed after conclude",
+			"link_id", debug.Hex(l.linkID), "error", err)
 	}
 	return nil
 }
@@ -1110,8 +1395,8 @@ func splitResourceMetadata(payload []byte, adv *resource.ResourceAdvertisement) 
 	// Resource assembly. A failed msgpack unpack must not leave the 3-byte
 	// size prefix and packed meta attached to the file body.
 	body := payload[3+metaSize:]
-	var meta map[string]any
-	if err := msgpack.Unmarshal(payload[3:3+metaSize], &meta); err != nil {
+	meta, err := unpackResourceMetadata(payload[3 : 3+metaSize])
+	if err != nil {
 		debug.Log(debug.DebugInfo, "Failed to unpack incoming resource metadata", "error", err)
 		return body, nil
 	}
@@ -1136,24 +1421,31 @@ func (l *Link) completeRequestWithResourcePayload(req *RequestReceipt, payload [
 	}
 
 	req.mutex.Lock()
+	if req.status != StatusPending && req.status != StatusReceiving {
+		// Receipt already concluded (timeout or a plain response won the
+		// race). Python response_received skips FAILED receipts the same
+		// way. Never resurrect or double-fire callbacks.
+		req.mutex.Unlock()
+		return
+	}
 	req.status = StatusActive
 	req.response = respBytes
 	req.responseValue = responseValue
 	req.metadata = metadata
 	req.receivedAt = time.Now()
+	req.bytesReceived = int64(len(respBytes))
+	req.totalBytes = int64(len(respBytes))
+	pcb := req.progressCb
+	cb := req.responseCb
 	req.mutex.Unlock()
+	req.signalDone()
 
-	l.requestMutex.Lock()
-	for i, pending := range l.pendingRequests {
-		if pending == req {
-			l.pendingRequests = append(l.pendingRequests[:i], l.pendingRequests[i+1:]...)
-			break
-		}
+	l.removePendingRequest(req)
+	if pcb != nil {
+		go pcb(req)
 	}
-	l.requestMutex.Unlock()
-
-	if req.responseCb != nil {
-		go req.responseCb(req)
+	if cb != nil {
+		go cb(req)
 	}
 }
 
@@ -1178,18 +1470,26 @@ func (l *Link) assembleIncomingPayload(inner []byte, adv *resource.ResourceAdver
 		if adv.DataSize <= 0 {
 			return nil, errors.New("incoming compressed resource has invalid data_size")
 		}
-		if adv.DataSize > int64(resource.AutoCompressMaxSize) {
+		// Upstream never compresses a resource whose total exceeds
+		// AutoCompressMaxSize, so a non-split advertisement claiming more
+		// is invalid. For split resources DataSize is the whole-resource
+		// total and each segment still decompresses to at most
+		// AutoCompressMaxSize, matching upstream's per-Resource max_length.
+		if !adv.Split && adv.DataSize > int64(resource.AutoCompressMaxSize) {
 			return nil, errors.New("incoming compressed resource exceeds AutoCompressMaxSize")
 		}
-
+		bound := min(adv.DataSize, int64(resource.AutoCompressMaxSize))
 		r := bzip2.NewReader(bytes.NewReader(data))
-		limited := io.LimitReader(r, adv.DataSize+1)
+		limited := io.LimitReader(r, bound+1)
 		decompressed, err := io.ReadAll(limited)
 		if err != nil {
 			return nil, err
 		}
 		if int64(len(decompressed)) > adv.DataSize {
 			return nil, errors.New("incoming compressed resource exceeds advertised data_size")
+		}
+		if len(decompressed) > resource.AutoCompressMaxSize {
+			return nil, errors.New("incoming compressed resource exceeds decompression bound")
 		}
 		data = decompressed
 	}

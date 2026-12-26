@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interfaces
@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestNewFromConfigUnsupported(t *testing.T) {
@@ -24,7 +24,7 @@ func TestNewFromConfigNil(t *testing.T) {
 	}
 }
 
-func TestNewFromConfigModem73AndSDR(t *testing.T) {
+func TestNewFromConfigModem73(t *testing.T) {
 	m73, err := NewFromConfig("m", &common.InterfaceConfig{
 		Type:        "Modem73Interface",
 		Enabled:     false,
@@ -39,17 +39,5 @@ func TestNewFromConfigModem73AndSDR(t *testing.T) {
 	}
 	if m73.GetType() != common.IFTypeModem73 {
 		t.Fatalf("type=%v", m73.GetType())
-	}
-	sdrIface, err := NewFromConfig("s", &common.InterfaceConfig{
-		Type:    "SDRInterface",
-		Enabled: false,
-		Device:  "mock",
-		Modem:   "burst",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sdrIface.GetType() != common.IFTypeSDR {
-		t.Fatalf("type=%v", sdrIface.GetType())
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rns
@@ -42,6 +42,10 @@ node_pause :: proc(node: Node) -> Error {
 
 node_resume :: proc(node: Node) -> Error {
 	return Error(rns_node_resume(u64(node)))
+}
+
+node_reload_config :: proc(node: Node) -> Error {
+	return Error(rns_node_reload_config(u64(node)))
 }
 
 node_refresh_paths :: proc(node: Node, dest_hashes: [][HASH_LEN]u8 = nil) -> Error {

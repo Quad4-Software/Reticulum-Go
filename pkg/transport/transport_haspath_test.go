@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func newHasPathTransport(t testing.TB) (*Transport, *mockInterface) {
@@ -34,10 +34,10 @@ func backdatePath(t *Transport, destHash []byte, age time.Duration) {
 	if !ok {
 		return
 	}
-	clone := *old
+	clone := old.Clone()
 	clone.LastUpdated = time.Now().Add(-age)
 	clone.Expires = clone.LastUpdated.Add(time.Duration(PathfinderE) * time.Second)
-	t.paths[pathMapKey(destHash)] = &clone
+	t.paths[pathMapKey(destHash)] = clone
 }
 
 func randomHash(t testing.TB, n int) []byte {

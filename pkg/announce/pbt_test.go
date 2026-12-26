@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package announce
@@ -7,9 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"quad4/pbt/pkg/pbt"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/libraries/pbt/pkg/pbt"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 func TestPBTCreateThenHandleAnnounce(t *testing.T) {
@@ -32,7 +31,7 @@ func TestPBTCreateThenHandleAnnounce(t *testing.T) {
 			if err != nil {
 				return false
 			}
-			ann, err := New(id, DestinationHash(id, "pbtapp"), "pbtapp", data, false, &common.ReticulumConfig{})
+			ann, err := New(id, DestinationHash(id, "pbtapp"), "pbtapp", data, false, unenforcedAnnounceConfig())
 			if err != nil {
 				return false
 			}
@@ -42,7 +41,6 @@ func TestPBTCreateThenHandleAnnounce(t *testing.T) {
 			}
 			return ann.HandleAnnounce(pkt) == nil
 		},
-		pbt.WithShrinker(pbt.SliceShrinker[byte]()),
 	)
 	pbt.Check(t, prop, pbt.WithRuns(40), pbt.WithSeed(31))
 }
@@ -57,7 +55,7 @@ func TestPBTTruncatedAnnounceAlwaysErrors(t *testing.T) {
 			if err != nil {
 				return false
 			}
-			ann, err := New(id, make([]byte, 16), "pbttrunc", nil, false, &common.ReticulumConfig{})
+			ann, err := New(id, make([]byte, 16), "pbttrunc", nil, false, unenforcedAnnounceConfig())
 			if err != nil {
 				return false
 			}
@@ -82,7 +80,7 @@ func TestPBTHopOverflowAlwaysErrors(t *testing.T) {
 			if err != nil {
 				return false
 			}
-			ann, err := New(id, make([]byte, 16), "pbthops", nil, false, &common.ReticulumConfig{})
+			ann, err := New(id, make([]byte, 16), "pbthops", nil, false, unenforcedAnnounceConfig())
 			if err != nil {
 				return false
 			}

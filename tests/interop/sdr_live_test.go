@@ -1,11 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live SDR interface tests. Set RUN_LIVE_SDR=1.
 // Lab and testing only. Prefer mock. Live TX is not authorized by these tests.
 // Mock path always runs. Hardware paths skip when devices are absent.
 
-//go:build !js
+//go:build !js && !rns_slim
 
 package interop
 
@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/sdr"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/sdr"
 )
 
 func TestLiveSDRMockExchange(t *testing.T) {

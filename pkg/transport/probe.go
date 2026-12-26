@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -6,10 +6,10 @@ package transport
 import (
 	"fmt"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // InitializeProbeDestination registers rnstransport.probe when respond_to_probes
@@ -40,8 +40,8 @@ func (t *Transport) InitializeProbeDestination() error {
 	t.mutex.Unlock()
 	t.appendMgmtDestination(dest)
 
-	debug.Log(debug.DebugCritical, "Transport will respond to probe requests",
-		"destination", fmt.Sprintf("%x", dest.GetHash()))
+	debug.Log(debug.DebugInfo, "Transport will respond to probe requests",
+		"destination", debug.Hex(dest.GetHash()))
 	return nil
 }
 
@@ -110,6 +110,10 @@ func (t *Transport) sendPacketProof(pkt *packet.Packet, id interface {
 	}
 
 	if iface != nil {
+		if !t.AllowLocalIFACEgress(iface) {
+			t.noteIFACRelayDrop(nil, iface)
+			return ErrIFACOnlyClear
+		}
 		return sendOnInterface(iface, raw, "")
 	}
 	return t.SendPacket(proofPkt)

@@ -1,5 +1,5 @@
-ARG GO_VERSION=1.26.6
-FROM golang:${GO_VERSION}-alpine AS builder
+# golang:1.27.5-alpine pinned by digest; update tag comment and digest together
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 ENV CGO_ENABLED=0
 ENV GOOS=linux
@@ -17,12 +17,13 @@ COPY internal/ internal/
 COPY pkg/ pkg/
 
 RUN go build \
-    -ldflags='-w -s -extldflags "-static"' \
+    -trimpath -buildvcs=false \
+    -ldflags='-w -s -buildid= -extldflags "-static"' \
     -a -installsuffix cgo \
     -o reticulum-go \
     ./cmd/reticulum-go
 
-FROM busybox:1.37.0@sha256:870e815c3a50dd0f6b40efddb319c72c32c3ee340b5a3e8945904232ccd12f44
+FROM busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
 
 RUN adduser -D -s /bin/sh app
 

@@ -1,14 +1,14 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-Reticulum
 # Copyright (c) 2024-2026 Quad4.io
 #
 # Install a pinned Odin release for CI. Usage:
 #   sh scripts/ci/setup-odin.sh [tag] [install_dir]
-# Example tag: dev-2026-06
+# Example tag: dev-2026-12
 
 set -eu
 
-TAG="${1:-${CI_ODIN_VERSION:-dev-2026-06}}"
+TAG="${1:-${CI_ODIN_VERSION:-dev-2026-12}}"
 INSTALL_DIR="${2:-${ODIN_INSTALL_DIR:-$HOME/.local/odin}}"
 ARCH="$(uname -m)"
 
@@ -67,4 +67,9 @@ if [ -n "${GITHUB_PATH:-}" ]; then
 fi
 
 export PATH="$BIN_DIR:$INSTALL_DIR:$PATH"
-odin version
+GOT="$(odin version 2>&1 | head -n1)"
+echo "$GOT"
+case "$GOT" in
+	*"$TAG"*) ;;
+	*) echo "error: resolved Odin does not match pinned ${TAG} (got: $GOT)" >&2; exit 1 ;;
+esac

@@ -1,28 +1,33 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package node
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/buffer"
-	"quad4/reticulum-go/pkg/channel"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/discovery"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/sandbox"
-	"quad4/reticulum-go/pkg/sharedinstance"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/buffer"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/channel"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/discovery"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/hostcap"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/sandbox"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/sharedinstance"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // PauseMode controls how OnNetworkLost affects interfaces.
@@ -48,6 +53,7 @@ type Node struct {
 	channels       map[string]*channel.Channel
 	buffers        map[string]*buffer.Buffer
 	reloadMu       sync.Mutex
+	wiringMu       sync.Mutex
 
 	lastNetworkDown time.Time
 	networkPaused   bool
@@ -57,6 +63,29 @@ type Node struct {
 	linkMgr         *linkManager
 	discovery       *discovery.InterfaceDiscovery
 	announcer       *discovery.InterfaceAnnouncer
+
+	bhUpdaterMu      sync.Mutex
+	bhUpdaterRunning bool
+	bhUpdaterLast    map[[16]byte]time.Time
+	bhUpdaterStop    chan struct{}
+
+	acMu             sync.Mutex
+	acSpawnMu        sync.Mutex
+	acEntries        []*autoconnectEntry
+	acMonitorRunning bool
+	acMonitorStop    chan struct{}
+
+	netmonMu   sync.Mutex
+	netmonStop chan struct{}
+
+	awareDriver interfaces.AwareDriver
+}
+
+// SetAwareDriver installs the host-supplied WiFi Aware session driver before
+// Start. Android builds inject the gomobile bridge here. When unset, an
+// AwareInterface in config fails at Start.
+func (n *Node) SetAwareDriver(d interfaces.AwareDriver) {
+	n.awareDriver = d
 }
 
 // StartInterfaceDiscovery enables rnstransport interface discovery listening
@@ -65,17 +94,24 @@ func (n *Node) StartInterfaceDiscovery() {
 	if n == nil || n.transport == nil || n.config == nil {
 		return
 	}
-	listen := n.config.DiscoverInterfaces || discovery.HasDiscoverableInterfaces(n.config)
+	listen := n.config.DiscoverInterfaces || discovery.HasDiscoverableInterfaces(n.config) ||
+		n.config.AutoconnectDiscoveredInterfaces > 0
 	if !listen {
 		return
 	}
 	if n.discovery == nil {
+		n.transport.WantsDiscoveryDestination()
 		isBH := func(h []byte) bool {
 			tab := n.transport.BlackholeTable()
 			return tab != nil && tab.Has(h)
 		}
-		n.discovery = discovery.NewInterfaceDiscoveryWithBlackhole(n.transport, discovery.DefaultStampValue, nil, isBH)
+		var onDisc func(*discovery.ReceivedAnnounceInfo)
+		if n.config.DiscoverInterfaces || n.config.AutoconnectDiscoveredInterfaces > 0 {
+			onDisc = n.onInterfaceDiscovered
+		}
+		n.discovery = discovery.NewInterfaceDiscoveryWithBlackhole(n.transport, discovery.DefaultStampValue, onDisc, isBH)
 		n.discovery.Start()
+		n.reconnectPersistedAutoconnect()
 	}
 	if n.announcer != nil || !discovery.HasDiscoverableInterfaces(n.config) {
 		return
@@ -106,6 +142,24 @@ func New(cfg *common.ReticulumConfig) (*Node, error) {
 	if _, err := backbone.Init(backbone.ParseBackend(cfg.BackboneIO)); err != nil {
 		return nil, fmt.Errorf("backbone I/O hub: %w", err)
 	}
+	// Upstream 606a1691: a discoverable interface on a non-transport
+	// instance without static_transport_identity announces under the
+	// ephemeral transport identity, so every restart would show it as a
+	// new node. Discovery is disabled for that interface instead of
+	// silently pinning the identity. Upstream applies this during
+	// config parsing, before the enabled and type checks.
+	if !cfg.EnableTransport && !cfg.StaticTransportIdentity {
+		for name, iface := range cfg.Interfaces {
+			if iface == nil || !iface.Discoverable {
+				continue
+			}
+			debug.Log(debug.DebugWarning, "The interface \""+name+"\" was configured discoverable, but this instance has transport disabled")
+			debug.Log(debug.DebugWarning, "and is using an ephemeral transport identity. To make interfaces discoverable for non-transport")
+			debug.Log(debug.DebugWarning, "instances, explicitly enable using static transport identity in the config file,")
+			debug.Log(debug.DebugWarning, "by adding \"static_transport_identity = yes\" to the [reticulum] section.")
+			iface.Discoverable = false
+		}
+	}
 	t := transport.NewTransport(cfg)
 	n := &Node{
 		config:       cfg,
@@ -126,7 +180,7 @@ func New(cfg *common.ReticulumConfig) (*Node, error) {
 			if cfg.PanicOnInterfaceErr {
 				return nil, fmt.Errorf("failed to create interface %s: %w", name, err)
 			}
-			debug.Log(debug.DebugCritical, "Error creating interface", "name", name, "error", err)
+			debug.Log(debug.DebugError, "Error creating interface", "name", name, "error", err)
 			continue
 		}
 		n.interfaces = append(n.interfaces, iface)
@@ -151,6 +205,8 @@ func (n *Node) Interfaces() []interfaces.Interface {
 
 // Start starts transport and network interfaces.
 func (n *Node) Start() error {
+	transportNode := n.config != nil && n.config.EnableTransport
+	hostcap.Start(context.Background(), transportNode)
 	if err := n.transport.Start(); err != nil {
 		return fmt.Errorf("failed to start transport: %w", err)
 	}
@@ -163,6 +219,7 @@ func (n *Node) Start() error {
 	hooks := sharedinstance.Hooks{
 		RegisterInterface: n.transport.RegisterInterface,
 		HandleInterface:   n.handleInterface,
+		ManageInterface:   n.manageInterfaceRPC,
 	}
 	inst, err := sharedinstance.Attach(n.config, n.transport, hooks)
 	if err != nil {
@@ -172,6 +229,7 @@ func (n *Node) Start() error {
 	if err := n.transport.InitializeNetworkIdentity(); err != nil {
 		return fmt.Errorf("network identity: %w", err)
 	}
+	n.loadConfigDirTables()
 	if !inst.OwnsNetworkInterfaces() {
 		debug.Log(debug.DebugInfo, "Using existing local shared Reticulum instance, skipping configured network interfaces")
 		return nil
@@ -182,6 +240,10 @@ func (n *Node) Start() error {
 	if err := n.transport.InitializeRemoteManagement(); err != nil {
 		return fmt.Errorf("remote management: %w", err)
 	}
+	if err := n.transport.InitializeBlackholePublish(); err != nil {
+		return fmt.Errorf("blackhole publish: %w", err)
+	}
+	n.StartBlackholeUpdater()
 	return nil
 }
 
@@ -203,7 +265,7 @@ func (n *Node) startInterfaces() error {
 			if n.config.PanicOnInterfaceErr {
 				return fmt.Errorf("failed to start interface %s: %w", res.iface.GetName(), res.err)
 			}
-			debug.Log(debug.DebugCritical, "Error starting interface", "name", res.iface.GetName(), "error", res.err)
+			debug.Log(debug.DebugError, "Error starting interface", "name", res.iface.GetName(), "error", res.err)
 			continue
 		}
 		started = append(started, res.iface)
@@ -214,7 +276,7 @@ func (n *Node) startInterfaces() error {
 			continue
 		}
 		if err := n.transport.RegisterInterface(iface.GetName(), ni); err != nil {
-			debug.Log(debug.DebugCritical, "Failed to register interface", "name", iface.GetName(), "error", err)
+			debug.Log(debug.DebugError, "Failed to register interface", "name", iface.GetName(), "error", err)
 			continue
 		}
 		n.handleInterface(ni)
@@ -236,6 +298,16 @@ func (n *Node) startInterfaces() error {
 
 // Stop shuts down interfaces and transport.
 func (n *Node) Stop() error {
+	hostcap.Stop()
+	n.netmonMu.Lock()
+	if n.netmonStop != nil {
+		close(n.netmonStop)
+		n.netmonStop = nil
+	}
+	n.netmonMu.Unlock()
+	n.stopBlackholeUpdater()
+	n.stopAutoconnectMonitor()
+	n.drainAutoconnectEntries()
 	n.reloadMu.Lock()
 	defer n.reloadMu.Unlock()
 	if n.announcer != nil {
@@ -250,12 +322,14 @@ func (n *Node) Stop() error {
 		n.sharedInstance.Close()
 		n.sharedInstance = nil
 	}
+	n.wiringMu.Lock()
 	for _, buf := range n.buffers {
 		_ = buf.Close()
 	}
 	for _, ch := range n.channels {
 		_ = ch.Close()
 	}
+	n.wiringMu.Unlock()
 	for _, iface := range n.interfaces {
 		_ = iface.Stop()
 	}
@@ -294,6 +368,72 @@ func defaultGravityFromConfig(cfg *common.ReticulumConfig) int {
 	return 0
 }
 
+// nodeConfigDir returns the directory holding this node's config files.
+func (n *Node) nodeConfigDir() string {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	configDir := filepath.Join(homeDir, ".reticulum-go")
+	if n.config != nil && n.config.ConfigPath != "" {
+		configDir = filepath.Dir(n.config.ConfigPath)
+	}
+	return configDir
+}
+
+// parseBlockedIPs extracts valid IP addresses from a blocked_ips file body:
+// one entry per line, blank lines and # comments skipped.
+func parseBlockedIPs(raw []byte) []string {
+	var out []string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		ip := strings.TrimSpace(line)
+		if ip == "" || strings.HasPrefix(ip, "#") {
+			continue
+		}
+		if net.ParseIP(ip) != nil {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+// loadConfigDirTables reads the config-dir tables RNS 1.6.1 loads at
+// startup: blocked_ips (permanent backbone blocks), known_destination_types
+// and flagged_destination_types (name-hash display names).
+func (n *Node) loadConfigDirTables() {
+	configDir := n.nodeConfigDir()
+	if configDir == "" {
+		return
+	}
+	if raw, err := os.ReadFile(filepath.Join(configDir, "blocked_ips")); err == nil { // #nosec G304 -- path under the node's own config dir
+		ips := parseBlockedIPs(raw)
+		for _, ip := range ips {
+			interfaces.BlockPermanently(ip)
+		}
+		debug.Log(debug.DebugVerbose, "Loaded blocked IPs", "count", len(ips))
+	}
+	for _, table := range []struct {
+		file     string
+		register func([]byte, string)
+	}{
+		{"known_destination_types", n.transport.RegisterKnownDestinationType},
+		{"flagged_destination_types", n.transport.RegisterFlaggedDestinationType},
+	} {
+		raw, err := os.ReadFile(filepath.Join(configDir, table.file)) // #nosec G304 -- path under the node's own config dir
+		if err != nil {
+			continue
+		}
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			name := strings.TrimSpace(line)
+			if name == "" || strings.HasPrefix(name, "#") {
+				continue
+			}
+			h := sha256.Sum256([]byte(name))
+			table.register(h[:10], name)
+		}
+	}
+}
+
 func (n *Node) fromConfigContext() *interfaces.FromConfigContext {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
@@ -315,18 +455,50 @@ func (n *Node) fromConfigContext() *interfaces.FromConfigContext {
 		BackboneHub:           backbone.Get(),
 		SpawnBackbone: func(client *interfaces.BackboneClientInterface) {
 			if err := n.transport.RegisterInterface(client.GetName(), client); err != nil {
-				debug.Log(debug.DebugCritical, "Failed to register spawned backbone client", "error", err)
+				debug.Log(debug.DebugError, "Failed to register spawned backbone client", "error", err)
 				return
 			}
 			n.handleInterface(client)
 		},
 		SpawnLocal: func(client *interfaces.LocalClientInterface) {
-			if err := n.transport.RegisterInterface(client.GetName(), client); err != nil {
-				debug.Log(debug.DebugCritical, "Failed to register spawned local client", "error", err)
+			name := client.GetName()
+			if err := n.transport.RegisterInterface(name, client); err != nil {
+				debug.Log(debug.DebugError, "Failed to register spawned local client", "error", err)
+				_ = client.Stop()
 				return
 			}
 			n.handleInterface(client)
+			client.SetDisconnectHooks(func() {
+				n.transport.UnregisterInterface(name)
+				n.unregisterInterfaceBuffers(name)
+				if clients := client.ParentClients(); clients == nil || clients.Load() == 0 {
+					n.transport.PersistStateForClientDetach()
+				}
+			}, nil)
 		},
+		SpawnTCP: func(client *interfaces.TCPServerClientInterface) {
+			name := client.GetName()
+			if err := n.transport.RegisterInterface(name, client); err != nil {
+				debug.Log(debug.DebugError, "Failed to register spawned TCP client", "error", err)
+				_ = client.Stop()
+				return
+			}
+			n.handleInterface(client)
+			client.SetDisconnectHooks(func() {
+				n.transport.UnregisterInterface(name)
+				n.unregisterInterfaceBuffers(name)
+			})
+		},
+		SpawnAware: func(peer *interfaces.AwarePeerInterface) {
+			name := peer.GetName()
+			if err := n.transport.RegisterInterface(name, peer); err != nil {
+				debug.Log(debug.DebugError, "Failed to register spawned aware peer", "error", err)
+				_ = peer.Stop()
+				return
+			}
+			n.handleInterface(peer)
+		},
+		AwareDriver: n.awareDriver,
 		RegisterPeer: func(name string, peer common.NetworkInterface) error {
 			return n.transport.RegisterInterface(name, peer)
 		},

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 const (
@@ -51,7 +51,7 @@ func NewAutoInterface(name string, config *common.InterfaceConfig) (*AutoInterfa
 	base.MTU = HW_MTU
 	base.Bitrate = BITRATE_GUESS
 	ai := &AutoInterface{
-		BaseInterface: base,
+		BaseInterface:     base,
 		discoveryPort:     DEFAULT_DISCOVERY_PORT,
 		dataPort:          DEFAULT_DATA_PORT,
 		peers:             make(map[string]*Peer),

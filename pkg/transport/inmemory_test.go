@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -11,9 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 func TestInMemoryStorage_NoDiskWrites(t *testing.T) {
@@ -100,6 +99,7 @@ func TestDiskBacked_PathEvictionAndAnnounceCache(t *testing.T) {
 		MaxInMemoryPaths: 3,
 	}
 	tr := NewTransport(cfg)
+	defer func() { _ = tr.Close() }()
 	t.Cleanup(func() { identity.SetKnownDestinationsMaxEntries(0) })
 
 	if tr.packetHashes == nil || tr.packetHashes.max != common.DefaultMaxPacketHashlistClient {
@@ -124,8 +124,8 @@ func TestDiskBacked_PathEvictionAndAnnounceCache(t *testing.T) {
 		nh[0] = byte(i + 10)
 		tr.updatePathUnlocked(h, nh, "udp0", 1, nil, nil, now.Add(time.Duration(i)*time.Second))
 		tr.announcePacketCache[destKey(h)] = &cachedAnnounce{
-			pkt: &packet.Packet{Data: []byte{byte(i)}},
-			at:  now.Add(time.Duration(i) * time.Second),
+			data: []byte{byte(i)},
+			at:   now.Add(time.Duration(i) * time.Second),
 		}
 	}
 	if len(tr.paths) != 3 {
@@ -180,7 +180,7 @@ func TestPacketHashlistRotateNoGrowth(t *testing.T) {
 	var m2 runtime.MemStats
 	runtime.ReadMemStats(&m2)
 	if m2.HeapAlloc > m1.HeapAlloc+(2<<20) {
-		t.Errorf("hashlist heap grew %d -> %d", m1.HeapAlloc, m2.HeapAlloc)
+		t.Errorf("hashlist heap grew %d: %d", m1.HeapAlloc, m2.HeapAlloc)
 	}
 	if hl.Len() > 1024+512 {
 		t.Fatalf("len=%d exceeds rotate bound", hl.Len())

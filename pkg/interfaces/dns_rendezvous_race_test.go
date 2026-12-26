@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !js
@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestDNSRendezvousRaceStopSend(t *testing.T) {
@@ -21,7 +21,7 @@ func TestDNSRendezvousRaceStopSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer peer.Close()
+	defer func() { _ = peer.Close() }()
 	peerPort := peer.LocalAddr().(*net.UDPAddr).Port
 	go func() {
 		buf := make([]byte, 2048)

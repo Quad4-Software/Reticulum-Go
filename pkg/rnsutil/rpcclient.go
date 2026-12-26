@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package rnsutil
@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/reticulumconfig"
-	"quad4/reticulum-go/pkg/sharedinstance"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/reticulumconfig"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/sharedinstance"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // RPCClient is a one-shot shared-instance RPC client over
@@ -117,7 +117,7 @@ func (c *RPCClient) Call(call map[string]any, dest any) error {
 	if err != nil {
 		return fmt.Errorf("dial shared instance rpc: %w", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(c.timeout))
 
 	if err := sharedinstance.AuthenticateClient(conn, c.authkey); err != nil {
@@ -148,11 +148,10 @@ func (c *RPCClient) GetInterfaceStats() (transport.InterfaceStatsResponse, error
 }
 
 // GetPathTable fetches the path table. maxHops may be nil for no filter.
+// The key is always sent because Python's rpc_loop reads call["max_hops"]
+// unguarded and drops the call when it is absent.
 func (c *RPCClient) GetPathTable(maxHops *int) ([]transport.PathTableEntry, error) {
-	call := map[string]any{"get": "path_table"}
-	if maxHops != nil {
-		call["max_hops"] = *maxHops
-	}
+	call := map[string]any{"get": "path_table", "max_hops": maxHops}
 	var out []transport.PathTableEntry
 	err := c.Call(call, &out)
 	return out, err
@@ -165,11 +164,40 @@ func (c *RPCClient) GetRateTable() ([]transport.RateTableEntry, error) {
 	return out, err
 }
 
-// GetLinkCount returns the active link count.
+// GetMemoryStats fetches Go runtime memory stats and per-table counts.
+// Only Go shared instances serve this key. A nil map is returned when the
+// remote does not know it.
+func (c *RPCClient) GetMemoryStats() (map[string]any, error) {
+	var out map[string]any
+	err := c.Call(map[string]any{"get": "memory_stats"}, &out)
+	return out, err
+}
+
+// GetLinkCount returns the link-table entry count.
 func (c *RPCClient) GetLinkCount() (int, error) {
 	var out int
 	err := c.Call(map[string]any{"get": "link_count"}, &out)
 	return out, err
+}
+
+// GetActiveLinkCount returns validated link-table entries.
+func (c *RPCClient) GetActiveLinkCount() (int, error) {
+	var out int
+	err := c.Call(map[string]any{"get": "active_link_count"}, &out)
+	return out, err
+}
+
+// GetProfilingResults fetches live RNS.Profiler-compatible results from a
+// shared instance (Go reticulum-go or Python rnsd).
+func (c *RPCClient) GetProfilingResults() (string, error) {
+	var out any
+	if err := c.Call(map[string]any{"get": "profiling_results"}, &out); err != nil {
+		return "", err
+	}
+	if out == nil {
+		return "", nil
+	}
+	return formatProfilingResults(out), nil
 }
 
 // GetNextHop returns the next-hop transport hash for destinationHash.
@@ -202,6 +230,22 @@ func (c *RPCClient) GetFirstHopTimeout(destinationHash []byte) (float64, error) 
 	return out, err
 }
 
+// GetLowestInterfaceBitrate returns the slowest online interface bitrate,
+// 0 when unknown.
+func (c *RPCClient) GetLowestInterfaceBitrate() (int64, error) {
+	var out int64
+	err := c.Call(map[string]any{"get": "lowest_interface_bitrate"}, &out)
+	return out, err
+}
+
+// GetMediumPathTimeout returns the medium path request timeout in seconds,
+// 0 when unknown.
+func (c *RPCClient) GetMediumPathTimeout() (float64, error) {
+	var out float64
+	err := c.Call(map[string]any{"get": "medium_path_timeout"}, &out)
+	return out, err
+}
+
 // DropPath removes a cached path. Returns whether the path existed.
 func (c *RPCClient) DropPath(destinationHash []byte) (bool, error) {
 	var out bool
@@ -222,7 +266,19 @@ func (c *RPCClient) DropAllVia(transportHash []byte) (int, error) {
 	return out, err
 }
 
-// DropAnnounceQueues clears held announce queues. Returns cleared count.
+// ManageInterface runs an interface management action against a shared
+// instance (RNS 1.5.5 "manage" RPC path). action is one of
+// "attach_interface", "detach_interface", "reload_interface". The result is
+// the Python tri-state: true on success, false when refused/disabled, or nil
+// when no such interface or config entry exists.
+func (c *RPCClient) ManageInterface(action, name string) (any, error) {
+	var out any
+	err := c.Call(map[string]any{"manage": action, "name": name}, &out)
+	return out, err
+}
+
+// DropAnnounceQueues clears per-interface outgoing announce queues.
+// Returns the number of queued announces dropped.
 func (c *RPCClient) DropAnnounceQueues() (int, error) {
 	var out int
 	err := c.Call(map[string]any{"drop": "announce_queues"}, &out)

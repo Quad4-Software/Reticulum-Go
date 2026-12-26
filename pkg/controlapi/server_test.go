@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package controlapi
@@ -20,10 +20,23 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
+
+func TestIsLoopbackHost(t *testing.T) {
+	for _, host := range []string{"localhost", "LOCALHOST", "127.0.0.1", "::1", "[::1]"} {
+		if !isLoopbackHost(host) {
+			t.Errorf("%q should be loopback", host)
+		}
+	}
+	for _, host := range []string{"", "0.0.0.0", "::", "192.0.2.1", "example.com"} {
+		if isLoopbackHost(host) {
+			t.Errorf("%q should not be loopback", host)
+		}
+	}
+}
 
 // newTestServer builds a Server bound to a real, otherwise-idle Transport.
 // No network interfaces are registered, so nothing on these tests ever
@@ -70,11 +83,15 @@ func doJSON(t testing.TB, method, url, authKeyHex string, body any) (*http.Respo
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("do request: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -207,8 +224,9 @@ func TestPathRequestValidation(t *testing.T) {
 // testWSClient is a minimal RFC 6455 client used only to exercise the
 // server's real websocket handshake and framing from outside the package.
 type testWSClient struct {
-	conn   net.Conn
-	reader *bufio.Reader
+	conn    net.Conn
+	reader  *bufio.Reader
+	pending []map[string]any
 }
 
 func dialControlAPIWS(t testing.TB, httpURL, path, authKeyHex string) *testWSClient {
@@ -316,7 +334,7 @@ func TestWebSocketAnnounceSubscription(t *testing.T) {
 	sessionID, _ := session["session_id"].(string)
 
 	ws := dialControlAPIWS(t, ts.URL, fmt.Sprintf("/v1/sessions/%s/events", sessionID), authKey)
-	defer ws.conn.Close()
+	defer func() { _ = ws.conn.Close() }()
 
 	ws.sendText(t, []byte(`{"type":"subscribe_announces"}`))
 

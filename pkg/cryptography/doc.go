@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Package cryptography is the single integration point for cryptographic
@@ -22,5 +22,5 @@
 // Hardware signing (HSM, PKCS#11, cloud KMS) can integrate via [Ed25519Signer]:
 // use [NewSoftwareEd25519Signer] for in-memory seeds, or [NewEd25519SignerFromCryptoSigner]
 // to wrap a standard [crypto.Signer] that performs Ed25519. Identity wiring is
-// in package identity ([quad4/reticulum-go/pkg/identity.NewIdentityWithSigner]).
+// in package identity ([git.quad4.io/reticulum/Reticulum-Go/pkg/identity.NewIdentityWithSigner]).
 package cryptography

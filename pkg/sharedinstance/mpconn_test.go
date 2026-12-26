@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package sharedinstance
@@ -11,8 +11,8 @@ import (
 func TestMPConnAuthRoundTrip(t *testing.T) {
 	authkey := []byte("test-auth-key-for-shared-instance")
 	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
+	defer func() { _ = serverConn.Close() }()
+	defer func() { _ = clientConn.Close() }()
 
 	errCh := make(chan error, 2)
 	go func() {
@@ -52,8 +52,8 @@ func TestMPConnAuthRoundTrip(t *testing.T) {
 
 func TestMPConnAuthRejectsWrongKey(t *testing.T) {
 	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
+	defer func() { _ = serverConn.Close() }()
+	defer func() { _ = clientConn.Close() }()
 	go func() { _ = AuthenticateServer(serverConn, []byte("server-key")) }()
 	err := AuthenticateClient(clientConn, []byte("client-key"))
 	if err == nil {
@@ -67,23 +67,24 @@ func TestMPConnAuthRejectsWrongKey(t *testing.T) {
 func TestMPConnAuthRejectsSingleRoundServer(t *testing.T) {
 	authkey := []byte("shared-instance-authkey")
 	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
+	defer func() { _ = serverConn.Close() }()
+	defer func() { _ = clientConn.Close() }()
 
-	errCh := make(chan error, 2)
+	serverErrCh := make(chan error, 1)
+	clientErrCh := make(chan error, 1)
 	go func() {
 		err := deliverChallenge(serverConn, authkey)
 		_ = serverConn.Close()
-		errCh <- err
+		serverErrCh <- err
 	}()
 	go func() {
-		errCh <- AuthenticateClient(clientConn, authkey)
+		clientErrCh <- AuthenticateClient(clientConn, authkey)
 	}()
 
-	if err := <-errCh; err != nil {
-		t.Fatalf("handshake: %v", err)
+	if err := <-serverErrCh; err != nil {
+		t.Fatalf("deliverChallenge: %v", err)
 	}
-	if err := <-errCh; err == nil {
+	if err := <-clientErrCh; err == nil {
 		t.Fatal("expected client to reject single-round server auth")
 	}
 }

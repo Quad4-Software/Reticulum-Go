@@ -25,7 +25,7 @@ application traffic. The Control API is a local front end, not the mesh.
 Reference bindings already in tree
 ----------------------------------
 
-  bindings/odin   librns wrappers (foreign import)  ABI 1.5 reference
+  bindings/odin   librns wrappers (foreign import)  ABI 1.6 reference
   bindings/zig    librns wrappers (@extern)
   bindings/cpp    librns wrappers (C++ RAII)
   bindings/dart   librns FFI plus Control API client
@@ -82,6 +82,7 @@ Version and errors
 Node
   rns_node_create (empty config path means in-memory defaults, share_instance off)
   rns_node_start / rns_node_stop / rns_node_destroy
+  rns_node_reload_config (hot-reload interfaces from create-time config path)
   rns_node_set_identity
   rns_node_pause / rns_node_resume
   rns_node_refresh_paths
@@ -146,9 +147,9 @@ Typical librns flow
   destination_create(..., accepts_links=true)
   destination_register_request_handler(dest, "/ping")
   destination_announce
-  peer: poll -> ANNOUNCE
+  peer: poll returns ANNOUNCE
   peer: link_open(dest_hash)
-  poll -> LINK_ESTABLISHED
+  poll returns LINK_ESTABLISHED
   link_send / LINK_DATA
   link_request / REQUEST_RESPONSE
   link_close / LINK_CLOSED
@@ -178,14 +179,14 @@ HTTP
   POST /v1/lifecycle/pause
   POST /v1/lifecycle/refresh-paths
 
-WebSocket server -> client event types
+WebSocket server-to-client event types
   announce
   link.established / link.failed / link.data / link.closed / link.remote_identified
   request.incoming / request.response / request.failed
   resource.started / resource.concluded
   command.error
 
-WebSocket client -> server command types
+WebSocket client-to-server command types
   subscribe_announces
   link.open / link.send / link.close / link.request / link.send_resource / link.identify
   request.respond

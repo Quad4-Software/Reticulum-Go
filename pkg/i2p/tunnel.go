@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package i2p
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -12,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 const defaultSetupTimeout = 120 * time.Second
@@ -72,22 +73,22 @@ func (t *ClientTunnel) Run(ctx context.Context) error {
 		return t.client.NamingLookup(setupCtx, name)
 	})
 	if err != nil {
-		t.setStatus(true, true, err)
+		t.setStatus(true, err)
 		return err
 	}
 	sess, err := t.client.OpenSession(setupCtx, GenerateSessionID(), transientDest)
 	if err != nil {
-		t.setStatus(true, true, err)
+		t.setStatus(true, err)
 		return err
 	}
 	t.session = sess
 	ln, err := net.Listen("tcp", t.localAddr)
 	if err != nil {
-		t.setStatus(true, true, err)
+		t.setStatus(true, err)
 		return err
 	}
 	t.listener = ln
-	t.setStatus(true, false, nil)
+	t.setStatus(false, nil)
 	debug.Log(debug.DebugInfo, "I2P client tunnel listening", "addr", t.localAddr, "dest", t.remoteDest)
 
 	t.wg.Add(1)
@@ -106,19 +107,22 @@ func (t *ClientTunnel) acceptLoop(ctx context.Context, destB64 string) {
 		}
 		conn, err := t.listener.Accept()
 		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
-			default:
-				continue
+			case <-time.After(100 * time.Millisecond):
 			}
+			continue
 		}
 		go t.handleClient(ctx, conn, destB64)
 	}
 }
 
 func (t *ClientTunnel) handleClient(ctx context.Context, local net.Conn, destB64 string) {
-	defer local.Close()
+	defer func() { _ = local.Close() }()
 	streamCtx, cancel := context.WithTimeout(ctx, defaultSetupTimeout)
 	defer cancel()
 	remote, err := t.client.StreamConnect(streamCtx, t.session.ID, destB64)
@@ -126,7 +130,7 @@ func (t *ClientTunnel) handleClient(ctx context.Context, local net.Conn, destB64
 		debug.Log(debug.DebugError, "I2P stream connect failed", "error", err)
 		return
 	}
-	defer remote.Close()
+	defer func() { _ = remote.Close() }()
 	go ioCopyAndClose(remote, local)
 	ioCopyAndClose(local, remote)
 }
@@ -145,8 +149,8 @@ func (t *ClientTunnel) Stop() {
 	t.wg.Wait()
 }
 
-func (t *ClientTunnel) setStatus(ran, failed bool, err error) {
-	t.status.Store(TunnelStatus{SetupRan: ran, SetupFailed: failed, Err: err})
+func (t *ClientTunnel) setStatus(failed bool, err error) {
+	t.status.Store(TunnelStatus{SetupRan: true, SetupFailed: failed, Err: err})
 }
 
 // ServerTunnel accepts inbound I2P connections and forwards to a local service.
@@ -189,8 +193,8 @@ func (t *ServerTunnel) Stop() {
 	t.wg.Wait()
 }
 
-func (t *ServerTunnel) setStatus(ran, failed bool, err error) {
-	t.status.Store(TunnelStatus{SetupRan: ran, SetupFailed: failed, Err: err})
+func (t *ServerTunnel) setStatus(failed bool, err error) {
+	t.status.Store(TunnelStatus{SetupRan: true, SetupFailed: failed, Err: err})
 }
 
 func ioCopyAndClose(dst, src net.Conn) {
@@ -222,15 +226,15 @@ func (t *ServerTunnel) Run(ctx context.Context) error {
 	}
 	sess, err := t.client.OpenSession(setupCtx, GenerateSessionID(), dest)
 	if err != nil {
-		t.setStatus(true, true, err)
+		t.setStatus(true, err)
 		return err
 	}
 	t.session = sess
 	if t.destination == nil {
-		t.setStatus(true, true, ErrTunnelSetup)
+		t.setStatus(true, ErrTunnelSetup)
 		return ErrTunnelSetup
 	}
-	t.setStatus(true, false, nil)
+	t.setStatus(false, nil)
 	debug.Log(debug.DebugInfo, "I2P server tunnel ready", "b32", t.destination.Base32())
 
 	t.wg.Add(1)
@@ -260,7 +264,7 @@ func (t *ServerTunnel) acceptLoop(ctx context.Context) {
 }
 
 func (t *ServerTunnel) handleIncoming(ctx context.Context, incoming net.Conn) {
-	defer incoming.Close()
+	defer func() { _ = incoming.Close() }()
 	br := make([]byte, 4096)
 	n, err := incoming.Read(br)
 	if err != nil {
@@ -289,7 +293,7 @@ func (t *ServerTunnel) handleIncoming(ctx context.Context, incoming net.Conn) {
 	if err != nil {
 		return
 	}
-	defer local.Close()
+	defer func() { _ = local.Close() }()
 	if len(rest) > 0 {
 		_, _ = local.Write(rest)
 	}

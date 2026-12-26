@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install go-legacy-win7 from GitHub releases with SHA256 pin.
 # Usage: setup-go-legacy-win7.sh <version>
-#   version: e.g. 1.26.6-1 (no "v" or "go-legacy-win7-" prefix)
+#   version: e.g. 1.27.5-1 (no "v" or "go-legacy-win7-" prefix)
 set -eu
 
 . "$(dirname "$0")/priv.sh"
@@ -21,8 +21,8 @@ TARBALL="go-legacy-win7-${VER}.linux_${ARCH}.tar.gz"
 URL="${BASE}/${TARBALL}"
 
 case "$ARCH" in
-    amd64) EXPECTED_SHA256="a197a93c1ec009f600155d20f4c8cc388560cbc55748f99c1c0dd5b29ef52c05" ;;
-    arm64) EXPECTED_SHA256="c0d7f875d1583d99c0d3ae8da3c8ff4cc3766faabca18e5ba42939a38f9539d4" ;;
+    amd64) EXPECTED_SHA256="7cecb13530157e53ebce99b911651f308affce166160b8d4013213ef78f9c3bf" ;;
+    arm64) EXPECTED_SHA256="cc46df5cb27f73a4f96e6c4c7fe6f5de587ef7b5176a3dc104d0ca8fecbed9b2" ;;
 esac
 
 curl -fsSL "$URL" -o /tmp/go-legacy-win7.tar.gz
@@ -41,9 +41,6 @@ export GOROOT="$INSTALL_ROOT"
 export PATH="${INSTALL_ROOT}/bin:$PATH"
 if [ -n "${GITHUB_PATH:-}" ]; then
     echo "${INSTALL_ROOT}/bin" >> "$GITHUB_PATH"
-fi
-if [ -n "${GITEA_PATH:-}" ]; then
-    echo "${INSTALL_ROOT}/bin" >> "$GITEA_PATH"
 fi
 
 go version

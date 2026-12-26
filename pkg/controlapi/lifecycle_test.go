@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package controlapi
@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 type mockLifecycle struct {
@@ -87,7 +87,10 @@ func TestListenServeStatusPathsClose(t *testing.T) {
 	auth := hex.EncodeToString(key)
 	base := "http://" + net.JoinHostPort(cfg.ControlAPIHost, strconv.Itoa(cfg.ControlAPIPort))
 
-	client := &http.Client{Timeout: 500 * time.Millisecond}
+	client := &http.Client{
+		Timeout:   500 * time.Millisecond,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	var ready bool
 	for time.Now().Before(deadline) {
@@ -185,7 +188,7 @@ func TestListenPortConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
-	defer holder.Close()
+	defer func() { _ = holder.Close() }()
 	port := holder.Addr().(*net.TCPAddr).Port
 
 	key := make([]byte, 32)
@@ -301,25 +304,44 @@ func TestLifecycleNotConfigured(t *testing.T) {
 }
 
 func TestLoadOrCreateIdentity(t *testing.T) {
-	id, err := loadOrCreateIdentity("")
+	s := &Server{identityDir: filepath.Join(t.TempDir(), "identities")}
+
+	id, err := s.loadOrCreateIdentity("")
 	if err != nil || id == nil {
 		t.Fatalf("ephemeral: %v", err)
 	}
 
-	path := filepath.Join(t.TempDir(), "id")
-	created, err := loadOrCreateIdentity(path)
+	path := filepath.Join(s.identityDir, "id")
+	created, err := s.loadOrCreateIdentity(path)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("identity file missing: %v", err)
 	}
-	loaded, err := loadOrCreateIdentity(path)
+	loaded, err := s.loadOrCreateIdentity(path)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
 	if created.GetHexHash() != loaded.GetHexHash() {
 		t.Fatalf("hash mismatch create=%s load=%s", created.GetHexHash(), loaded.GetHexHash())
+	}
+}
+
+func TestLoadOrCreateIdentityRejectsOutsidePath(t *testing.T) {
+	s := &Server{identityDir: filepath.Join(t.TempDir(), "identities")}
+
+	outside := filepath.Join(t.TempDir(), "id")
+	if _, err := s.loadOrCreateIdentity(outside); !errors.Is(err, errIdentityPathOutside) {
+		t.Fatalf("outside path: got %v, want errIdentityPathOutside", err)
+	}
+	if _, err := s.loadOrCreateIdentity(filepath.Join(s.identityDir, "..", "id")); !errors.Is(err, errIdentityPathOutside) {
+		t.Fatalf("dotdot path: got %v, want errIdentityPathOutside", err)
+	}
+
+	noDir := &Server{}
+	if _, err := noDir.loadOrCreateIdentity(outside); !errors.Is(err, errIdentityPathOutside) {
+		t.Fatalf("no identityDir: got %v, want errIdentityPathOutside", err)
 	}
 }
 
@@ -377,7 +399,9 @@ func TestListenUnixSocket(t *testing.T) {
 	go func() { errCh <- srv.Serve() }()
 	t.Cleanup(func() {
 		_ = srv.Close()
-		<-errCh
+		if err := <-errCh; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
 	})
 
 	auth := hex.EncodeToString(key)

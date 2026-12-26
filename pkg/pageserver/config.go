@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package pageserver
@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 // ClampDisplayName trims name, applies fallback when empty, and truncates to
@@ -19,7 +19,7 @@ func ClampDisplayName(name, fallback string) string {
 		name = fallback
 	}
 	if len(name) > MaxNodeNameBytes {
-		debug.Log(debug.DebugCritical,
+		debug.Log(debug.DebugWarning,
 			"node name exceeds max length, truncating",
 			"max_bytes", MaxNodeNameBytes,
 			"got_bytes", len(name),

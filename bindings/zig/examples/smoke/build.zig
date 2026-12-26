@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 const std = @import("std");
@@ -13,7 +13,11 @@ pub fn build(b: *std.Build) void {
     });
     const rns_mod = rns_dep.module("rns");
 
-    const librns_dir = b.pathFromRoot("../../../../bin");
+    const librns_dir = b.pathResolve(&.{
+        b.root.root_dir.path orelse ".",
+        b.root.sub_path,
+        "../../../../bin",
+    });
 
     const exe = b.addExecutable(.{
         .name = "zig-smoke",

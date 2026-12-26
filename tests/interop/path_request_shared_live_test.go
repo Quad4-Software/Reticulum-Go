@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live interop: verifies that a Python shared-instance client's path request
@@ -22,9 +22,9 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
 )
 
 // TestLiveInteropSharedClientPathRequestForwarding sets up:
@@ -71,6 +71,7 @@ func TestLiveInteropSharedClientPathRequestForwarding(t *testing.T) {
 		InstanceControlPort: ctrlPort,
 		SharedInstanceType:  common.SharedInstanceTCP,
 		ConfigPath:          cfgPath,
+		Stamps:              common.StampsConfig{DestinationValue: 8, DestinationValueSet: true, DestinationCost: 8, DestinationCostSet: true, LRCost: 8, LRCostSet: true},
 	}
 	n, err := node.New(goCfg)
 	if err != nil {
@@ -79,7 +80,7 @@ func TestLiveInteropSharedClientPathRequestForwarding(t *testing.T) {
 	if err := n.Start(); err != nil {
 		t.Fatalf("node start: %v", err)
 	}
-	defer n.Stop()
+	defer func() { _ = n.Stop() }()
 
 	// Add a UDP interface to the Go node pointing at the Python announce peer.
 	udpIface, err := interfaces.NewUDPInterface(
@@ -97,7 +98,7 @@ func TestLiveInteropSharedClientPathRequestForwarding(t *testing.T) {
 	if err := udpIface.Start(); err != nil {
 		t.Fatalf("start udp: %v", err)
 	}
-	defer udpIface.Stop()
+	defer func() { _ = udpIface.Stop() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()

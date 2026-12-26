@@ -60,6 +60,10 @@ def main() -> int:
         )
 
     RNS.Reticulum(cfg_dir)
+    # 1.6.1 stamps announces by default at DESTINATION_VALUE=25, which takes
+    # far too long in tests. Keep the stamped wire shape with a cheap cost.
+    RNS.Transport.DESTINATION_VALUE = float(os.environ.get("DEST_VALUE", "8"))
+    RNS.Transport.DESTINATION_COST = float(os.environ.get("DEST_COST", "8"))
 
     identity = RNS.Identity()
     destination = RNS.Destination(
@@ -85,8 +89,12 @@ def main() -> int:
     sys.stdout.flush()
     packet.send()
 
+    repeat = os.environ.get("INTEROP_ANNOUNCE_REPEAT_SEC", "").strip()
+    interval = float(repeat) if repeat else 0.0
     while True:
-        time.sleep(60.0)
+        time.sleep(interval if interval > 0 else 60.0)
+        if interval > 0:
+            destination.announce(app_data=app_data)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build linux && !js
@@ -13,7 +13,7 @@ import (
 
 	"github.com/mdlayher/vsock"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestVSOCKRaceStopSend(t *testing.T) {
@@ -28,7 +28,7 @@ func TestVSOCKRaceStopSend(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Skipf("vsock listen failed: %v", err)
 	}
-	defer srv.Stop()
+	defer func() { _ = srv.Stop() }()
 
 	cli, err := NewVSOCKClientInterfaceWithRetries("vsock_race_cli", vsock.Local, srv.Port(), true, 20)
 	if err != nil {

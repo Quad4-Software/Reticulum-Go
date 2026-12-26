@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cryptography
@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"testing"
 
-	"quad4/pbt/pkg/pbt"
+	"git.quad4.io/libraries/pbt/pkg/pbt"
 )
 
 func TestGenerateAES256Key(t *testing.T) {
@@ -251,7 +251,6 @@ func TestPBTAESCBCRoundTrip(t *testing.T) {
 			}
 			return bytes.Equal(out, plaintext)
 		},
-		pbt.WithShrinker(pbt.SliceShrinker[byte]()),
 	)
 	pbt.Check(t, prop, pbt.WithRuns(80), pbt.WithSeed(99))
 }

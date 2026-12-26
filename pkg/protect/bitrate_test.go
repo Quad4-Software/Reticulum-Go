@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package protect
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestScaledFloorsHighBitrate(t *testing.T) {
@@ -17,6 +17,21 @@ func TestScaledFloorsHighBitrate(t *testing.T) {
 	}
 	if bps <= DefaultFloorBPS {
 		t.Fatalf("bps=%v want above default floor", bps)
+	}
+}
+
+func TestPreferKeepCapsReachAdvertisedBitrate(t *testing.T) {
+	tripPPS, tripBPS := scaledFloors(10_000_000, DefaultFloorPPS, DefaultFloorBPS, DefaultMaxPPS, DefaultMaxBPS)
+	pps, bps := preferKeepCaps(tripPPS, tripBPS, DefaultMaxPPS, DefaultMaxBPS, 10_000_000)
+	if bps < float64(10_000_000)/8 {
+		t.Fatalf("bps=%v want at least advertised byte rate", bps)
+	}
+	if pps < tripPPS*2 {
+		t.Fatalf("pps=%v want at least 2x trip", pps)
+	}
+	slowPPS, slowBPS := preferKeepCaps(2.5, 1638, DefaultMaxPPS, DefaultMaxBPS, 1200)
+	if slowPPS > 8 || slowBPS > 4000 {
+		t.Fatalf("slow radio caps should stay near 2x trip pps=%v bps=%v", slowPPS, slowBPS)
 	}
 }
 
@@ -62,6 +77,10 @@ func TestPriorityShedPreferKeep(t *testing.T) {
 
 func TestConfigureFromConfigTransportLearnDuration(t *testing.T) {
 	e := ConfigureFromConfig("auto", 0, "", &common.ReticulumConfig{EnableTransport: true})
+	t.Cleanup(func() {
+		e.StopMemoryMonitor()
+		SetDefault(nil)
+	})
 	if e.autoLearnMinDuration < AutoLearnMinDuration*2 {
 		t.Fatalf("duration=%v", e.autoLearnMinDuration)
 	}

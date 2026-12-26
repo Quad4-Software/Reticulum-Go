@@ -1,6 +1,6 @@
 # Pinned first-party actions (bump tag and SHA together when upgrading):
-#   actions/checkout@v7.0.0            9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-#   actions/upload-artifact@v7.0.1     043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+#   actions/checkout@v7.0.1            3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/upload-artifact@v7.0.2     cf430e030ddbb5b0abf93d22962f4752f3646cd9
 #
 name: TinyGo Build
 
@@ -9,6 +9,7 @@ on:
     branches: [tinygo]
   pull_request:
     branches: [tinygo]
+  workflow_dispatch:
 
 concurrency:
   group: tinygo-${{ github.event.pull_request.number || github.ref }}
@@ -16,13 +17,39 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
+  actions: read # run/job metadata for harden-runner
 
 env:
-  CI_GO_VERSION: "1.26.6"
-  CI_TASK_VERSION: "3.46.3"
-  CI_TINYGO_VERSION: "0.41.1"
-  TINYGO_DEB_SHA256: "901fbccffc61adb111656d1f907dfc21b6c499ca841b115866a0d6de2d835fbe"
+  # harden-runner egress allowlist (block mode). One union list covers
+  # every job in this workflow.
+  HR_ENDPOINTS: >-
+    github.com:443
+    api.github.com:443
+    codeload.github.com:443
+    release-assets.githubusercontent.com:443
+    objects.githubusercontent.com:443
+    *.actions.githubusercontent.com:443
+    *.blob.core.windows.net:443
+    *.githubapp.com:443
+    prod.app-api.stepsecurity.io:443
+    agent.api.stepsecurity.io:443
+    azure.archive.ubuntu.com:80
+    azure.archive.ubuntu.com:443
+    archive.ubuntu.com:80
+    archive.ubuntu.com:443
+    security.ubuntu.com:80
+    security.ubuntu.com:443
+    motd.ubuntu.com:443
+    esm.ubuntu.com:443
+    packages.microsoft.com:443
+    ppa.launchpadcontent.net:443
+    go.dev:443
+    dl.google.com:443
+    storage.googleapis.com:443
+  CI_GO_VERSION: "1.27.5"
+  CI_TASK_VERSION: "3.55.0"
+  CI_TINYGO_VERSION: "0.45.0"
+  TINYGO_DEB_SHA256: "f34269122b1dc0982f80d6a95483cffeecdb661f49e81b4307729dd7a33e96ce"
   GOFLAGS: -mod=vendor
   GOPROXY: "off"
   GOTOOLCHAIN: local
@@ -44,8 +71,16 @@ jobs:
             output: reticulum-go.wasm
 
     steps:
+      - name: Harden runner
+        if: github.server_url == 'https://github.com'
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: block
+          allowed-endpoints: ${{ env.HR_ENDPOINTS }}
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup CI
         uses: ./.github/actions/setup-ci
@@ -57,7 +92,7 @@ jobs:
         run: sh scripts/ci/exec-priv.sh apt-get update -qq
 
       - name: Install TinyGo
-        run: sh scripts/ci/setup-tinygo.sh "${{ env.CI_TINYGO_VERSION }}"
+        run: sh scripts/ci/setup-tinygo.sh "${CI_TINYGO_VERSION}"
 
       - name: Build with TinyGo
         env:
@@ -77,7 +112,7 @@ jobs:
           fi
 
       - name: Upload artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
           path: bin/${{ matrix.output }}*

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live NomadNet link test through a Go transport relay. Python peers over UDP
@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/transport"
-	"quad4/reticulum-go/tests/interop/harness"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/tests/interop/harness"
 )
 
 type directoryPeer struct {
@@ -46,6 +46,11 @@ func meshPeersFromEnv(t *testing.T) []directoryPeer {
 	t.Helper()
 	raw := strings.TrimSpace(os.Getenv("INTEROP_NOMADNET_MESH_PEERS"))
 	if raw == "" {
+		// The built-in peers are public Reticulum mesh hosts. CI must stay
+		// hermetic, so dialing them requires an explicit opt-in.
+		if os.Getenv("RUN_PUBLIC_MESH") != "1" {
+			t.Skip("set RUN_PUBLIC_MESH=1 or INTEROP_NOMADNET_MESH_PEERS to run against public mesh hosts")
+		}
 		return defaultMeshPeers()
 	}
 	var peers []directoryPeer
@@ -76,7 +81,8 @@ func meshPeersFromEnv(t *testing.T) []directoryPeer {
 
 func setupGoTransportRelay(t *testing.T, pyListen, pyForward int, peers []directoryPeer) (*transport.Transport, func()) {
 	t.Helper()
-	cfg := &common.ReticulumConfig{EnableTransport: true}
+	cfg := interopPeerConfig()
+	cfg.EnableTransport = true
 	tr := transport.NewTransport(cfg)
 
 	relayAddr := "127.0.0.1:" + strconv.Itoa(pyForward)
@@ -133,7 +139,7 @@ func setupGoTransportRelay(t *testing.T, pyListen, pyForward int, peers []direct
 		t.Fatalf("path handler: %v", err)
 	}
 
-	return tr, func() { tr.Close() }
+	return tr, func() { _ = tr.Close() }
 }
 
 // TestLiveNomadNetLinkThroughGoRelay exercises the meshchatx-style topology:
@@ -221,7 +227,6 @@ func TestLiveNomadNetLinkThroughGoRelay(t *testing.T) {
 
 		probe.WaitExact(t, probeCtx, "READY", 30*time.Second, harness.KindReady)
 
-		ok := false
 		deadline = time.Now().Add(linkTimeout + time.Minute)
 	readLoop:
 		for time.Now().Before(deadline) {
@@ -266,7 +271,6 @@ func TestLiveNomadNetLinkThroughGoRelay(t *testing.T) {
 			case line == "NOMADNET_LINK_OK":
 				t.Log("python established nomadnet link and fetched a page through Go relay")
 				sess.Emit("link_ok", harness.KindLink, "")
-				ok = true
 				probeCancel()
 				return
 			default:
@@ -275,9 +279,6 @@ func TestLiveNomadNetLinkThroughGoRelay(t *testing.T) {
 		}
 		probeCancel()
 		probe.Kill(3 * time.Second)
-		if ok {
-			return
-		}
 		t.Logf("node %x failed (%v), trying next candidate", nodeHash, lastErr)
 	}
 	sess.Emit("fail", harness.KindTimeout, "timed out waiting for NOMADNET_LINK_OK")
@@ -293,12 +294,15 @@ func TestDirectoryMeshPeersOnline(t *testing.T) {
 	if os.Getenv("RUN_LIVE_INTEROP") == "" {
 		t.Skip("set RUN_LIVE_INTEROP=1 to query directory and probe mesh peers")
 	}
+	if os.Getenv("RUN_PUBLIC_MESH") != "1" {
+		t.Skip("set RUN_PUBLIC_MESH=1 to query the public directory and probe mesh peers")
+	}
 
 	resp, err := http.Get("https://directory.rns.recipes/api/directory/submitted?search=&type=&status=online")
 	if err != nil {
 		t.Fatalf("directory fetch: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("directory status = %d", resp.StatusCode)
 	}

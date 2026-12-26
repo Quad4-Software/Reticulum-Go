@@ -7,7 +7,7 @@ inputs:
   task_version:
     description: Task version
     required: false
-    default: "3.46.3"
+    default: "3.55.0"
   revive_version:
     description: When set, install revive at this version
     required: false
@@ -20,7 +20,7 @@ runs:
   using: composite
   steps:
     - name: Setup Go
-      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ inputs.go_version }}
         check-latest: false
@@ -45,7 +45,7 @@ runs:
       continue-on-error: true
       shell: sh
       env:
-        RNS_REQUIRED_SIGNER: e46112d44649266d71fe2193e00a4710
+        RNS_REQUIRED_SIGNER: 6947fc2980d273b51a8ff4bc22b290b1
         RNS_INVENTORY_OUT: ${{ runner.temp }}/reticulum-go-tree-inventory.txt
         RNS_TREE_VERIFY_OPTIONAL: "1"
       run: sh scripts/ci/verify-tree-rsm.sh

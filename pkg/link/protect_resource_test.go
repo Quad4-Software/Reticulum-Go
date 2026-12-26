@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -8,14 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/health"
-	"quad4/reticulum-go/pkg/protect"
-	"quad4/reticulum-go/pkg/resource"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
 )
 
 func TestBeginIncomingResourceProtectPrevent(t *testing.T) {
 	t.Cleanup(func() { protect.SetDefault(nil) })
-	health.Default.Reset()
 	var buf bytes.Buffer
 	e := protect.New(protect.Options{
 		Mode:         protect.ModePrevent,

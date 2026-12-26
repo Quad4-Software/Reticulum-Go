@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package interop
@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
 )
 
 const (
@@ -57,7 +57,7 @@ func TestLiveInteropHDLCBurstPythonToGo(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		d := backbone.NewHDLCDecoder(4096, func(pkt []byte) {
 			got <- append([]byte(nil), pkt...)
 		})
@@ -138,7 +138,7 @@ func TestLiveInteropHDLCBurstGoToPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	var blob []byte
 	for i := range n {
 		blob = append(blob, burstFrame(burstPayload(i))...)

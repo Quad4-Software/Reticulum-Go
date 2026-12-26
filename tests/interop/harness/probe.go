@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package harness
@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -84,12 +85,66 @@ type ProbeOpts struct {
 	ArtifactsDir string
 }
 
-// PythonExe returns PYTHON_INTEROP or python3.
+// PythonExe returns PYTHON_INTEROP, a local .venv or pipx rns interpreter, or python3.
 func PythonExe() string {
 	if p := os.Getenv("PYTHON_INTEROP"); p != "" {
 		return p
 	}
+	for _, cand := range pythonInteropCandidates() {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
 	return "python3"
+}
+
+// ReticulumPath returns RETICULUM_PATH if set, else the site-packages
+// directory of the interpreter returned by PythonExe when RNS is importable.
+// Python interop scripts sys.path-insert it, so installed packages work too.
+func ReticulumPath() string {
+	if p := os.Getenv("RETICULUM_PATH"); p != "" {
+		return p
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, PythonExe(), "-c", // #nosec G204 -- interpreter resolved by PythonExe
+		"import RNS, os; print(os.path.dirname(os.path.dirname(os.path.abspath(RNS.__file__))))").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func pythonInteropCandidates() []string {
+	home, _ := os.UserHomeDir()
+	cands := []string{
+		filepath.Join(".venv", "bin", "python"),
+		filepath.Join(".venv", "bin", "python3"),
+		filepath.Join(".venv", "Scripts", "python.exe"),
+	}
+	// go test runs with cwd set to the package directory, so also probe the
+	// repository root derived from this file's location.
+	if _, file, _, ok := runtime.Caller(0); ok {
+		root := filepath.Join(filepath.Dir(file), "..", "..", "..")
+		cands = append(cands,
+			filepath.Join(root, ".venv", "bin", "python"),
+			filepath.Join(root, ".venv", "bin", "python3"),
+			filepath.Join(root, ".venv", "Scripts", "python.exe"),
+		)
+	}
+	if home != "" {
+		pipxHome := os.Getenv("PIPX_HOME")
+		if pipxHome == "" {
+			pipxHome = filepath.Join(home, ".local", "share", "pipx")
+		}
+		cands = append(cands,
+			filepath.Join(home, ".venv", "bin", "python"),
+			filepath.Join(home, ".venv", "bin", "python3"),
+			filepath.Join(pipxHome, "venvs", "rns", "bin", "python"),
+			filepath.Join(pipxHome, "venvs", "rns", "Scripts", "python.exe"),
+		)
+	}
+	return cands
 }
 
 // StartPython launches a Python probe script with stdout token protocol.
@@ -165,7 +220,7 @@ func StartPython(t *testing.T, opts ProbeOpts) *Probe {
 }
 
 func (p *Probe) drainStderr(r io.ReadCloser) {
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	br := bufio.NewReader(r)
 	for {
 		line, err := br.ReadString('\n')
@@ -209,7 +264,8 @@ func (p *Probe) Kill(d time.Duration) {
 		d = 3 * time.Second
 	}
 	select {
-	case <-p.done:
+	case err := <-p.done:
+		_ = err
 	case <-time.After(d):
 	}
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/blackhole"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/blackhole"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // TestRegression_EstablishDoesNotDeadlockWithWatchdog guards against spawning
@@ -40,7 +40,7 @@ func TestRegression_RequestOnActiveLinkDoesNotSelfDeadlock(t *testing.T) {
 	initLink, respLink, cleanup := establishInteropLink(t)
 	defer cleanup()
 
-	respLink.destination.RegisterRequestHandler("echo", func(_ string, data []byte, _ []byte, _ []byte, _ *identity.Identity, _ int64) []byte {
+	_ = respLink.destination.RegisterRequestHandler("echo", func(_ string, data []byte, _ []byte, _ []byte, _ *identity.Identity, _ int64) []byte {
 		return append([]byte("echo:"), data...)
 	}, destination.AllowAll, nil)
 
@@ -97,7 +97,7 @@ func TestRegression_TeardownWhileWatchdogActive(t *testing.T) {
 }
 
 // TestRegression_WatchdogStaleTeardownDoesNotDeadlock guards against the
-// watchdog calling sendTeardownPacket -> encrypt while holding the write lock.
+// watchdog calling sendTeardownPacket to encrypt while holding the write lock.
 func TestRegression_WatchdogStaleTeardownDoesNotDeadlock(t *testing.T) {
 	skipHeavyLinkTestsIfShort(t)
 	initLink, _, cleanup := establishInteropLink(t)
@@ -138,7 +138,7 @@ func TestRegression_ValidateLinkProofSafeUnderConcurrentInbound(t *testing.T) {
 
 	cfg := &common.ReticulumConfig{EnableTransport: true}
 	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(cliIdent)
 
 	iface := newNoopIface("wan")
@@ -188,8 +188,10 @@ func TestRegression_ValidateLinkProofSafeUnderConcurrentInbound(t *testing.T) {
 	}
 	wg.Wait()
 
-	if l.GetStatus() != StatusClosed {
-		t.Fatalf("link status want Closed after bad proof storm, got %d", l.GetStatus())
+	// Bad proofs are dropped, not fatal: the pending link must survive a
+	// storm of forged proofs so an on-path attacker cannot kill it.
+	if l.GetStatus() == StatusClosed {
+		t.Fatal("link status must not be Closed after bad proof storm")
 	}
 }
 
@@ -378,9 +380,9 @@ func TestRegression_BlackholeIdentifyTearsDownLink(t *testing.T) {
 // TestHandleInboundLRRTTNoNestedLockDeadlock ensures LRRTT handling unlocks
 // before decrypt, matching data and resource-proof inbound paths.
 func TestHandleInboundLRRTTNoNestedLockDeadlock(t *testing.T) {
-	cfg := &common.ReticulumConfig{}
+	cfg := unstampedLinkConfig()
 	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	id, err := identity.New()
 	if err != nil {
 		t.Fatal(err)

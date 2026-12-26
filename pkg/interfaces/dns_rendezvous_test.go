@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !js
@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
 )
 
 func TestParseRNSTXT(t *testing.T) {
@@ -41,7 +41,7 @@ func TestDNSRendezvousEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer peer.Close()
+	defer func() { _ = peer.Close() }()
 	peerPort := peer.LocalAddr().(*net.UDPAddr).Port
 
 	var peerHits atomic.Uint64
@@ -69,7 +69,7 @@ func TestDNSRendezvousEcho(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer di.Stop()
+	defer func() { _ = di.Stop() }()
 
 	if di.ActiveTarget() == "" {
 		t.Fatal("expected active target after start")

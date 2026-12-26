@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package identity
@@ -8,11 +8,12 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"os"
 
-	"quad4/reticulum-go/pkg/cryptography"
-	"quad4/reticulum-go/pkg/identity/store"
-	"quad4/reticulum-go/pkg/securemem"
+	"git.quad4.io/reticulum/Reticulum-Go/internal/storage"
+
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/cryptography"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity/store"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/securemem"
 )
 
 const (
@@ -52,7 +53,7 @@ func WriteHardwareBoundIdentityFile(path string, x25519Private []byte, ed25519Pu
 	copy(buf[8:40], x25519Private)
 	copy(buf[40:72], ed25519Pub)
 	// #nosec G304 G703 -- path is operator-chosen identity storage
-	return os.WriteFile(path, buf, 0600)
+	return storage.AtomicWriteFile(path, buf, 0600)
 }
 
 // ToHardwareBoundFile writes RHB1 v1 (X25519 private + Ed25519 public on disk).

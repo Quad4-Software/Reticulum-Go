@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package librns
@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"quad4/msgpack/v5/pkg/msgpack"
-	"quad4/reticulum-go/pkg/identity"
+	"git.quad4.io/libraries/msgpack/v5/pkg/msgpack"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
 )
 
 func TestFacadeLinkOpenSendClose(t *testing.T) {
@@ -52,7 +52,10 @@ func TestFacadeLinkOpenSendClose(t *testing.T) {
 		t.Fatal(code, LastError())
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
+	// NodeCreate uses the default config, so node A's announce carries a
+	// destination stamp at the default cost (25). Generation dominates the
+	// wait under -race. Keep it well above the native ~1s.
+	deadline := time.Now().Add(15 * time.Second)
 	var announce Event
 	for time.Now().Before(deadline) {
 		ev, code := EventPoll(nodeB, 50*time.Millisecond)
@@ -89,7 +92,7 @@ func TestFacadeLinkOpenSendClose(t *testing.T) {
 
 	var establishedB, establishedA bool
 	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && !(establishedA && establishedB) {
+	for time.Now().Before(deadline) && (!establishedA || !establishedB) {
 		if !establishedB {
 			ev, code := EventPoll(nodeB, 50*time.Millisecond)
 			if code == OK && ev.Kind == EventLinkEstablished {
@@ -132,6 +135,40 @@ func TestFacadeLinkOpenSendClose(t *testing.T) {
 	}
 	if !gotData {
 		t.Fatal("timed out waiting for link data")
+	}
+
+	linkIDBytes, idCode := LinkID(linkB)
+	if idCode != OK {
+		t.Fatal(idCode)
+	}
+	found, fromCode := LinkFromID(nodeA, linkIDBytes)
+	if fromCode != OK || found == 0 {
+		t.Fatalf("LinkFromID inbound: %d %q", fromCode, LastError())
+	}
+	reply := []byte("facade-reply")
+	if code := LinkSend(found, reply); code != OK {
+		t.Fatalf("LinkSend via LinkFromID: %d %q", code, LastError())
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	var gotReply bool
+	for time.Now().Before(deadline) {
+		ev, code := EventPoll(nodeB, 50*time.Millisecond)
+		if code == ErrTimeout {
+			continue
+		}
+		if code != OK {
+			t.Fatal(code, LastError())
+		}
+		if ev.Kind == EventLinkData {
+			if !bytes.Equal(ev.AppData, reply) {
+				t.Fatalf("reply mismatch: %q", ev.AppData)
+			}
+			gotReply = true
+			break
+		}
+	}
+	if !gotReply {
+		t.Fatal("timed out waiting for reply via LinkFromID")
 	}
 
 	if code := LinkClose(linkB); code != OK {

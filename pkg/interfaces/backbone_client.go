@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 //go:build !tinygo
@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"quad4/reticulum-go/pkg/backbone"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/backbone"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 const (
@@ -41,6 +41,16 @@ type BackboneClientInterface struct {
 	stopOnce          sync.Once
 	spawnedAt         time.Time
 	remoteIP          string
+	admitRelease      func()
+	wantsTunnel       bool
+	tunnelID          []byte
+	synthesizeTunnel  func(TunnelPeer)
+
+	// AutoconnectHash is set when this client was created from rnstransport
+	// interface discovery (Python interface.autoconnect_hash).
+	AutoconnectHash []byte
+	// AutoconnectSource is the announcer identity hash that published the peer.
+	AutoconnectSource []byte
 }
 
 // NewBackboneClientInterface dials cfg.TargetHost:cfg.TargetPort.
@@ -66,7 +76,7 @@ func NewBackboneClientInterface(name string, cfg *common.InterfaceConfig, hub *b
 		return nil, fmt.Errorf("target_port required for BackboneClientInterface %q", name)
 	}
 
-	maxTries := NormalizeMaxReconnectTries(cfg.MaxReconnTries)
+	maxTries := MaxReconnectTriesFromConfig(cfg)
 
 	bc := &BackboneClientInterface{
 		BaseInterface:     NewBaseInterface(name, common.IFTypeBackbone, cfg.Enabled),
@@ -76,12 +86,14 @@ func NewBackboneClientInterface(name string, cfg *common.InterfaceConfig, hub *b
 		initiator:         true,
 		maxReconnectTries: maxTries,
 		done:              make(chan struct{}),
+		wantsTunnel:       true,
 	}
 	bc.initReconnectDriver()
 	bc.MTU = backboneHWMTU
 	bc.Bitrate = backboneClientBitrateGuess
 	bc.In = true
 	bc.Out = true
+	bc.SetTunnelsAllowed(true)
 	if cfg.Enabled {
 		bc.startReconnect()
 	}
@@ -113,9 +125,18 @@ func newSpawnedBackboneClient(parent *BackboneInterface, conn net.Conn) *Backbon
 	bc.AnnouncesToInternal = parent.AnnouncesToInternal
 	bc.AnnouncesFromInternal = parent.AnnouncesFromInternal
 	bc.RecursivePRs = parent.RecursivePRs
+	// RNS 1.5.5 propagates announce_cap to spawned clients too.
+	bc.announceCap = parent.announceCapFraction()
+	bc.SetTunnelsAllowed(true)
+	bc.SetLosslessMedium(true)
+	if lim, ok := parent.HopLimiter(); ok {
+		bc.SetHopLimiter(lim)
+	}
 	bc.Online = true
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		_ = tcpConn.SetNoDelay(true)
+		_ = tcpConn.SetKeepAlive(true)
+		_ = tcpConn.SetKeepAlivePeriod(30 * time.Second)
 	}
 	return bc
 }
@@ -166,6 +187,17 @@ func (bc *BackboneClientInterface) initReconnectDriver() {
 			default:
 			}
 			bc.reconnect.notifyFailure()
+			return
+		}
+		bc.Mutex.RLock()
+		synth := bc.synthesizeTunnel
+		bc.Mutex.RUnlock()
+		// RNS 1.6.1: each new connection restarts tunnel synthesis state.
+		bc.SetWantsTunnel(true)
+		bc.SetRemoteTransportHash(nil)
+		bc.SetSynthesisReceived(false)
+		if bc.WantsTunnel() && synth != nil {
+			synth(bc)
 		}
 	})
 	bc.reconnect.setOnExhausted(func() {
@@ -189,13 +221,16 @@ func (bc *BackboneClientInterface) teardownConn() {
 	bc.Mutex.Lock()
 	stream := bc.stream
 	bc.stream = nil
-	if bc.conn != nil {
-		_ = bc.conn.Close()
-		bc.conn = nil
-	}
+	conn := bc.conn
+	bc.conn = nil
 	bc.Mutex.Unlock()
+	// Deregister the stream (poller.Del) before the fd is freed, so a reused
+	// fd can never be stripped of its new registration. Stream.Close already
+	// closes the socket.
 	if stream != nil {
 		stream.Close()
+	} else if conn != nil {
+		_ = conn.Close()
 	}
 }
 
@@ -240,14 +275,15 @@ func (bc *BackboneClientInterface) Stop() error {
 	bc.Online = false
 	stream := bc.stream
 	bc.stream = nil
-	if bc.conn != nil {
-		_ = bc.conn.Close()
-		bc.conn = nil
-	}
+	conn := bc.conn
+	bc.conn = nil
 	bc.Mutex.Unlock()
 
+	// Same ordering as teardownConn: poller deregistration before fd close.
 	if stream != nil {
 		stream.Close()
+	} else if conn != nil {
+		_ = conn.Close()
 	}
 
 	bc.stopOnce.Do(func() {
@@ -288,6 +324,12 @@ func (bc *BackboneClientInterface) attachStream() error {
 		remoteIP := bc.remoteIP
 		bc.stream = nil
 		bc.Mutex.Unlock()
+		if bc.admitRelease != nil {
+			bc.admitRelease()
+			bc.Mutex.Lock()
+			bc.admitRelease = nil
+			bc.Mutex.Unlock()
+		}
 		if parent != nil {
 			parent.removeSpawned(bc)
 			if !initiator && !spawnedAt.IsZero() {
@@ -314,6 +356,15 @@ func (bc *BackboneClientInterface) attachStream() error {
 	bc.stream = stream
 	bc.Online = true
 	bc.Mutex.Unlock()
+	return nil
+}
+
+// SpawnedParent returns the owning BackboneInterface for counter
+// propagation (Python parent_interface). Nil for outbound clients.
+func (bc *BackboneClientInterface) SpawnedParent() common.NetworkInterface {
+	if bc.parent != nil {
+		return bc.parent
+	}
 	return nil
 }
 
@@ -344,28 +395,51 @@ func (bc *BackboneClientInterface) Send(data []byte, address string) error {
 	return nil
 }
 
-func (bc *BackboneClientInterface) setTimeoutsLinux(conn net.Conn) error {
-	tc, ok := conn.(*net.TCPConn)
-	if !ok {
-		return nil
-	}
-	tmp := &TCPClientInterface{conn: tc}
-	return tmp.setTimeoutsLinux()
-}
-
-func (bc *BackboneClientInterface) setTimeoutsOSX(conn net.Conn) error {
-	tc, ok := conn.(*net.TCPConn)
-	if !ok {
-		return nil
-	}
-	tmp := &TCPClientInterface{conn: tc}
-	return tmp.setTimeoutsOSX()
-}
-
 func (bc *BackboneClientInterface) GetConn() net.Conn {
 	bc.Mutex.RLock()
 	defer bc.Mutex.RUnlock()
 	return bc.conn
+}
+
+// SetTunnelSynth registers the tunnel synthesis callback invoked after each
+// outbound connect, matching Python Transport.synthesize_tunnel wiring.
+func (bc *BackboneClientInterface) SetTunnelSynth(fn func(TunnelPeer)) {
+	bc.Mutex.Lock()
+	bc.synthesizeTunnel = fn
+	bc.Mutex.Unlock()
+}
+
+// InterfaceHash returns the tunnel interface hash for this client.
+func (bc *BackboneClientInterface) InterfaceHash() []byte {
+	return InterfaceHashFromName(bc.Name)
+}
+
+// WantsTunnel reports whether this client still awaits tunnel synthesis.
+func (bc *BackboneClientInterface) WantsTunnel() bool {
+	bc.Mutex.RLock()
+	defer bc.Mutex.RUnlock()
+	return bc.wantsTunnel
+}
+
+// SetWantsTunnel records tunnel synthesis state.
+func (bc *BackboneClientInterface) SetWantsTunnel(v bool) {
+	bc.Mutex.Lock()
+	bc.wantsTunnel = v
+	bc.Mutex.Unlock()
+}
+
+// TunnelID returns the established tunnel id, if any.
+func (bc *BackboneClientInterface) TunnelID() []byte {
+	bc.Mutex.RLock()
+	defer bc.Mutex.RUnlock()
+	return append([]byte(nil), bc.tunnelID...)
+}
+
+// SetTunnelID records the established tunnel id.
+func (bc *BackboneClientInterface) SetTunnelID(id []byte) {
+	bc.Mutex.Lock()
+	bc.tunnelID = append(bc.tunnelID[:0], id...)
+	bc.Mutex.Unlock()
 }
 
 func (bc *BackboneClientInterface) IsConnected() bool {
@@ -391,4 +465,26 @@ func (bc *BackboneClientInterface) GetRTT() time.Duration {
 		return rtt
 	}
 	return 0
+}
+
+// TargetHost returns the configured dial host for initiator clients.
+func (bc *BackboneClientInterface) TargetHost() string {
+	if bc == nil {
+		return ""
+	}
+	return bc.targetAddr
+}
+
+// TargetPort returns the configured dial port for initiator clients.
+func (bc *BackboneClientInterface) TargetPort() int {
+	if bc == nil {
+		return 0
+	}
+	return bc.targetPort
+}
+
+// EndpointStatus reports dial-health for this interface's remote endpoint:
+// dial failures, flaps, and active quarantine remaining.
+func (bc *BackboneClientInterface) EndpointStatus() EndpointStatus {
+	return bc.reconnect.endpointStatus()
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package librns
@@ -10,11 +10,11 @@ import (
 	"sort"
 	"time"
 
-	"quad4/reticulum-go/pkg/announce"
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/reticulumconfig"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/announce"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/reticulumconfig"
 )
 
 type announceHandler struct {
@@ -65,7 +65,7 @@ func NodeCreate(configPath string) (uint64, int) {
 		return 0, setLastError(fmt.Errorf("%w: %v", errInternal, err))
 	}
 
-	rec := newNodeRecord(n)
+	rec := newNodeRecord(n, configPath)
 	n.Transport().RegisterAnnounceHandler(&announceHandler{rec: rec})
 
 	runtimeMu.Lock()
@@ -75,19 +75,39 @@ func NodeCreate(configPath string) (uint64, int) {
 	return id, OK
 }
 
+// NodeReloadConfig reloads interface blocks from the config path stored at create.
+// Empty create path (in-memory defaults) cannot reload.
+func NodeReloadConfig(nodeHandle uint64) int {
+	rec, err := nodeByHandle(nodeHandle)
+	if err != nil {
+		return setLastError(err)
+	}
+	if rec.configPath == "" {
+		return setLastError(errInvalidArg)
+	}
+	cfg, err := reticulumconfig.LoadConfig(rec.configPath)
+	if err != nil {
+		return setLastError(fmt.Errorf("%w: %v", errIO, err))
+	}
+	if err := rec.node.ReloadInterfaces(cfg); err != nil {
+		return setLastError(fmt.Errorf("%w: %v", errInternal, err))
+	}
+	return OK
+}
+
 // NodeStart starts transport and configured interfaces.
 func NodeStart(nodeHandle uint64) int {
 	rec, err := nodeByHandle(nodeHandle)
 	if err != nil {
 		return setLastError(err)
 	}
-	if rec.started {
+	if rec.started.Load() {
 		return OK
 	}
 	if err := rec.node.Start(); err != nil {
 		return setLastError(fmt.Errorf("%w: %v", errInternal, err))
 	}
-	rec.started = true
+	rec.started.Store(true)
 	return OK
 }
 
@@ -97,13 +117,13 @@ func NodeStop(nodeHandle uint64) int {
 	if err != nil {
 		return setLastError(err)
 	}
-	if !rec.started {
+	if !rec.started.Load() {
 		return OK
 	}
 	if err := rec.node.Stop(); err != nil {
 		return setLastError(fmt.Errorf("%w: %v", errInternal, err))
 	}
-	rec.started = false
+	rec.started.Store(false)
 	return OK
 }
 
@@ -114,9 +134,9 @@ func NodeDestroy(nodeHandle uint64) int {
 		return setLastError(err)
 	}
 	rec.stopCallback()
-	if rec.started {
+	if rec.started.Load() {
 		_ = rec.node.Stop()
-		rec.started = false
+		rec.started.Store(false)
 	}
 	rec.queue.close()
 
@@ -302,7 +322,9 @@ func drainEvents(rec *nodeRecord, cb EventCallback, stop, done chan struct{}) {
 			}
 			continue
 		}
+		rec.inCallback.Store(true)
 		cb(cloneEvent(ev))
+		rec.inCallback.Store(false)
 	}
 }
 
@@ -316,7 +338,7 @@ func NodeSetIdentity(nodeHandle, identityHandle uint64) int {
 	if err != nil {
 		return setLastError(err)
 	}
-	rec.identity = identRec.identity
+	rec.identity.Store(identRec.identity)
 	rec.node.Transport().SetIdentity(identRec.identity)
 	return OK
 }
@@ -330,7 +352,7 @@ func PathRequest(nodeHandle uint64, destHash []byte) int {
 	if len(destHash) != identity.TruncatedHashLength/8 {
 		return setLastError(errInvalidArg)
 	}
-	if !rec.started {
+	if !rec.started.Load() {
 		return setLastError(errState)
 	}
 	if err := rec.node.Transport().RequestPath(destHash, "", nil, false); err != nil {

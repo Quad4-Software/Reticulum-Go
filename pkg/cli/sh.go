@@ -1,14 +1,17 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package cli
 
 import (
+	"context"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -16,14 +19,14 @@ import (
 
 	"golang.org/x/term"
 
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/link"
-	"quad4/reticulum-go/pkg/node"
-	"quad4/reticulum-go/pkg/rgosh"
-	"quad4/reticulum-go/pkg/rnsutil"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/link"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/node"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rgosh"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/rnsutil"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 // RunSH implements reticulum-go sh / rgosh remote shell.
@@ -32,11 +35,12 @@ func RunSH(args []string, opt ...Options) int {
 	fs := flag.NewFlagSet("rgosh", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	configDir := fs.String("config", "", "path to config directory")
+	configDir := fs.String("config", "", "path to config file or directory")
 	identityPath := fs.String("i", "", "path to identity file")
 	service := fs.String("s", "", "service name (identity file suffix)")
 	listenMode := fs.Bool("l", false, "listen for incoming shell sessions")
 	printID := fs.Bool("p", false, "print identity and destination hash then exit")
+	jsonOut := fs.Bool("json", false, "emit JSON with -p")
 	announceSec := fs.Float64("b", rgosh.DefaultAnnounceSec, "listen announce interval seconds (0 once, default 900)")
 	noAnnounce := fs.Bool("no-announce", false, "never announce (listen)")
 	noAuth := fs.Bool("n", false, "accept sessions from anyone (listen)")
@@ -51,8 +55,18 @@ func RunSH(args []string, opt ...Options) int {
 	timeoutSec := fs.Float64("w", 0, "path/link timeout seconds (0 = adaptive from interface bitrate)")
 	var allowed flagStringList
 	fs.Var(&allowed, "a", "allowed identity hash (repeatable, listen)")
+	bindFlagUsage(fs, "rgosh - interactive remote shell",
+		"Connect to a remote shell or listen for incoming shell sessions.",
+		[]helpLine{
+			{Cmd: "rgosh [flags] <destination_hash> [command...]"},
+			{Cmd: "rgosh -l [flags] [command...]"},
+			{Cmd: "reticulum-go sh [flags] ..."},
+		},
+		"rgosh <dest_hash>",
+		"rgosh -l /bin/sh",
+	)
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 
@@ -64,7 +78,7 @@ func RunSH(args []string, opt ...Options) int {
 
 	cfg, err := rnsutil.LoadConfigDir(*configDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "config: %v\n", err)
+		diagErr(stderr, "config", err)
 		return 1
 	}
 
@@ -83,33 +97,41 @@ func RunSH(args []string, opt ...Options) int {
 	}
 	id, err := rnsutil.PrepareRgoshIdentity(idPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "identity: %v\n", err)
+		diagErr(stderr, "identity", err)
 		return 2
 	}
 
 	timeout := max(time.Duration(*timeoutSec*float64(time.Second)), 0)
 
 	if *printID {
-		fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Identity"), rnsutil.PrettyHex(id.Hash()))
-		if *compat {
-			fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on"), rnsutil.PrettyHex(destination.Hash(id, appName)))
+		identityHex := rnsutil.FullHex(id.Hash())
+		plainIdentityHex := hex.EncodeToString(id.Hash())
+		rgoshHex := rnsutil.FullHex(destination.Hash(id, rnsutil.RgoshAppName))
+		rnshHex := rnsutil.FullHex(destination.Hash(id, rnsutil.RnshAppName))
+		if *jsonOut {
+			_, _ = fmt.Fprintf(stdout, "{\"identity\":\"%s\",\"destinations\":{\"rgosh\":\"%s\",\"rnsh\":\"%s\"}}\n", plainIdentityHex, hex.EncodeToString(destination.Hash(id, rnsutil.RgoshAppName)), hex.EncodeToString(destination.Hash(id, rnsutil.RnshAppName)))
 			return 0
 		}
-		fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on"), rnsutil.PrettyHex(destination.Hash(id, rnsutil.RgoshAppName)))
-		fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on (rnsh)"), rnsutil.PrettyHex(destination.Hash(id, rnsutil.RnshAppName)))
+		_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Identity"), identityHex)
+		if *compat {
+			_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on"), rnsutil.FullHex(destination.Hash(id, appName)))
+			return 0
+		}
+		_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on"), rgoshHex)
+		_, _ = fmt.Fprintf(stdout, "%s : %s\n", infoMsg(stdout, "Listening on (rnsh)"), rnshHex)
 		return 0
 	}
 
 	n, err := node.New(cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "node: %v\n", err)
+		diagErr(stderr, "node", err)
 		return 1
 	}
 	if err := n.Start(); err != nil {
-		fmt.Fprintf(stderr, "start: %v\n", err)
+		diagErr(stderr, "start", err)
 		return 1
 	}
-	defer n.Stop()
+	defer func() { _ = n.Stop() }()
 	tr := n.Transport()
 
 	defaultCmd := rgosh.DefaultShell()
@@ -133,13 +155,13 @@ func RunSH(args []string, opt ...Options) int {
 	}
 
 	if fs.NArg() < 1 {
-		fmt.Fprintln(stderr, "usage: rgosh [flags] <destination_hash> [command...]")
-		fmt.Fprintln(stderr, "       rgosh -l [flags] [command...]")
+		usageErr(stderr, "rgosh [flags] <destination_hash> [command...]")
+		usageErr(stderr, "rgosh -l [flags] [command...]")
 		return 2
 	}
 	destHash, err := rnsutil.ParseDestHash(fs.Arg(0))
 	if err != nil {
-		fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
+		_, _ = fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
 		return 2
 	}
 	cmdline := fs.Args()[1:]
@@ -177,13 +199,13 @@ func runSHListen(tr *transport.Transport, id *identity.Identity, opts shListenOp
 	}
 	allowed, err := rnsutil.LoadRgoshAllowedIdentities(opts.allowedCLI)
 	if err != nil {
-		fmt.Fprintf(stderr, "%v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
 	if opts.allowAll {
-		fmt.Fprintln(stderr, warnMsg(stderr, "Warning: accepting shell sessions from anyone (-n)"))
+		_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "Warning: accepting shell sessions from anyone (-n)"))
 	} else if len(allowed) == 0 {
-		fmt.Fprintln(stderr, warnMsg(stderr, "Warning: No allowed identities configured, rgosh will not accept sessions"))
+		_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "Warning: No allowed identities configured, rgosh will not accept sessions"))
 	}
 
 	apps := []string{opts.appName}
@@ -204,7 +226,7 @@ func runSHListen(tr *transport.Transport, id *identity.Identity, opts shListenOp
 
 		dest, err := destination.New(id, destination.In, destination.Single, appName, tr)
 		if err != nil {
-			fmt.Fprintf(stderr, "destination: %v\n", err)
+			diagErr(stderr, "destination", err)
 			return 1
 		}
 		dest.AcceptsLinks(true)
@@ -216,23 +238,33 @@ func runSHListen(tr *transport.Transport, id *identity.Identity, opts shListenOp
 			}
 			allowedNow, loadErr := rnsutil.LoadRgoshAllowedIdentities(opts.allowedCLI)
 			if loadErr != nil {
-				fmt.Fprintf(stderr, "%v\n", loadErr)
+				_, _ = fmt.Fprintf(stderr, "%v\n", loadErr)
 				l.Teardown()
 				return
 			}
 			cfg := baseCfg.Copy()
 			cfg.Allowed = allowedNow
-			fmt.Fprintln(stderr, infoMsg(stderr, "Shell link established"))
-			go serveSHLink(l, cfg, stderr)
+			_, _ = fmt.Fprintln(stderr, infoMsg(stderr, "Shell link established"))
+			// Register channel handlers before returning so an early Version
+			// from the peer is not dropped (Python rnsh sends immediately).
+			serveSHLink(l, cfg, stderr)
 		})
 
 		label := "rgosh"
 		if appName == rnsutil.RnshAppName {
 			label = "rgosh (rnsh)"
 		}
-		fmt.Fprintln(stderr, okMsg(stderr, fmt.Sprintf("%s listening on %s", label, rnsutil.PrettyHex(dest.GetHash()))))
+		_, _ = fmt.Fprintln(stderr, okMsg(stderr, fmt.Sprintf("%s listening on %s", label, rnsutil.FullHex(dest.GetHash()))))
 		if !opts.noAnnounce {
 			_ = dest.Announce(false, nil, nil)
+			// Interfaces may still be connecting at start, so repeat the
+			// announce a few times to refresh paths after a restart.
+			go func(d *destination.Destination) {
+				for _, wait := range []time.Duration{3 * time.Second, 7 * time.Second, 20 * time.Second} {
+					time.Sleep(wait)
+					_ = d.Announce(false, nil, nil)
+				}
+			}(dest)
 			if opts.announceSec > 0 {
 				stop := make(chan struct{})
 				announceStops = append(announceStops, stop)
@@ -270,12 +302,17 @@ func serveSHLink(l *link.Link, baseCfg rgosh.Config, stderr io.Writer) {
 	}
 	sess := rgosh.NewSession(baseCfg, rgosh.ChannelSender{Ch: ch})
 	sess.StartProcess = rgosh.StartLocalProcess
+	// Python rnsh prunes sessions max(rtt*3, PROCESS_PIPE_TIME+5) after the
+	// command ends. Tearing the link down as soon as the TX ring drains can
+	// beat the exit message to the peer and strand the session without its
+	// status. Normally the client tears down the link itself on exit.
+	sess.ExitTeardownDelay = max(6*time.Second, time.Duration(l.GetRTT()*3*float64(time.Second)))
 	sess.OnTeardown = func() {
 		sess.Close()
 		l.Teardown()
 	}
 	sess.OnAuthDenied = func(reason string) {
-		fmt.Fprintln(stderr, warnMsg(stderr, "Identity not allowed: "+reason))
+		_, _ = fmt.Fprintln(stderr, warnMsg(stderr, "Identity not allowed: "+reason))
 	}
 
 	ch.AddMessageHandler(func(msg rgosh.Message) bool {
@@ -323,7 +360,7 @@ func runSHClient(tr *transport.Transport, id *identity.Identity, destHash []byte
 	appName := opts.appName
 	if !opts.compatForced {
 		if err := rnsutil.WaitPathWindow(ctx, tr, destHash); err != nil {
-			fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
+			_, _ = fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
 			return 1
 		}
 		if remote, err := identity.Recall(destHash); err == nil {
@@ -336,7 +373,7 @@ func runSHClient(tr *transport.Transport, id *identity.Identity, destHash []byte
 
 	l, err := rnsutil.EstablishRgoshLink(ctx, tr, destHash, appName)
 	if err != nil {
-		fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
+		_, _ = fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
 		return 1
 	}
 	defer l.Teardown()
@@ -407,7 +444,7 @@ func runSHClient(tr *transport.Transport, id *identity.Identity, destHash []byte
 
 	if !opts.noid {
 		if err := l.Identify(id); err != nil {
-			fmt.Fprintln(stderr, errMsg(stderr, "identify: "+err.Error()))
+			_, _ = fmt.Fprintln(stderr, errMsg(stderr, "identify: "+err.Error()))
 			return 1
 		}
 	}
@@ -426,31 +463,50 @@ func runSHClient(tr *transport.Transport, id *identity.Identity, destHash []byte
 	}
 afterAuth:
 
-	if err := sess.SendVersion(); err != nil {
-		fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
+	readyCtx, readyCancel := context.WithTimeout(context.Background(), versReadyWindow(opts.timeout, l))
+	defer readyCancel()
+	sender := rgosh.ChannelSender{Ch: ch}
+	if err := sender.WaitReady(readyCtx); err != nil {
+		_, _ = fmt.Fprintln(stderr, errMsg(stderr, "channel not ready: "+err.Error()))
 		return 1
 	}
 
-	deadline := time.After(opts.timeout)
-	lastVers := time.Now()
+	// Let the peer finish RTT and register channel handlers. UDP can deliver
+	// Version before LRRTT. Python rnsh drops that race without a queue.
+	settle := min(max(time.Duration(l.GetRTT()*5*float64(time.Second)), 50*time.Millisecond), 2*time.Second)
+	select {
+	case <-time.After(settle):
+	case <-done:
+		return 1
+	}
+
+	if err := sess.SendVersion(); err != nil {
+		_, _ = fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
+		return 1
+	}
+
+	// Zero -w means adaptive path/link waits. Version handshake still needs a
+	// positive deadline (time.After(0) fires immediately).
+	versWait := opts.timeout
+	if versWait <= 0 {
+		versWait = rnsutil.LinkEstablishmentWindow(l)
+	}
+	deadline := time.After(versWait)
 	for sess.State() == rgosh.StateWaitVers {
 		select {
 		case <-deadline:
-			fmt.Fprintln(stderr, errMsg(stderr, "timeout waiting for version"))
+			_, _ = fmt.Fprintln(stderr, errMsg(stderr, "timeout waiting for version"))
 			return 1
 		case <-done:
 			return 1
 		case <-time.After(50 * time.Millisecond):
-			// Rare resend only: peer moves to WAIT_CMD after the first Version,
-			// so a fast retry is a protocol error (LSSTATE_WAIT_CMD).
-			if sess.State() == rgosh.StateWaitVers && time.Since(lastVers) >= 2*time.Second {
-				_ = sess.SendVersion()
-				lastVers = time.Now()
-			}
+			// Do not app-resend Version: the channel already retries packets.
+			// A second Version after the peer moved to WAIT_CMD is a Python
+			// rnsh protocol error that tears the link down.
 		}
 	}
 	if st := sess.State(); st != rgosh.StateWaitCmd && st != rgosh.StateRunning {
-		fmt.Fprintln(stderr, errMsg(stderr, "session ended before exec ("+st.String()+")"))
+		_, _ = fmt.Fprintln(stderr, errMsg(stderr, "session ended before exec ("+st.String()+")"))
 		return 1
 	}
 
@@ -470,7 +526,7 @@ afterAuth:
 		fd := fileFD(os.Stdin)
 		st, err := term.MakeRaw(fd)
 		if err != nil {
-			fmt.Fprintln(stderr, errMsg(stderr, "tty raw: "+err.Error()))
+			_, _ = fmt.Fprintln(stderr, errMsg(stderr, "tty raw: "+err.Error()))
 			return 1
 		}
 		restoreTTY = func() { _ = term.Restore(fd, st) }
@@ -486,7 +542,7 @@ afterAuth:
 		Rows:       rows,
 		Cols:       cols,
 	}); err != nil {
-		fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
+		_, _ = fmt.Fprintln(stderr, errMsg(stderr, err.Error()))
 		return 1
 	}
 
@@ -581,6 +637,15 @@ afterAuth:
 			}
 			if err != nil {
 				coal.Close()
+				if compat {
+					// Python rnsh can lose the Exit message when stdin EOF
+					// lands while the child is still starting or exiting.
+					select {
+					case <-done:
+						return
+					case <-time.After(compatStdinEOFGrace):
+					}
+				}
 				_ = sess.SendStream(rgosh.StreamStdin, nil, true)
 				return
 			}
@@ -620,11 +685,11 @@ afterAuth:
 		msg := endMsg
 		endMu.Unlock()
 		if timedOut {
-			fmt.Fprintln(stderr, errMsg(stderr, "timeout waiting for remote exit"))
+			_, _ = fmt.Fprintf(stderr, "%s\n", errMsg(stderr, fmt.Sprintf("timeout waiting for remote exit (link active=%t stdout EOF=%t stderr EOF=%t exit received=%t)", l.IsActive(), sess.StdoutEOF(), sess.StderrEOF(), sess.ExitReceived())))
 			return 1
 		}
 		if msg != "" {
-			fmt.Fprintln(stderr, errMsg(stderr, msg))
+			_, _ = fmt.Fprintln(stderr, errMsg(stderr, msg))
 		}
 		if opts.mirror {
 			return code
@@ -664,9 +729,19 @@ afterAuth:
 	}
 }
 
+// compatStdinEOFGrace delays a local stdin EOF toward a Python rnsh listener.
+const compatStdinEOFGrace = 2 * time.Second
+
 func fileFD(f *os.File) int {
 	// #nosec G115 -- kernel fds are small integers well below MaxInt on all supported OSes
 	return int(f.Fd())
+}
+
+func versReadyWindow(explicit time.Duration, l *link.Link) time.Duration {
+	if explicit > 0 {
+		return explicit
+	}
+	return rnsutil.LinkEstablishmentWindow(l)
 }
 
 func isTTY(f *os.File) bool {
@@ -683,4 +758,61 @@ func ttySize() (rows, cols int) {
 		cols, rows = w, h
 	}
 	return rows, cols
+}
+
+// parseInterspersed parses flags, then keeps parsing multi-letter flags that
+// directly follow the first positional (for example "-C /bin/sh -config dir").
+// Single-letter flags after a positional belong to the remote command.
+func parseInterspersed(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) == 0 {
+		return nil
+	}
+	pos := []string{rest[0]}
+	rest = rest[1:]
+	for len(rest) > 0 && isLongFlag(fs, rest[0]) {
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		rest = fs.Args()
+	}
+	if len(rest) > 0 && rest[0] == "--" {
+		rest = rest[1:]
+	}
+	pos = append(pos, rest...)
+	return fs.Parse(append([]string{"--"}, pos...))
+}
+
+func isLongFlag(fs *flag.FlagSet, arg string) bool {
+	name := strings.TrimLeft(arg, "-")
+	if len(arg)-len(name) == 0 || len(arg)-len(name) > 2 {
+		return false
+	}
+	name, _, _ = strings.Cut(name, "=")
+	return len(name) > 1 && fs.Lookup(name) != nil
+}
+
+// parseAll parses flags anywhere in args, so "tool <hash> -config dir" works.
+// A literal "--" ends flag parsing.
+func parseAll(fs *flag.FlagSet, args []string) error {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		if len(args) > len(rest) && args[len(args)-len(rest)-1] == "--" {
+			pos = append(pos, rest...)
+			break
+		}
+		pos = append(pos, rest[0])
+		args = rest[1:]
+	}
+	return fs.Parse(append([]string{"--"}, pos...))
 }

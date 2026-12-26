@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -6,11 +6,11 @@ package link
 import (
 	"testing"
 
-	"quad4/reticulum-go/pkg/resource"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/resource"
 )
 
 // Regression: a RESOURCE_HMU segment index parsed from the wire (attacker
-// controlled, see handleResourceHashmapUpdate -> wireInt(update[0])) must
+// controlled, see handleResourceHashmapUpdate to wireInt(update[0])) must
 // never index rx.mapHashes/partSlots out of bounds. A negative segment must
 // be rejected rather than reaching a negative slice index.
 func TestOracleHMUNegativeSegmentDoesNotPanic(t *testing.T) {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 // Live mesh checks against public directory peers.
@@ -19,11 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/interfaces"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 const defaultDirectoryURL = "https://directory.rns.recipes/api/directory/submitted?search=&type=&status=online"
@@ -51,6 +51,12 @@ func directoryURL() string {
 
 func fetchOnlineClearnetTCPPeers(t *testing.T, limit int) []directoryPeer {
 	t.Helper()
+	// The default directory is a public endpoint and the returned peers are
+	// public mesh hosts. CI must stay hermetic: require an explicit opt-in
+	// (a custom directory URL or the blanket public-mesh flag).
+	if strings.TrimSpace(os.Getenv("INTEROP_DIRECTORY_URL")) == "" && os.Getenv("RUN_PUBLIC_MESH") != "1" {
+		t.Skip("set RUN_PUBLIC_MESH=1 or INTEROP_DIRECTORY_URL to use public directory peers")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -62,7 +68,7 @@ func fetchOnlineClearnetTCPPeers(t *testing.T, limit int) []directoryPeer {
 	if err != nil {
 		t.Fatalf("directory fetch: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("directory status %d", resp.StatusCode)
 	}
@@ -135,6 +141,12 @@ func TestLiveDirectoryOutgoingPolicy(t *testing.T) {
 	peers := fetchOnlineClearnetTCPPeers(t, 12)
 
 	cfg := &common.ReticulumConfig{EnableTransport: true, ShareInstance: false}
+	// 1.6.1 defaults defer announces to the async stamper, which would hide
+	// the synchronous no-writable error this test asserts.
+	cfg.Stamps.StampDestinationsSet = true
+	cfg.Stamps.EnforceStampsSet = true
+	cfg.Stamps.DestinationValue = 8
+	cfg.Stamps.DestinationValueSet = true
 	tr := transport.NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 	if err := tr.InitializePathRequestHandler(); err != nil {
@@ -183,14 +195,14 @@ func TestLiveDirectoryOutgoingPolicy(t *testing.T) {
 	txAfter := iface.GetTxBytes()
 	txPktsAfter := iface.GetTxPackets()
 	if txAfter != txBefore || txPktsAfter != txPktsBefore {
-		t.Fatalf("outgoing=no leaked TX: bytes %d->%d packets %d->%d on %s",
+		t.Fatalf("outgoing=no leaked TX: bytes %d to %d packets %d to %d on %s",
 			txBefore, txAfter, txPktsBefore, txPktsAfter, peer.Name)
 	}
 
 	deadline := time.Now().Add(45 * time.Second)
 	for time.Now().Before(deadline) {
 		if iface.GetRxBytes() > rxBefore {
-			t.Logf("RX advanced %d->%d while TX stayed blocked", rxBefore, iface.GetRxBytes())
+			t.Logf("RX advanced %d to %d while TX stayed blocked", rxBefore, iface.GetRxBytes())
 			return
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -206,6 +218,8 @@ func TestLiveDirectoryAnnouncePath(t *testing.T) {
 	peers := fetchOnlineClearnetTCPPeers(t, 12)
 
 	cfg := &common.ReticulumConfig{EnableTransport: true, ShareInstance: false}
+	cfg.Stamps.DestinationValue = 8
+	cfg.Stamps.DestinationValueSet = true
 	tr := transport.NewTransport(cfg)
 	defer func() { _ = tr.Close() }()
 	if err := tr.InitializePathRequestHandler(); err != nil {
@@ -245,7 +259,7 @@ func TestLiveDirectoryAnnouncePath(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if iface.GetTxBytes() > txBefore {
-			t.Logf("announce TX observed bytes %d->%d", txBefore, iface.GetTxBytes())
+			t.Logf("announce TX observed bytes %d to %d", txBefore, iface.GetTxBytes())
 			return
 		}
 		time.Sleep(200 * time.Millisecond)

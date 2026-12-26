@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package controlapi
@@ -38,6 +38,8 @@ type interfaceStatJSON struct {
 	I2PB32                *string  `json:"i2p_b32,omitempty"`
 	TunnelState           *string  `json:"tunnelstate,omitempty"`
 	I2PLastError          *string  `json:"i2p_last_error,omitempty"`
+	HeldAnnounces         int      `json:"held_announces"`
+	AnnounceQueue         int      `json:"announce_queue"`
 	IFACFail              uint64   `json:"ifac_fail"`
 	HMACFail              uint64   `json:"hmac_fail"`
 	AnnounceSigFail       uint64   `json:"announce_sig_fail"`
@@ -82,16 +84,20 @@ type protectSnapshotJSON struct {
 
 // pathTableEntryJSON mirrors transport.PathTableEntry with hex-encoded hashes.
 type pathTableEntryJSON struct {
-	Hash      string  `json:"hash"`
-	Via       string  `json:"via"`
-	Hops      uint8   `json:"hops"`
-	Expires   float64 `json:"expires"`
-	Interface string  `json:"interface"`
+	Hash          string  `json:"hash"`
+	Via           string  `json:"via"`
+	Hops          uint8   `json:"hops"`
+	Expires       float64 `json:"expires"`
+	Interface     string  `json:"interface"`
+	InterfaceHash string  `json:"interface_hash,omitempty"`
+	State         byte    `json:"state"`
 }
 
 // createSessionRequest is the body of POST /v1/sessions. IdentityPath, when
 // set, is a server-local filesystem path used to load or create a
-// persistent identity. When empty a new in-memory identity is generated and
+// persistent identity. It must resolve inside the server's identity
+// storage directory (configdir/storage/identities). Other paths are
+// rejected with 400. When empty a new in-memory identity is generated and
 
 // discarded on session close.
 type createSessionRequest struct {
@@ -347,11 +353,10 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 		return io.EOF
 	}
 	body := http.MaxBytesReader(w, r.Body, maxHTTPBodyBytes)
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	dec := json.NewDecoder(body)
 	if err := dec.Decode(dst); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 			return err
 		}

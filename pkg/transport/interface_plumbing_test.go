@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/debug"
-	"quad4/reticulum-go/pkg/interfaces"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/interfaces"
 )
 
 const tcpPlumbingEnvVar = "RETICULUM_RUN_TCP_PLUMBING"
@@ -29,7 +29,7 @@ func requireTCPPlumbing(t *testing.T) {
 	case "1", "true", "yes", "on":
 		return
 	default:
-		t.Skipf("skipping TCP plumbing test; set %s=1 to enable", tcpPlumbingEnvVar)
+		t.Skipf("skipping TCP plumbing test, set %s=1 to enable", tcpPlumbingEnvVar)
 	}
 }
 
@@ -87,7 +87,7 @@ func (c *trackingIface) counts() (getName, send, processOut int) {
 // packet because BaseInterface.ProcessOutgoing is a no-op.
 func TestRegisterInterfaceRejectsAbstractBase(t *testing.T) {
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	bareCommon := &common.BaseInterface{Name: "bare-common"}
 	if err := tr.RegisterInterface("bare-common", bareCommon); err == nil {
@@ -112,7 +112,7 @@ func TestRegisterInterfaceRejectsAbstractBase(t *testing.T) {
 // invoke the installed callback with a *different* iface pointer as its
 // NetworkInterface argument and assert that the registered iface (not the
 // supplied one) is the one HandlePacket goes on to use. We detect that by
-// counting GetName calls on each iface - HandlePacket calls iface.GetName
+// counting GetName calls on each iface. HandlePacket calls iface.GetName
 // at the top of every dispatch.
 func TestRegisterInterfacePreservesConcreteType(t *testing.T) {
 	prevLevel := debug.GetDebugLevel()
@@ -120,7 +120,7 @@ func TestRegisterInterfacePreservesConcreteType(t *testing.T) {
 	defer debug.SetDebugLevel(prevLevel)
 
 	tr := NewTransport(&common.ReticulumConfig{})
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 
 	registered := newTrackingIface("registered-iface")
 	if err := tr.RegisterInterface(registered.GetName(), registered); err != nil {
@@ -161,10 +161,10 @@ func TestRegisterInterfacePreservesConcreteType(t *testing.T) {
 	impCalls, _, _ := imposter.counts()
 
 	if regCalls == 0 {
-		t.Fatalf("registered iface GetName not called by HandlePacket; closure did not substitute the captured concrete iface")
+		t.Fatalf("registered iface GetName not called by HandlePacket. Closure did not substitute the captured concrete iface")
 	}
 	if impCalls != 0 {
-		t.Fatalf("imposter iface GetName called %d times; closure forwarded its argument instead of the captured concrete iface (this is the dynamic-dispatch bug)", impCalls)
+		t.Fatalf("imposter iface GetName called %d times. Closure forwarded its argument instead of the captured concrete iface (this is the dynamic-dispatch bug)", impCalls)
 	}
 }
 
@@ -192,10 +192,10 @@ func TestTransportLoopbackOverTCP(t *testing.T) {
 	if err := server.Start(); err != nil {
 		t.Fatalf("server start: %v", err)
 	}
-	defer server.Stop() // #nosec G104
+	defer func() { _ = server.Stop() }() // #nosec G104
 
 	srvTr := NewTransport(&common.ReticulumConfig{})
-	defer srvTr.Close()
+	defer func() { _ = srvTr.Close() }()
 
 	srvRx := newRecordingPacketSink()
 	if err := srvTr.RegisterInterface(server.GetName(), server); err != nil {
@@ -207,10 +207,10 @@ func TestTransportLoopbackOverTCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client interface: %v", err)
 	}
-	defer client.Stop() // #nosec G104
+	defer func() { _ = client.Stop() }() // #nosec G104
 
 	cliTr := NewTransport(&common.ReticulumConfig{})
-	defer cliTr.Close()
+	defer func() { _ = cliTr.Close() }()
 
 	cliRx := newRecordingPacketSink()
 	if err := cliTr.RegisterInterface(client.GetName(), client); err != nil {
@@ -227,7 +227,7 @@ func TestTransportLoopbackOverTCP(t *testing.T) {
 		t.Fatalf("client send: %v", err)
 	}
 	if !srvRx.waitFor(clientToServer, 2*time.Second) {
-		t.Fatalf("server never received bytes from client; got %d packets", len(srvRx.snapshot()))
+		t.Fatalf("server never received bytes from client. Got %d packets", len(srvRx.snapshot()))
 	}
 
 	serverToClient := []byte{0x22, 0x01, 0xfe, 0xed, 0xfa, 0xce}
@@ -235,7 +235,7 @@ func TestTransportLoopbackOverTCP(t *testing.T) {
 		t.Fatalf("server send: %v", err)
 	}
 	if !cliRx.waitFor(serverToClient, 2*time.Second) {
-		t.Fatalf("client never received bytes from server; got %d packets", len(cliRx.snapshot()))
+		t.Fatalf("client never received bytes from server. Got %d packets", len(cliRx.snapshot()))
 	}
 }
 
@@ -244,12 +244,12 @@ func pickFreeTCPPort() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer l.Close() // #nosec G104
+	defer func() { _ = l.Close() }() // #nosec G104
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
 // teeCallback wraps the existing packet callback installed on iface so that
-// fn runs in addition to the original callback. This lets a test observe
+// fn runs after the original callback. This lets a test observe
 // inbound bytes without disconnecting them from the transport.
 func teeCallback(iface interface {
 	GetPacketCallback() common.PacketCallback

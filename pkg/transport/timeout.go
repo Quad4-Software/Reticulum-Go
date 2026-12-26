@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -8,8 +8,8 @@ import (
 	"errors"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
 )
 
 // FirstHopTimeout returns the first-hop wait in seconds for destinationHash.
@@ -53,6 +53,23 @@ func (t *Transport) SlowestOnlineBitrate() int64 {
 		return 0
 	}
 	return slowest
+}
+
+// MediumPathTimeout returns seconds for the shared-instance RPC
+// "medium_path_timeout". Matches Python Transport.medium_path_timeout: a
+// two-way MTU airtime on the slowest online outgoing interface, floored at
+// the 5 bit/s minimum, plus the per-hop establishment timeout. Zero when no
+// online interface advertises a bitrate, which Python clients treat as
+// unknown.
+func (t *Transport) MediumPathTimeout() float64 {
+	br := t.SlowestOnlineBitrate()
+	if br <= 0 {
+		return 0
+	}
+	if min := int64(common.BitrateMinimum); br < min {
+		br = min
+	}
+	return 2*(float64(packet.MTU)*8/float64(br)) + float64(common.EstablishmentTimeoutPerHop)
 }
 
 // DiscoveryTimeout is how long a recursive unknown-path search is kept.
@@ -124,11 +141,10 @@ func (t *Transport) AwaitPath(ctx context.Context, destinationHash []byte) error
 	}
 	wait, cancel := waitContext(ctx, t.PathResponseWindow(destinationHash))
 	defer cancel()
-	const requestEvery = 2 * time.Second
 	_ = t.RequestPath(destinationHash, "", nil, false)
 	lastReq := time.Now()
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		if t.HasPath(destinationHash) {
 			return nil
@@ -139,8 +155,8 @@ func (t *Transport) AwaitPath(ctx context.Context, destinationHash []byte) error
 				return common.ErrNoPathToDestinationf(destinationHash)
 			}
 			return wait.Err()
-		case <-ticker.C:
-			if time.Since(lastReq) >= requestEvery {
+		case <-poll.C:
+			if time.Since(lastReq) >= PathRequestMI {
 				_ = t.RequestPath(destinationHash, "", nil, false)
 				lastReq = time.Now()
 			}

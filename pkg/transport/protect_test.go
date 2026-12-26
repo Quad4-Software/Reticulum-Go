@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package transport
@@ -8,19 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/health"
-	"quad4/reticulum-go/pkg/protect"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/health"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/protect"
 )
-
-func occupyHandlerPool(t *testing.T, tr *Transport) {
-	t.Helper()
-	hold := make(chan struct{})
-	if n := tr.occupyHandlerPoolForTest(hold); n == 0 {
-		t.Fatal("handler pool not occupied")
-	}
-	t.Cleanup(func() { close(hold) })
-}
 
 func TestHandlePacketProtectPreventShedsOnSemFull(t *testing.T) {
 	t.Cleanup(func() { protect.SetDefault(nil) })
@@ -32,7 +23,7 @@ func TestHandlePacketProtectPreventShedsOnSemFull(t *testing.T) {
 		WarnInterval: time.Hour,
 	})
 
-	cfg := &common.ReticulumConfig{EnableTransport: true, DoSProtection: "off", MaxPacketHandlers: 4}
+	cfg := &common.ReticulumConfig{EnableTransport: true, DoSProtection: "off", MaxPacketHandlers: 4, QLenInboundData: 1}
 	tr := NewTransport(cfg)
 	protect.SetDefault(e)
 	t.Cleanup(func() {
@@ -40,15 +31,12 @@ func TestHandlePacketProtectPreventShedsOnSemFull(t *testing.T) {
 		protect.SetDefault(nil)
 	})
 
-	occupyHandlerPool(t, tr)
+	fillPacketQueueForTest(t, tr)
 
-	iface := common.NewBaseInterface("flood0", common.IFTypeUDP, true)
-	pkt := []byte{0x00, 0x00, 0x01}
-	tr.HandlePacket(pkt, &iface)
-	if e.TripCount(protect.ReasonHandler) == 0 {
-		t.Fatal("expected handler trip")
-	}
-	if !bytes.Contains(buf.Bytes(), []byte("reason=handler")) {
+	iface := newOnlineTestIface("flood0")
+	waitProtectHandlerTrip(t, e, tr, iface, 2*time.Second)
+	_ = tr.Close()
+	if !bytes.Contains(append([]byte(nil), buf.Bytes()...), []byte("reason=handler")) {
 		t.Fatalf("warn missing %q", buf.String())
 	}
 }
@@ -62,19 +50,16 @@ func TestHandlePacketProtectDetectShedsOnSemFull(t *testing.T) {
 		WarnWriter:   &buf,
 		WarnInterval: time.Hour,
 	})
-	cfg := &common.ReticulumConfig{EnableTransport: true, DoSProtection: "detect", MaxPacketHandlers: 4}
+	cfg := &common.ReticulumConfig{EnableTransport: true, DoSProtection: "detect", MaxPacketHandlers: 4, QLenInboundData: 1}
 	tr := NewTransport(cfg)
 	protect.SetDefault(e)
 	t.Cleanup(func() {
 		_ = tr.Close()
 		protect.SetDefault(nil)
 	})
-	occupyHandlerPool(t, tr)
-	iface := common.NewBaseInterface("flood1", common.IFTypeUDP, true)
-	tr.HandlePacket([]byte{0x00, 0x00, 0x01}, &iface)
-	if e.TripCount(protect.ReasonHandler) == 0 {
-		t.Fatal("expected handler trip in detect mode")
-	}
+	fillPacketQueueForTest(t, tr)
+	iface := newOnlineTestIface("flood1")
+	waitProtectHandlerTrip(t, e, tr, iface, 2*time.Second)
 }
 
 func TestHandlePacketProtectAutoLearningShedsOnSemFull(t *testing.T) {
@@ -86,19 +71,16 @@ func TestHandlePacketProtectAutoLearningShedsOnSemFull(t *testing.T) {
 		WarnInterval:         time.Hour,
 		AutoLearnMinDuration: time.Hour,
 	})
-	cfg := &common.ReticulumConfig{EnableTransport: true, DoSProtection: "auto", MaxPacketHandlers: 4}
+	cfg := &common.ReticulumConfig{EnableTransport: true, DoSProtection: "auto", MaxPacketHandlers: 4, QLenInboundData: 1}
 	tr := NewTransport(cfg)
 	protect.SetDefault(e)
 	t.Cleanup(func() {
 		_ = tr.Close()
 		protect.SetDefault(nil)
 	})
-	occupyHandlerPool(t, tr)
-	iface := common.NewBaseInterface("flood2", common.IFTypeUDP, true)
-	tr.HandlePacket([]byte{0x00, 0x00, 0x01}, &iface)
-	if e.TripCount(protect.ReasonHandler) == 0 {
-		t.Fatal("expected handler trip while auto learning")
-	}
+	fillPacketQueueForTest(t, tr)
+	iface := newOnlineTestIface("flood2")
+	waitProtectHandlerTrip(t, e, tr, iface, 2*time.Second)
 	if e.Phase() != protect.AutoLearning {
 		t.Fatalf("phase=%v want learning", e.Phase())
 	}

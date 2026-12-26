@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
 package link
@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"quad4/reticulum-go/pkg/common"
-	"quad4/reticulum-go/pkg/destination"
-	"quad4/reticulum-go/pkg/identity"
-	"quad4/reticulum-go/pkg/packet"
-	"quad4/reticulum-go/pkg/transport"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/destination"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/identity"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/packet"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/transport"
 )
 
 type noopIface struct {
@@ -54,7 +54,7 @@ func TestInvalidateTransportPathAfterInitiatorFailure_skipsWhenEstablished(t *te
 
 	cfg := &common.ReticulumConfig{EnableTransport: true}
 	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(cliIdent)
 
 	iface := newNoopIface("wan")
@@ -91,7 +91,7 @@ func TestInvalidateTransportPathAfterInitiatorFailure_clearsPathWhenNeverEstabli
 
 	cfg := &common.ReticulumConfig{EnableTransport: true}
 	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(cliIdent)
 
 	iface := newNoopIface("wan")
@@ -115,7 +115,7 @@ func TestInvalidateTransportPathAfterInitiatorFailure_clearsPathWhenNeverEstabli
 	}
 }
 
-func TestInitiatorBadLinkProofExpiresCachedPathAndClosesLink(t *testing.T) {
+func TestInitiatorBadLinkProofIgnored(t *testing.T) {
 	srvIdent, err := identity.New()
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestInitiatorBadLinkProofExpiresCachedPathAndClosesLink(t *testing.T) {
 
 	cfg := &common.ReticulumConfig{EnableTransport: true}
 	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(cliIdent)
 
 	iface := newNoopIface("wan")
@@ -165,11 +165,13 @@ func TestInitiatorBadLinkProofExpiresCachedPathAndClosesLink(t *testing.T) {
 	if err := l.ValidateLinkProof(badProof, iface); err == nil {
 		t.Fatal("expected proof validation error")
 	}
-	if tr.HasPath(destHash) {
-		t.Fatal("invalid link proof should expire cached transport path")
+	// An invalid proof is ignored, matching Python: the pending link and its
+	// cached path survive so a forged proof cannot kill establishment.
+	if !tr.HasPath(destHash) {
+		t.Fatal("invalid link proof should not expire cached transport path")
 	}
-	if l.GetStatus() != StatusClosed {
-		t.Fatalf("link status want Closed, got %d", l.GetStatus())
+	if l.GetStatus() == StatusClosed {
+		t.Fatal("link status must not be Closed after an invalid proof")
 	}
 }
 
@@ -184,8 +186,10 @@ func TestEstablish_sendLinkRequestFailureClearsPath(t *testing.T) {
 	}
 
 	cfg := &common.ReticulumConfig{EnableTransport: true}
+	cfg.Stamps.StampLRsSet = true
+	cfg.Stamps.EnforceStampsSet = true
 	tr := transport.NewTransport(cfg)
-	defer tr.Close()
+	defer func() { _ = tr.Close() }()
 	tr.SetIdentity(cliIdent)
 
 	iface := newErrSendIface("wan")
