@@ -17,7 +17,7 @@ func TestProcessInterfaceAnnounceQueuesPopsUntilCap(t *testing.T) {
 	out.Name = "drain-out"
 	out.Enabled = true
 	out.Online = true
-	out.Bitrate = 1_000_000_000_000
+	out.Bitrate = 1_000_000_000_000_000
 	out.Mode = common.IFModeFull
 	if err := tr.RegisterInterface(out.GetName(), out); err != nil {
 		t.Fatal(err)
@@ -37,10 +37,10 @@ func TestProcessInterfaceAnnounceQueuesPopsUntilCap(t *testing.T) {
 	}
 
 	tr.processInterfaceAnnounceQueues()
-	if got := len(out.sent); got < 2 {
-		t.Fatalf("one drain tick sent %d announces, want more than one on a fast interface", got)
+	if got := len(out.sent); got != n {
+		t.Fatalf("one drain tick sent %d announces, want %d on a fast interface", got, n)
 	}
-	if left := out.AnnounceQueueLen(); left >= n {
+	if left := out.AnnounceQueueLen(); left != 0 {
 		t.Fatalf("queue stayed at %d after drain", left)
 	}
 }

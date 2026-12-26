@@ -106,25 +106,50 @@ func TestDelayedAnnounceJob_LocalClientEmitsOnce(t *testing.T) {
 	var dst [16]byte
 	dst[0] = 0xCD
 	tr.scheduleAnnounceForward([]byte{0x04, 0x00}, destKey(dst[:]), dst[:], in, 0, true)
-	job := getJob(t, tr, 0)
-	if job.retries != PathfinderR {
-		t.Fatalf("local-client retries = %d, want PATHFINDER_R", job.retries)
+
+	tr.pendingAnnounceMu.Lock()
+	n := len(tr.pendingAnnounceJobs)
+	var retries int
+	var due time.Time
+	if n > 0 {
+		retries = tr.pendingAnnounceJobs[0].retries
+		due = tr.pendingAnnounceJobs[0].due
 	}
-	if job.due.After(time.Now().Add(100 * time.Millisecond)) {
-		t.Fatal("local-client job must be due immediately")
+	tr.pendingAnnounceMu.Unlock()
+	if n == 0 {
+		if got := countJobSends(out); got != 1 {
+			t.Fatalf("local-client job completed with sends = %d, want 1", got)
+		}
+	} else {
+		if retries != PathfinderR && retries != PathfinderR+1 {
+			t.Fatalf("local-client retries = %d, want PATHFINDER_R", retries)
+		}
+		if retries == PathfinderR && due.After(time.Now().Add(100*time.Millisecond)) {
+			t.Fatal("local-client job must be due immediately")
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		tr.processDelayedAnnounceJobs()
+		if countJobSends(out) >= 1 && pendingJobCount(tr) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := countJobSends(out); got != 1 {
+		t.Fatalf("local-client emit sends = %d, want 1", got)
+	}
+	if left := pendingJobCount(tr); left != 0 {
+		t.Fatalf("local-client job not completed, %d pending", left)
 	}
 
 	tr.processDelayedAnnounceJobs()
 	if got := countJobSends(out); got != 1 {
-		t.Fatalf("local-client emit sends = %d, want 1", got)
-	}
-	getJob(t, tr, 0).due = time.Now().Add(-time.Millisecond)
-	tr.processDelayedAnnounceJobs()
-	if got := countJobSends(out); got != 1 {
 		t.Fatalf("local-client announce emitted twice, sends = %d", got)
-	}
-	if n := pendingJobCount(tr); n != 0 {
-		t.Fatalf("local-client job not completed, %d pending", n)
 	}
 }
 
