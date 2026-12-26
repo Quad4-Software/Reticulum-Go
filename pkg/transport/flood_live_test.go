@@ -73,6 +73,7 @@ func TestFloodAnnounceReplayIsCheap(t *testing.T) {
 		t.Skip("flood test")
 	}
 	health.Default.Reset()
+	t.Cleanup(health.Default.Reset)
 	tr := NewTransport(&common.ReticulumConfig{})
 	defer func() { _ = tr.Close() }()
 
@@ -357,6 +358,7 @@ func TestLiveUDPInterfacePreventMode(t *testing.T) {
 	prev := protect.Default()
 	defer protect.SetDefault(prev)
 	health.Default.Reset()
+	t.Cleanup(health.Default.Reset)
 
 	tr := NewTransport(&common.ReticulumConfig{
 		DoSProtection:    "prevent",

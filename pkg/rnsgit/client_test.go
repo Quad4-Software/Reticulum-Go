@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type mockBatchLink struct {
@@ -45,6 +46,40 @@ func TestServeGitRemoteObjectFormatOption(t *testing.T) {
 	}
 	if !strings.Contains(text, "unsupported\n") {
 		t.Fatalf("unknown option should be unsupported: %q", text)
+	}
+}
+
+func TestServeGitRemoteListsSha256AfterObjectFormat(t *testing.T) {
+	sha256 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/heads/main\n"
+	c := &Client{
+		repoPath: "repo",
+		requestHook: func(ctx context.Context, path string, payload any, timeout time.Duration) ([]byte, error) {
+			if path != PathList {
+				t.Fatalf("path = %q, want %q", path, PathList)
+			}
+			return append([]byte{ResOK}, sha256...), nil
+		},
+	}
+	var out bytes.Buffer
+	in := strings.NewReader("capabilities\noption object-format true\nlist\n")
+	if err := c.serveGitRemote(context.Background(), in, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if !strings.Contains(text, ":object-format sha256\n"+sha256) {
+		t.Fatalf("list missing sha256 object-format header: %q", text)
+	}
+
+	refused := &Client{
+		repoPath: "repo",
+		requestHook: func(ctx context.Context, path string, payload any, timeout time.Duration) ([]byte, error) {
+			return append([]byte{ResOK}, sha256...), nil
+		},
+	}
+	out.Reset()
+	err := refused.serveGitRemote(context.Background(), strings.NewReader("list\n"), &out, io.Discard)
+	if err == nil {
+		t.Fatal("sha256 list without object-format must fail")
 	}
 }
 

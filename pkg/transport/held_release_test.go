@@ -46,7 +46,7 @@ func TestHeldAnnouncePriorityRelease(t *testing.T) {
 		st.ingress.ProcessAnnounceHashDest(h, nil, false, [16]byte{})
 	}
 	if !st.ingress.InBurst() {
-		t.Skip("ingress burst did not engage")
+		t.Fatal("ingress burst did not engage")
 	}
 
 	// Queue three real announces for new destinations. All are held.

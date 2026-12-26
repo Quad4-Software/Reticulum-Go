@@ -177,13 +177,11 @@ func TestLiveRgopathAgainstPythonRNSD(t *testing.T) {
 		}
 		paths, err := client.GetPathTable(nil)
 		if err != nil {
-			// Some Python builds answer interface_stats but stall on path_table
-			// during early startup. Retry a few times, then accept RPC as up.
 			time.Sleep(500 * time.Millisecond)
 			paths, err = client.GetPathTable(nil)
 			if err != nil {
-				t.Logf("path_table still unavailable after stats ok: %v", err)
-				return
+				lastErr = err
+				continue
 			}
 		}
 		var buf bytes.Buffer
@@ -195,8 +193,12 @@ func TestLiveRgopathAgainstPythonRNSD(t *testing.T) {
 		}
 		if _, err := exec.LookPath("rnpath"); err == nil {
 			py := exec.Command("rnpath", "--config", cfgDir, "-t", "--json")
-			if out, err := py.CombinedOutput(); err == nil && len(out) > 0 && out[0] == '[' {
-				return
+			out, err := py.CombinedOutput()
+			if err != nil {
+				t.Fatalf("rnpath: %v\n%s", err, out)
+			}
+			if len(out) == 0 || out[0] != '[' {
+				t.Fatalf("rnpath json: %s", out)
 			}
 		}
 		return

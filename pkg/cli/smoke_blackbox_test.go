@@ -40,7 +40,7 @@ func TestSmokeDumpViaMain(t *testing.T) {
 func TestBlackBoxDumpHelpAndVersion(t *testing.T) {
 	var out bytes.Buffer
 	code := Main([]string{"dump", "-h"}, Options{Stdout: &out, Stderr: &out, VersionLine: "v-test"})
-	if code != 0 && code != 2 {
+	if code != 2 {
 		t.Fatalf("dump -h code=%d out=%s", code, out.String())
 	}
 	if !strings.Contains(out.String(), "-hex") {

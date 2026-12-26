@@ -21,6 +21,7 @@ import (
 // never reach handleAnnouncePacket.
 func TestAnnounceLanesBypassBlockedWorkerPool(t *testing.T) {
 	health.Default.Reset()
+	t.Cleanup(health.Default.Reset)
 	cfg := unstampedTestConfig(true)
 	cfg.MaxPacketHandlers = 4
 	tr := NewTransport(cfg)

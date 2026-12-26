@@ -224,3 +224,71 @@ func TestLocalServerUnixMultipleClientsRegister(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestLocalServerUnixConcurrentClientNames(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("abstract unix sockets are Linux-only")
+	}
+
+	var mu sync.Mutex
+	registered := make(map[string]struct{})
+	spawn := func(client *LocalClientInterface) {
+		name := client.GetName()
+		mu.Lock()
+		if _, exists := registered[name]; exists {
+			mu.Unlock()
+			t.Errorf("duplicate client name %q", name)
+			_ = client.Stop()
+			return
+		}
+		registered[name] = struct{}{}
+		mu.Unlock()
+	}
+
+	ls, err := NewLocalServerInterface(0, "concurrentnames", true, spawn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ls.Stop() }()
+
+	const n = 8
+	conns := make([]net.Conn, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			defer wg.Done()
+			conn, err := net.Dial("unix", "@rns/concurrentnames")
+			if err != nil {
+				t.Errorf("dial %d: %v", i, err)
+				return
+			}
+			conns[i] = conn
+		}(i)
+	}
+	wg.Wait()
+	defer func() {
+		for _, conn := range conns {
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got := len(registered)
+		mu.Unlock()
+		if got == n {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("registered %d unique names, want %d: %v", len(registered), n, registered)
+}

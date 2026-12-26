@@ -170,7 +170,9 @@ func TestAnnounceIngestNoGrowth(t *testing.T) {
 		t.Skip("Skipping leak-growth test in short mode")
 	}
 	enableSimFastPath(t)
+	prev := debug.GetDebugLevel()
 	debug.SetDebugLevel(debug.DebugCritical)
+	t.Cleanup(func() { debug.SetDebugLevel(prev) })
 
 	_, tr, iface := buildValidAnnounceForReceiver(t)
 	defer func() { _ = tr.Close() }()
@@ -228,7 +230,9 @@ func TestAnnounceIngestNoGrowth(t *testing.T) {
 // identities or re-caches identical announces will breach this cap.
 func TestHandleAnnounceAllocBudget(t *testing.T) {
 	enableSimFastPath(t)
+	prev := debug.GetDebugLevel()
 	debug.SetDebugLevel(debug.DebugCritical)
+	t.Cleanup(func() { debug.SetDebugLevel(prev) })
 
 	pkt, tr, iface := buildValidAnnounceForReceiver(t)
 	defer func() { _ = tr.Close() }()
@@ -251,7 +255,9 @@ func TestHandleAnnounceAllocBudget(t *testing.T) {
 
 func TestHandleAnnounceAllocBudgetDebugInfo(t *testing.T) {
 	enableSimFastPath(t)
+	prev := debug.GetDebugLevel()
 	debug.SetDebugLevel(debug.DebugInfo)
+	t.Cleanup(func() { debug.SetDebugLevel(prev) })
 
 	pkt, tr, iface := buildValidAnnounceForReceiver(t)
 	defer func() { _ = tr.Close() }()

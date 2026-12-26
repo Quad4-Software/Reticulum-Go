@@ -30,9 +30,14 @@ func requireRealLXMD(t *testing.T) string {
 	if path, err := exec.LookPath("lxmd"); err == nil {
 		return path
 	}
-	const installed = "/home/dev/.local/bin/lxmd"
-	if _, err := os.Stat(installed); err == nil {
-		return installed
+	if venv := os.Getenv("LXMF_PYTHON"); venv != "" {
+		candidate := filepath.Join(filepath.Dir(venv), "lxmd")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	if os.Getenv("RUN_LIVE_INTEROP") == "1" {
+		t.Fatal("python lxmd executable not found")
 	}
 	t.Skip("python lxmd executable not found")
 	return ""
@@ -713,11 +718,8 @@ func TestInterop_Live_PythonGolxmdPeerSync(t *testing.T) {
 		t.Fatalf("python query of golxmd node: %v\n%s\ngo=%s", err, outGo, goProc.buf.String())
 	}
 	text := string(outGo)
-	if !strings.Contains(text, "Peer") || !strings.Contains(text, pyHashHex[:len(pyHashHex)]) && !strings.Contains(text, "<"+pyHashHex+">") {
-		t.Logf("python status output for golxmd:\n%s", text)
-	}
-	if !strings.Contains(text, "Peers") {
-		t.Fatalf("unexpected golxmd status output:\n%s", text)
+	if !strings.Contains(text, pyHashHex) && !strings.Contains(text, "<"+pyHashHex+">") {
+		t.Fatalf("golxmd node does not list the python peer:\n%s", text)
 	}
 }
 

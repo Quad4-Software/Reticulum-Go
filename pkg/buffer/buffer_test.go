@@ -456,35 +456,37 @@ func TestRawChannelWriter_Close(t *testing.T) {
 	}
 }
 
-func TestCreateReader(t *testing.T) {
+func TestCreateBufferHelpersWrite(t *testing.T) {
 	link := &mockLink{status: transport.StatusActive}
 	ch := channel.NewChannel(link)
-	callback := func(int) {}
-	reader := CreateReader(789, ch, callback)
+	defer func() { _ = ch.Close() }()
 
+	reader := CreateReader(789, ch, func(int) {})
 	if reader == nil {
-		t.Error("CreateReader() returned nil")
+		t.Fatal("CreateReader returned nil")
 	}
-}
-
-func TestCreateWriter(t *testing.T) {
-	link := &mockLink{status: transport.StatusActive}
-	ch := channel.NewChannel(link)
 	writer := CreateWriter(101, ch)
-
 	if writer == nil {
-		t.Error("CreateWriter() returned nil")
+		t.Fatal("CreateWriter returned nil")
 	}
-}
-
-func TestCreateBidirectionalBuffer(t *testing.T) {
-	link := &mockLink{status: transport.StatusActive}
-	ch := channel.NewChannel(link)
-	callback := func(int) {}
-	buf := CreateBidirectionalBuffer(1, 2, ch, callback)
-
+	buf := CreateBidirectionalBuffer(1, 2, ch, func(int) {})
 	if buf == nil {
-		t.Error("CreateBidirectionalBuffer() returned nil")
+		t.Fatal("CreateBidirectionalBuffer returned nil")
+	}
+
+	payload := []byte("helper-write")
+	n, err := writer.Write(payload)
+	if err != nil {
+		t.Fatalf("CreateWriter Write: %v", err)
+	}
+	if n != len(payload) {
+		t.Fatalf("CreateWriter wrote %d, want %d", n, len(payload))
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatalf("CreateWriter Flush: %v", err)
+	}
+	if len(link.sentFrames()) == 0 {
+		t.Fatal("CreateWriter did not emit a channel frame")
 	}
 }
 

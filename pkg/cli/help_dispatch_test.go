@@ -11,7 +11,10 @@ import (
 
 // help <subcommand> must behave exactly like <subcommand> --help.
 func TestMainHelpSubcommand(t *testing.T) {
-	for _, sub := range []string{"status", "cp", "git", "probe"} {
+	for _, sub := range rootCommandNames {
+		if sub == CmdDaemon {
+			continue
+		}
 		t.Run(sub, func(t *testing.T) {
 			var helpOut, directOut bytes.Buffer
 			helpCode := Main([]string{"help", sub}, Options{Stdout: &helpOut, Stderr: &helpOut, VersionLine: "test"})
@@ -19,8 +22,11 @@ func TestMainHelpSubcommand(t *testing.T) {
 			if helpCode != directCode {
 				t.Fatalf("help %s: code=%d, %s --help: code=%d", sub, helpCode, sub, directCode)
 			}
-			if !strings.Contains(helpOut.String(), directOut.String()[:min(200, len(directOut.String()))]) {
-				t.Fatalf("help %s output lacks the subcommand usage text:\n%s", sub, helpOut.String())
+			if helpOut.String() != directOut.String() {
+				t.Fatalf("help %s output differs from %s --help:\nhelp:\n%s\ndirect:\n%s", sub, sub, helpOut.String(), directOut.String())
+			}
+			if helpOut.Len() == 0 {
+				t.Fatalf("help %s printed nothing", sub)
 			}
 		})
 	}

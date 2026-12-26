@@ -265,7 +265,7 @@ func TestHeldAnnounceForwardsOnRelease(t *testing.T) {
 		t.Fatal("expected ingress state on in iface")
 	}
 	if st.ingress.HeldCount() == 0 {
-		t.Skip("no announce was held, ingress did not engage in time")
+		t.Fatal("no announce was held, ingress did not engage")
 	}
 
 	before := sentCount(out)

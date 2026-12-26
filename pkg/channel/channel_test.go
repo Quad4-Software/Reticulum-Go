@@ -72,17 +72,12 @@ func (m *testMessage) Pack() ([]byte, error)    { return m.data, nil }
 func (m *testMessage) Unpack(data []byte) error { m.data = data; return nil }
 func (m *testMessage) GetType() uint16          { return 1 }
 
-func TestNewChannel(t *testing.T) {
-	link := &mockLink{}
+func TestChannelSend(t *testing.T) {
+	link := &mockLink{status: 1} // StatusActive
 	c := NewChannel(link)
 	if c == nil {
 		t.Fatal("NewChannel returned nil")
 	}
-}
-
-func TestChannelSend(t *testing.T) {
-	link := &mockLink{status: 1} // StatusActive
-	c := NewChannel(link)
 	defer func() { _ = c.Close() }()
 
 	msg := &testMessage{data: []byte("test")}

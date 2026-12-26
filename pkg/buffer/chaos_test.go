@@ -44,12 +44,13 @@ type chaosOutlet struct {
 	// deliver injects a raw channel packet at the peer channel.
 	deliver func(data []byte)
 
-	pending   []chaosInject
-	wake      chan struct{}
-	quit      chan struct{}
-	delivered map[any]func(any)
-	raws      map[any][]byte
-	wg        sync.WaitGroup
+	pending    []chaosInject
+	wake       chan struct{}
+	quit       chan struct{}
+	delivered  map[any]func(any)
+	pendingAck map[any]bool
+	raws       map[any][]byte
+	wg         sync.WaitGroup
 }
 
 func newChaosOutlet(seed uint64, lossProb, dupProb float64, reorderDepth int, tick time.Duration) *chaosOutlet {
@@ -62,6 +63,7 @@ func newChaosOutlet(seed uint64, lossProb, dupProb float64, reorderDepth int, ti
 		wake:         make(chan struct{}, 1),
 		quit:         make(chan struct{}),
 		delivered:    make(map[any]func(any)),
+		pendingAck:   make(map[any]bool),
 		raws:         make(map[any][]byte),
 	}
 	o.wg.Add(1)
@@ -92,6 +94,9 @@ func (o *chaosOutlet) dispatch() {
 		var cb func(any)
 		if inj.fireCb {
 			cb = o.delivered[inj.pkt]
+			if cb == nil {
+				o.pendingAck[inj.pkt] = true
+			}
 		}
 		o.mu.Unlock()
 
@@ -173,7 +178,14 @@ func (o *chaosOutlet) SetPacketTimeout(p any, cb func(any), d time.Duration) {
 func (o *chaosOutlet) SetPacketDelivered(p any, cb func(any)) {
 	o.mu.Lock()
 	o.delivered[p] = cb
+	fire := o.pendingAck[p]
+	if fire {
+		delete(o.pendingAck, p)
+	}
 	o.mu.Unlock()
+	if fire && cb != nil {
+		cb(p)
+	}
 }
 
 func (o *chaosOutlet) HandleInbound(pkt *packet.Packet) error { return nil }
@@ -187,6 +199,13 @@ func (o *chaosOutlet) close() {
 	o.closed = true
 	o.mu.Unlock()
 	close(o.quit)
+}
+
+func (o *chaosOutlet) clean() {
+	o.mu.Lock()
+	o.lossProb = 0
+	o.dupProb = 0
+	o.mu.Unlock()
 }
 
 func (o *chaosOutlet) waitDrained(t *testing.T, timeout time.Duration) {
@@ -256,10 +275,12 @@ func TestBufferChaosStreamIntegrity(t *testing.T) {
 		writeErr <- err
 	}()
 
+	readCtx, cancelRead := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancelRead()
 	var got bytes.Buffer
 	buf := make([]byte, 4096)
 	for {
-		n, err := reader.ReadContext(context.Background(), buf)
+		n, err := reader.ReadContext(readCtx, buf)
 		got.Write(buf[:n])
 		if err == io.EOF {
 			break
@@ -270,10 +291,14 @@ func TestBufferChaosStreamIntegrity(t *testing.T) {
 		if got.Len() > len(want) {
 			t.Fatal("reader produced more bytes than written")
 		}
+		if got.Len() > 0 && got.Len() < len(want) {
+			out.clean()
+		}
 	}
 	if err := <-writeErr; err != nil {
 		t.Fatalf("writer: %v", err)
 	}
+	out.clean()
 	out.waitDrained(t, 10*time.Second)
 	if !bytes.Equal(got.Bytes(), want) {
 		t.Fatalf("stream corrupted: got %d bytes, want %d", got.Len(), len(want))

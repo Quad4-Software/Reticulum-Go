@@ -50,6 +50,7 @@ type Client struct {
 	jsonProgress   bool
 	progressWriter io.Writer
 	tmpDir         string
+	requestHook    func(ctx context.Context, path string, payload any, timeout time.Duration) ([]byte, error)
 }
 
 // NewClient creates a git-remote-rns client.
@@ -584,6 +585,9 @@ func (c *Client) processPush(ctx context.Context, localRef, remoteRef string, st
 }
 
 func (c *Client) sendRequest(ctx context.Context, path string, payload any, timeout time.Duration) ([]byte, error) {
+	if c.requestHook != nil {
+		return c.requestHook(ctx, path, payload, timeout)
+	}
 	body, _, err := c.sendRequestWithMeta(ctx, path, payload, timeout)
 	return body, err
 }

@@ -4,6 +4,7 @@
 package reticulumconfig
 
 import (
+	"bytes"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"git.quad4.io/reticulum/Reticulum-Go/pkg/common"
+	"git.quad4.io/reticulum/Reticulum-Go/pkg/debug"
 )
 
 // TestDefaultConfig sanity-checks the built-in defaults exposed by
@@ -366,9 +368,27 @@ func TestLoadConfig_MalformedSafe(t *testing.T) {
 	}, "\n") + "\n"
 	writeFile(t, path, body)
 
+	var warnBuf bytes.Buffer
+	prevLevel := debug.GetDebugLevel()
+	debug.SetExtraWriter(&warnBuf)
+	debug.SetDebugLevel(debug.DebugWarning)
+	t.Cleanup(func() {
+		debug.SetExtraWriter(nil)
+		debug.SetDebugLevel(prevLevel)
+	})
+
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatalf("LoadConfig should not error on malformed input: %v", err)
+	}
+	warns := warnBuf.String()
+	if !strings.Contains(warns, "Ignoring invalid config value") {
+		t.Fatalf("LoadConfig did not warn on invalid values: %q", warns)
+	}
+	for _, want := range []string{"not-a-number", "also-bad", "oops"} {
+		if !strings.Contains(warns, want) {
+			t.Fatalf("warning missing offending value %q: %q", want, warns)
+		}
 	}
 
 	if cfg.SharedInstancePort != DefaultSharedInstancePort {

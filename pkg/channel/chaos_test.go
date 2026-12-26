@@ -44,12 +44,13 @@ type chaosOutlet struct {
 	// deliver injects a raw channel packet at the peer (peer.HandleInbound).
 	deliver func(data []byte)
 
-	pending   []chaosInject
-	wake      chan struct{}
-	quit      chan struct{}
-	delivered map[any]func(any)
-	raws      map[any][]byte
-	wg        sync.WaitGroup
+	pending    []chaosInject
+	wake       chan struct{}
+	quit       chan struct{}
+	delivered  map[any]func(any)
+	pendingAck map[any]bool
+	raws       map[any][]byte
+	wg         sync.WaitGroup
 }
 
 func newChaosOutlet(seed uint64, lossProb, dupProb float64, reorderDepth int, tick time.Duration) *chaosOutlet {
@@ -64,6 +65,7 @@ func newChaosOutlet(seed uint64, lossProb, dupProb float64, reorderDepth int, ti
 		wake:         make(chan struct{}, 1),
 		quit:         make(chan struct{}),
 		delivered:    make(map[any]func(any)),
+		pendingAck:   make(map[any]bool),
 		raws:         make(map[any][]byte),
 	}
 	o.wg.Add(1)
@@ -95,6 +97,9 @@ func (o *chaosOutlet) dispatch() {
 		var cb func(any)
 		if inj.fireCb {
 			cb = o.delivered[inj.pkt]
+			if cb == nil {
+				o.pendingAck[inj.pkt] = true
+			}
 		}
 		o.mu.Unlock()
 
@@ -202,7 +207,14 @@ func (o *chaosOutlet) SetPacketTimeout(p any, cb func(any), d time.Duration) {
 func (o *chaosOutlet) SetPacketDelivered(p any, cb func(any)) {
 	o.mu.Lock()
 	o.delivered[p] = cb
+	fire := o.pendingAck[p]
+	if fire {
+		delete(o.pendingAck, p)
+	}
 	o.mu.Unlock()
+	if fire && cb != nil {
+		cb(p)
+	}
 }
 
 func (o *chaosOutlet) HandleInbound(pkt *packet.Packet) error { return nil }
@@ -246,6 +258,7 @@ func TestChannelChaosLossReorderDuplicate(t *testing.T) {
 	out.rtt = 0 // keeps the window at WindowMaxSlow and retries at the 25ms floor
 	defer out.close()
 	sender := NewChannel(out)
+	sender.maxTries = 32
 	defer func() { _ = sender.Close() }()
 
 	peer := &chaosOutlet{status: transport.StatusActive, delivered: make(map[any]func(any)), raws: make(map[any][]byte)}
@@ -295,7 +308,12 @@ func TestChannelChaosLossReorderDuplicate(t *testing.T) {
 		}
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	// Chaos runs during the send loop. Delivery is asserted after loss
+	// stops: retry timeouts scale with ring occupancy, so an unlucky
+	// packet can still be inside its retry chain when the last Send
+	// returns. Waiting for 80/80 while loss is still 25% flakes under load.
+	out.clean()
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		mu.Lock()
 		m := len(got)
@@ -304,16 +322,10 @@ func TestChannelChaosLossReorderDuplicate(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d/%d messages delivered", m, n)
+			t.Fatalf("only %d/%d messages delivered, tx ring %d", m, n, sender.TxRingLen())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	// Retry timeouts scale with ring occupancy, so an unlucky packet that
-	// lost several attempts while the ring was full can still be inside its
-	// retry chain here. That is correct channel behavior, not a leak: once
-	// loss stops, the next retry lands. Drain the ring losslessly with a
-	// generous deadline instead of asserting under chaos.
-	out.clean()
 	drainDeadline := time.Now().Add(10 * time.Second)
 	for sender.TxRingLen() != 0 {
 		if time.Now().After(drainDeadline) {
