@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Reticulum
 // Copyright (c) 2024-2026 Quad4.io
 
-//go:build (linux && (ppc64 || ppc64le)) && !tinygo
+//go:build linux && (ppc64 || ppc64le) && !tinygo
 
 package sandbox
 
